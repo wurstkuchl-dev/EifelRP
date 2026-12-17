@@ -30,6 +30,7 @@ echo.
 echo   [F10]   Show / Hide Smartphone Overlay (in Eifel Free Roam - customizable in Settings)
 echo   [ALT+M] Toggle Mouse Click Mode vs Driving Mode (when phone is open)
 echo.
+"%PY_EXE%" %PY_ARGS% backend\update_check.py
 "%PY_EXE%" %PY_ARGS% backend\overlay.py %*
 set "EXIT_CODE=%errorlevel%"
 pause

@@ -15,6 +15,7 @@ if not defined PY_EXE goto :no_python
 
 echo Starting EifelRP Companion Server (zero-dependency browser mode)...
 echo.
+"%PY_EXE%" %PY_ARGS% backend\update_check.py
 "%PY_EXE%" %PY_ARGS% backend\server.py %*
 set "EXIT_CODE=%errorlevel%"
 pause
