@@ -29,7 +29,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend import APP_VERSION
-from backend import console_de, extras
+from backend import console_de, driving_record, extras
 console_de.install()
 
 from backend.carplay import (
@@ -184,6 +184,7 @@ class EifelCompanionApp:
             else None
         )
         self._stop_event = asyncio.Event()
+        driving_record.install(self)
         extras.install(self)
 
     def _register_routes(self) -> None:
