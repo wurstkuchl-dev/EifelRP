@@ -18,7 +18,7 @@ Based on EifelRP v0.2.0.
 - Regular guests and car insurance, both can be switched off in Settings.
 - German interface, console messages and GPS voice. Language follows Windows and can be changed in Settings.
 - Notice about new Career Edition releases at startup.
-- Experimental VR page for OpenKneeboard (`/vr.html`).
+- Experimental VR support via OpenKneeboard: `start_vr.bat`, `tools/openkneeboard_setup.py` and `/vr.html`.
 
 ### Fixed
 - Special quests locked for Tier 4 and Tier 5 cars, including the Sub-7:45 Master Lap.

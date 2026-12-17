@@ -9,15 +9,32 @@ Based on EifelRP v0.2.0.
 ## What this edition adds
 
 - **Regular guests:** Passengers remember your last ride. From 4.5★ they become regulars, book more often and pay up to 30 % more. Below 3★ they stay away until you have finished 5 more jobs.
-- **Car insurance:** A premium is due every 10 km, depending on car tier and driving record. Accident-free driving lowers it step by step to 40 %, every accident raises it, up to 250 %. Your class is shown in EifelBank.
+- **Car insurance:** A premium is due every 25 km, depending on car tier and driving record. Accident-free driving lowers it step by step to 40 %, every accident raises it, up to 250 %. Your class is shown in EifelBank.
 - **German interface, console messages and GPS voice**, besides English.
 - **Fixed:** Special quests that were locked for Tier 4 and Tier 5 cars, and the phone being cut off with Windows scaling above 100 %.
 - **Update notice:** The launcher asks GitHub for a newer release of this edition at startup. It never downloads or installs anything by itself.
-- **Experimental:** `/vr.html?screen=maps` shows the phone at double resolution for OpenKneeboard. Not tested in a headset yet.
+- **Experimental VR support:** Map and phone in the headset via OpenKneeboard, see [below](#vr-with-openkneeboard-experimental). Not tested in a headset yet.
 
 Regular guests and insurance can be switched off under **Settings**.
 
 **Coming from the original EifelRP?** Close it and copy all `eifel_rpg.db*` files from its `data` folder into the `data` folder of this edition. Keep your old folder as a backup. Do not run both at the same time.
+
+## VR with OpenKneeboard (experimental)
+
+The phone is a normal Windows window and does not appear in the headset. [OpenKneeboard](https://openkneeboard.com) can show it there as two tabs, **Map** and **Phone**.
+
+> Not tested in a headset yet. OpenKneeboard itself calls DirectX 12 with OpenXR experimental, so crashes are possible. If the game crashes in VR, close OpenKneeboard and try again.
+
+**Setup, once:**
+
+1. Run `start_eifelrp.bat` once so everything is installed, then close it.
+2. Install OpenKneeboard, start it once and close it again.
+3. Open a command prompt in the EifelRP folder and run `py -3 tools\openkneeboard_setup.py`. This is a test run and only shows what would change. Add `--write` to apply it. Your settings are backed up first. The script places your first kneeboard, all other tabs and kneeboards stay. `--remove` takes the two tabs out again.
+4. In OpenKneeboard, bind wheel buttons under **Settings → Input**: `Recenter VR` (most important), `Next tab` and `Show/hide`.
+
+**Every drive:** Connect the headset, double-click `start_vr.bat`, then start the game in VR and load Eifel Free Roam. Look straight ahead and press `Recenter VR`. The phone should be at the lower left next to the wheel and grow while you look at it.
+
+**Limits:** There is no mouse in VR, so accept jobs on the monitor. The VR tabs follow along. EifelRP must run on its default port 8765. Sound comes from the normal phone window.
 
 ---
 
@@ -74,7 +91,7 @@ An external, strictly **read-only** smartphone overlay companion and career RP l
 ## Requirements
 
 - **Windows 10 / 11** (Edge WebView2 Runtime is built into Windows 10/11)
-- **Display:** Fullscreen, Borderless, Windowed, or Triple-Screen monitor *(native VR headset overlay is not yet supported; VR users can try pinning `start_browser_only.bat` via OpenKneeboard / OVR Toolkit — untested)*
+- **Display:** Fullscreen, Borderless, Windowed, or Triple-Screen monitor *(no native VR overlay, see [VR with OpenKneeboard](#vr-with-openkneeboard-experimental))*
 - **Python 3.10 or newer** — download from [python.org](https://www.python.org/downloads/) and check **"Add python.exe to PATH"**
 - **Assetto Corsa EVO (0.10+)**
 
@@ -130,6 +147,7 @@ Additional CLI flags for `backend/overlay.py`:
 ```text
 EifelRP/
 ├── start_eifelrp.bat           # One-click launcher (auto-installs pywebview if needed)
+├── start_vr.bat                # Career Edition: starts EifelRP and OpenKneeboard (VR)
 ├── start_browser_only.bat      # Zero-dependency browser dashboard launcher
 ├── requirements.txt            # Only pywebview>=5.0 (backend is pure Python stdlib)
 ├── backend/
