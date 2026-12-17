@@ -27,9 +27,9 @@ import zipfile
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
-from backend import APP_VERSION
+from backend import extras
 
-DEFAULT_VERSION_TAG = f"v{APP_VERSION}"
+DEFAULT_VERSION_TAG = f"career-v{extras.EDITION_VERSION}"
 
 # Always excluded regardless of .gitignore edits
 HARD_EXCLUDED_DIRS = {".git", "__pycache__", ".venv", "venv", "env", "dist", "build", ".vscode", ".idea"}
