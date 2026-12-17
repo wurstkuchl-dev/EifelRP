@@ -57,6 +57,7 @@ from backend.window_anchor import (
     user32,
     xy_to_custom_pct,
 )
+from backend.single_instance import blocked as another_instance_running
 from backend.webview_fit import fit_webview
 
 # Must be called before importing/initializing GUI toolkits
@@ -723,6 +724,8 @@ def main() -> int:
     except Exception:
         pass
     args = parse_args()
+    if args.port is None and not args.demo and another_instance_running():
+        return 1
     host = "0.0.0.0" if args.lan else "127.0.0.1"
 
     controller_ref: list[PhoneOverlayController] = []

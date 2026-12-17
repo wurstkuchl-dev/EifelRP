@@ -155,6 +155,7 @@ EifelRP/
 │   ├── driving_record.py       # Career Edition: regular guests & insurance
 │   ├── console_de.py           # Career Edition: German console messages
 │   ├── update_check.py         # Career Edition: release notice at startup
+│   ├── single_instance.py      # Career Edition: stops a second EifelRP from starting
 │   ├── webview_fit.py          # Career Edition: fix for Windows display scaling
 │   ├── overlay.py              # Native Windows Edge WebView2 pull-up smartphone host
 │   ├── window_anchor.py        # Multi-monitor / triple-screen / Win32 window anchoring

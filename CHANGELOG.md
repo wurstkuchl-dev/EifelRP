@@ -18,6 +18,7 @@ Based on EifelRP v0.2.0.
 - Regular guests and car insurance, both can be switched off in Settings.
 - German interface, console messages and GPS voice. Language follows Windows and can be changed in Settings.
 - Notice about new Career Edition releases at startup.
+- EifelRP no longer starts a second time while another EifelRP, including the original, is already running.
 - Experimental VR support via OpenKneeboard: `start_vr.bat`, `tools/openkneeboard_setup.py` and `/vr.html`.
 
 ### Fixed

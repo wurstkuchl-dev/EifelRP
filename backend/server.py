@@ -29,7 +29,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend import APP_VERSION
-from backend import console_de, driving_record, extras
+from backend import console_de, driving_record, extras, single_instance
 console_de.install()
 
 from backend.carplay import (
@@ -293,6 +293,7 @@ class EifelCompanionApp:
         return 200, {
             "ok": True,
             "version": APP_VERSION,
+            "edition": extras.EDITION_VERSION,  # start_vr.bat tells the Career Edition by this
             "phase": 4,
             "demo_mode": self.demo_mode,
             "pin_key": self.pin_key,
@@ -1586,6 +1587,8 @@ def main() -> int:
         except Exception:
             pass
     args = parse_args()
+    if args.port is None and not args.demo and single_instance.blocked():
+        return 1
     app = EifelCompanionApp(
         host=args.host,
         port=args.port if args.port is not None else DEFAULT_PORT,

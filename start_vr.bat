@@ -11,12 +11,21 @@ if not exist "%OKB%" (
     exit /b 1
 )
 
+rem Only the Career Edition reports "edition". Anything else is the original EifelRP with its own save.
 curl.exe -s -f -o nul -m 2 %URL%
+if errorlevel 1 goto :launch
+curl.exe -s -f -m 2 %URL% | "%SystemRoot%\System32\find.exe" "edition" >nul
 if not errorlevel 1 goto :ready
+echo [ERROR] Another EifelRP version is already running, with its own save.
+echo         Close its console window first, then start this file again.
+pause
+exit /b 1
+
+:launch
 echo Starting EifelRP...
 start "" "%~dp0start_eifelrp.bat"
 for /l %%i in (1,1,40) do (
-    curl.exe -s -f -o nul -m 1 %URL% && goto :ready
+    curl.exe -s -f -m 1 %URL% | "%SystemRoot%\System32\find.exe" "edition" >nul && goto :ready
     ping -n 2 127.0.0.1 >nul
 )
 echo [ERROR] EifelRP does not answer on port 8765. Check the messages in the other window.
@@ -25,7 +34,7 @@ exit /b 1
 
 :ready
 rem Start OpenKneeboard last: it loads the pages only once at startup.
-tasklist /FI "IMAGENAME eq OpenKneeboardApp.exe" /NH | find /i "OpenKneeboardApp" >nul
+tasklist /FI "IMAGENAME eq OpenKneeboardApp.exe" /NH | "%SystemRoot%\System32\find.exe" /i "OpenKneeboardApp" >nul
 if not errorlevel 1 (
     echo OpenKneeboard is already running. If the phone stays empty there, restart OpenKneeboard.
     ping -n 6 127.0.0.1 >nul
