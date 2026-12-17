@@ -13,8 +13,8 @@ TIER_ORDER: dict[str, int] = {
     "starter": 0,
     "street": 1,
     "sport": 2,
-    "supercar": 3,
-    "gt_race": 4,
+    "super": 3,
+    "gt": 4,
 }
 
 TIER_LABELS: dict[str, str] = {
@@ -203,7 +203,7 @@ QUEST_DEFS: list[dict[str, Any]] = [
         "unlock_msg_key": "ms_sub830_unlocked",
         "no_tickets": False,
         "max_new_damage": 100.0,
-        "min_tier": "supercar",
+        "min_tier": "super",
         "require_license": True,
         "target_btg_sec": 465.0,
     },
