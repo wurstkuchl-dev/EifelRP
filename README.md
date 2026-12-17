@@ -1,4 +1,27 @@
-# EifelRP — Companion Mod for Assetto Corsa EVO
+# EifelRP Career Edition
+
+> **Unofficial extended version of [EifelRP](https://github.com/stralec/EifelRP) by stralec.** All core features come from the original project. Please report problems with this edition here, not to the original author.
+>
+> **Deutsch:** Die Oberfläche, die Meldungen und die Navi-Stimme gibt es hier auch auf Deutsch. Die Sprache richtet sich nach Windows und lässt sich im Handy unter **Einstellungen → Sprache** ändern.
+
+Based on EifelRP v0.2.0.
+
+## What this edition adds
+
+- **Regular guests:** Passengers remember your last ride. From 4.5★ they become regulars, book more often and pay up to 30 % more. Below 3★ they stay away until you have finished 5 more jobs.
+- **Car insurance:** A premium is due every 10 km, depending on car tier and driving record. Accident-free driving lowers it step by step to 40 %, every accident raises it, up to 250 %. Your class is shown in EifelBank.
+- **German interface, console messages and GPS voice**, besides English.
+- **Fixed:** Special quests that were locked for Tier 4 and Tier 5 cars, and the phone being cut off with Windows scaling above 100 %.
+- **Update notice:** The launcher asks GitHub for a newer release of this edition at startup. It never downloads or installs anything by itself.
+- **Experimental:** `/vr.html?screen=maps` shows the phone at double resolution for OpenKneeboard. Not tested in a headset yet.
+
+Regular guests and insurance can be switched off under **Settings**.
+
+**Coming from the original EifelRP?** Close it and copy all `eifel_rpg.db*` files from its `data` folder into the `data` folder of this edition. Keep your old folder as a backup. Do not run both at the same time.
+
+---
+
+# Original README
 
 An external, strictly **read-only** smartphone overlay companion and career RP layer for **Assetto Corsa EVO (0.10)** Eifel Free Roam.
 
@@ -110,6 +133,11 @@ EifelRP/
 ├── start_browser_only.bat      # Zero-dependency browser dashboard launcher
 ├── requirements.txt            # Only pywebview>=5.0 (backend is pure Python stdlib)
 ├── backend/
+│   ├── extras.py               # Career Edition: version, language & feature switches
+│   ├── driving_record.py       # Career Edition: regular guests & insurance
+│   ├── console_de.py           # Career Edition: German console messages
+│   ├── update_check.py         # Career Edition: release notice at startup
+│   ├── webview_fit.py          # Career Edition: fix for Windows display scaling
 │   ├── overlay.py              # Native Windows Edge WebView2 pull-up smartphone host
 │   ├── window_anchor.py        # Multi-monitor / triple-screen / Win32 window anchoring
 │   ├── server.py               # Local HTTP + WebSocket companion server & telemetry loop
@@ -142,6 +170,7 @@ EifelRP/
 - **Map Vectors & Geocoding:** [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (`© OpenStreetMap`) via [OpenFreeMap](https://openfreemap.org/), [Photon](https://photon.komoot.io/), and Nominatim.
 - **Aerial / Satellite Imagery:** 20 cm Digital Orthophotos (`rp_dop20`) © GeoBasis-DE / [LVermGeo Rheinland-Pfalz](https://www.lvermgeo.rlp.de/), licensed under [Data Licence Germany – Attribution 2.0 (`dl-de/by-2-0`)](https://www.govdata.de/dl-de/by-2-0).
 - **Global Radio Directory:** [Radio Browser](https://www.radio-browser.info/) open community API, plus unmodified public streams from regional German broadcasters.
+- **German GPS Voice (Career Edition):** Clips generated with [Piper](https://github.com/rhasspy/piper) using the voices `de_DE-kerstin-medium` and `de_DE-thorsten-medium`. According to their model cards, the underlying recordings are CC0.
 - **GPS Voice Packs:** Offline natural Female & Male turn-by-turn voice clips synthesized using [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0 License).
 
 ## Disclaimer

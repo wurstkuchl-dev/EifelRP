@@ -10,6 +10,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0.1] - Career Edition, not released yet
+
+Based on EifelRP v0.2.0.
+
+### Added
+- Regular guests and car insurance, both can be switched off in Settings.
+- German interface, console messages and GPS voice. Language follows Windows and can be changed in Settings.
+- Notice about new Career Edition releases at startup.
+- Experimental VR page for OpenKneeboard (`/vr.html`).
+
+### Fixed
+- Special quests locked for Tier 4 and Tier 5 cars, including the Sub-7:45 Master Lap.
+- Phone cut off on the right and at the bottom with Windows scaling above 100 %.
+
 ---
 
 ## [0.2.0] - 2026-12-15
