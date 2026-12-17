@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to **EifelRP** will be documented in this file.
+All notable changes to **EifelRP Career Edition** and to the original **EifelRP** it is based on. Versions with four numbers are releases of this edition.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use Semantic Versioning (`v0.1.x` for bug fixes & tweaks, `v0.2.0`+ for major feature updates).
 
@@ -20,6 +20,7 @@ Based on EifelRP v0.2.0.
 - Notice about new Career Edition releases at startup.
 - EifelRP no longer starts a second time while another EifelRP, including the original, is already running.
 - Experimental VR support via OpenKneeboard: `start_vr.bat`, `tools/openkneeboard_setup.py` and `/vr.html`.
+- Installation guide and README in English and German, third-party notices.
 
 ### Fixed
 - Special quests locked for Tier 4 and Tier 5 cars, including the Sub-7:45 Master Lap.

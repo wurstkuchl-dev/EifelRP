@@ -1,0 +1,15 @@
+name: Idea / Idee
+description: Suggest something new. Etwas Neues vorschlagen.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like? / Was wünschst du dir?
+      description: EifelRP can only read the game, not control it. EifelRP kann das Spiel nur auslesen, nicht steuern.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What would it be good for? / Wofür wäre das gut?

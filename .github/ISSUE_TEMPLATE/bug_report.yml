@@ -1,0 +1,58 @@
+name: Problem / Fehler
+description: Something does not work. Etwas funktioniert nicht.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please write in English or German. Gern auch auf Deutsch.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / Was ist passiert?
+      description: What did you do, what did you expect, what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of this edition / Version dieser Ausgabe
+      description: See the name of the ZIP file. Steht im Namen der ZIP-Datei.
+      placeholder: 0.2.0.1
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Assetto Corsa EVO version
+      placeholder: 0.10.1
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How did you start it? / Wie gestartet?
+      options:
+        - start_eifelrp.bat
+        - start_browser_only.bat
+        - start_vr.bat
+    validations:
+      required: true
+  - type: dropdown
+    id: original
+    attributes:
+      label: Does it also happen in the original EifelRP? / Auch im Original?
+      options:
+        - I don't know / Weiß ich nicht
+        - "Yes / Ja"
+        - "No / Nein"
+  - type: textarea
+    id: console
+    attributes:
+      label: Text from the console window / Text aus dem schwarzen Fenster
+      description: Remove your Windows user name first. Vorher den Windows-Benutzernamen entfernen.
+      render: text
+  - type: textarea
+    id: display
+    attributes:
+      label: Screen / Bildschirm
+      description: Only for display problems. Resolution, Windows scaling, number of screens, fullscreen or borderless.

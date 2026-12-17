@@ -1,0 +1,99 @@
+# EifelRP Career Edition
+
+[English](README.md) · **Deutsch**
+
+Eine Karriere für den Eifel Free Roam in **Assetto Corsa EVO**: ein Smartphone auf deinem Bildschirm mit Kurieraufträgen, Fahrgästen, Garage, Bankkonto und Navi. Diese Ausgabe ergänzt Stammgäste, eine Autoversicherung und eine deutsche Fassung.
+
+> **Inoffizielle erweiterte Version von [EifelRP](https://github.com/stralec/EifelRP) von stralec**, auf Basis von v0.2.0. Das meiste hier stammt von dort. Probleme mit dieser Ausgabe bitte [hier melden](https://github.com/wurstkuchl-dev/EifelRP/issues), nicht beim Autor des Originals.
+
+![Das Handy: Startseite, Karte, EifelBank mit Versicherung und Einstellungen](docs/phone-de.png)
+
+**[Herunterladen](https://github.com/wurstkuchl-dev/EifelRP/releases/latest)** · [Installation](INSTALL.de.md) · [Änderungen](CHANGELOG.md) (englisch) · [Mitmachen](CONTRIBUTING.md) (englisch)
+
+## Was diese Ausgabe ergänzt
+
+| Funktion | Was sie macht |
+| :--- | :--- |
+| **Stammgäste** | Fahrgäste merken sich deine letzte Fahrt. Ab 4,5★ werden sie Stammgäste, buchen öfter und zahlen bis zu 30 % mehr. Unter 3★ bleiben sie weg, bis du 5 weitere Aufträge erledigt hast. |
+| **Autoversicherung** | Alle 25 km ist ein Beitrag fällig. Unfallfrei wird er Schritt für Schritt günstiger, jeder Unfall macht ihn teurer. [Einzelheiten](#autoversicherung) |
+| **Deutsche Fassung** | Oberfläche, Meldungen im Startfenster und Navi-Stimme. Die Sprache richtet sich nach Windows und lässt sich unter **Einstellungen → Sprache** ändern. |
+| **Hinweis auf Updates** | Meldet beim Start, wenn es eine neuere Version dieser Ausgabe gibt. Lädt und installiert nie etwas. |
+| **Nur einmal starten** | Startet nicht, solange schon ein EifelRP läuft, auch nicht neben dem Original. |
+| **VR (experimentell)** | Karte und Handy im Headset über OpenKneeboard. Noch nicht im Headset getestet. [Einrichtung](INSTALL.de.md#vr-mit-openkneeboard-experimentell) |
+
+**Behoben gegenüber v0.2.0:** Sonderaufträge, die für Autos der Klassen 4 und 5 gesperrt waren, und das abgeschnittene Handy bei einer Windows-Skalierung über 100 %.
+
+Stammgäste und Versicherung lassen sich unter **Einstellungen** einzeln ausschalten.
+
+### Autoversicherung
+
+Du startest in Klasse SF 1. Klasse, Preis und Strecke bis zum nächsten Beitrag stehen in der EifelBank.
+
+| Klasse | M2 | M1 | SF 0 | SF 1 | SF 2 | SF 3 | SF 4 | SF 5 | SF 6 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Beitrag** | 250 % | 200 % | 150 % | 100 % | 85 % | 70 % | 60 % | 50 % | 40 % |
+
+| Autoklasse | 1 Start | 2 Straße | 3 Sport | 4 Super | 5 GT |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **100 % je 25 km** | 300 € | 450 € | 650 € | 900 € | 1.250 € |
+
+- **25 km ohne Unfall:** eine Klasse besser.
+- **Unfall:** sofort eine Klasse schlechter. Als Unfall zählen mindestens 40 Punkte neuer Schaden innerhalb von 5 Sekunden. Weitere Treffer in den nächsten 20 Sekunden gehören dazu, kleine Rempler zählen nicht.
+
+## Was EifelRP bietet
+
+- **Handy im Spiel:** schiebt sich über das Spiel, nur im Eifel Free Roam. Geht im Vollbild, randlos, im Fenster und mit drei Bildschirmen.
+- **Navi:** 3D-Karte, Satellitenbild, Abbiegehinweise mit Stimme, 27 markierte Orte.
+- **Geld:** Du startest mit 5.000 €. Tanken, Reparaturen und Blitzer kosten.
+- **Garage:** 61 Autos in 5 Klassen zum Kaufen und Eintauschen. Das erste Startauto ist kostenlos.
+- **Aufträge:** Kurierfahrten, Fahrgäste mit Sternebewertung, 8 Sonderaufträge und NurbTaxi nach bestandener Prüfung auf der Nordschleife.
+- **Radio:** 11 Sender aus der Region und eine Suche nach weiteren.
+
+Ausführlich beschreibt das die [Projektseite des Originals](https://github.com/stralec/EifelRP#readme) (englisch).
+
+## Schnellstart
+
+Du brauchst Windows 10 oder 11, Assetto Corsa EVO ab 0.10 und [Python ab 3.10](https://www.python.org/downloads/). Beim Installieren von Python **„Add python.exe to PATH“** ankreuzen.
+
+1. Datei `eifelrp-career-v….zip` [herunterladen](https://github.com/wurstkuchl-dev/EifelRP/releases/latest) und in einen Ordner deiner Wahl entpacken.
+2. `start_eifelrp.bat` doppelklicken und das schwarze Fenster offen lassen.
+3. Spiel starten und **Eifel Free Roam** laden. Dort erscheint das Handy.
+
+Schritt für Schritt und mit Hilfe bei Problemen: **[Installation](INSTALL.de.md)**
+
+## Bedienung
+
+| Eingabe | Wirkung |
+| :--- | :--- |
+| `F10` | Handy zeigen oder wegstecken |
+| `ALT+M` | zwischen Maus und Fahren wechseln |
+| Rechtsklick auf die Karte | Ziel setzen |
+| obere Handyleiste ziehen | Handy verschieben |
+
+Beide Tasten lassen sich unter **Einstellungen** ändern.
+
+## Startarten
+
+| Was | Wie |
+| :--- | :--- |
+| Handy über dem Spiel | `start_eifelrp.bat` |
+| Browser oder zweiter Bildschirm | `start_browser_only.bat`, dann `http://127.0.0.1:8765/` öffnen. Braucht kein zusätzliches Python-Paket |
+| Echtes Handy oder Tablet | `start_eifelrp.bat --lan`, dann die angezeigte Adresse öffnen. [Bitte den Hinweis lesen](INSTALL.de.md#auf-einem-echten-handy-oder-tablet) |
+| Ohne Spiel ausprobieren | `start_eifelrp.bat --demo`. [Nutzt deinen Spielstand](INSTALL.de.md#ohne-spiel-ausprobieren) |
+| VR | `start_vr.bat` nach der [Einrichtung](INSTALL.de.md#vr-mit-openkneeboard-experimentell) |
+
+Weitere Optionen stehen in der [englischen Fassung](README.md#ways-to-start).
+
+## Sicherheit und Datenschutz
+
+- **Liest nur mit:** EifelRP liest den Speicherbereich, den das Spiel dafür bereitstellt. Es ändert keine Spieldateien und schreibt nicht ins Spiel.
+- **Bleibt auf deinem PC:** Dein Spielstand liegt im Ordner `data`. Ohne `--lan` ist EifelRP nur von deinem PC aus erreichbar.
+- **Internet:** Es gibt kein Konto und keine Auswertung deiner Nutzung. EifelRP lädt Karten, Satellitenbilder, Suchergebnisse, Radiosender und die Nummer der neuesten Version von den Diensten in den [Hinweisen zu Dritten](THIRD_PARTY_NOTICES.md) (englisch). Wie bei jeder Webseite sehen sie deine IP-Adresse.
+
+## Dank und Lizenz
+
+Danke an [stralec](https://github.com/stralec) für EifelRP und dafür, dass es Open Source ist.
+
+Veröffentlicht unter der [MIT-Lizenz](LICENSE). Karten, Stimmen und Radiosender: [Hinweise zu Dritten](THIRD_PARTY_NOTICES.md).
+
+Dies ist ein inoffizielles Fanprojekt. Es gehört nicht zu Kunos Simulazioni, 505 Games oder der Nürburgring 1927 GmbH & Co. KG und wird von ihnen nicht unterstützt.

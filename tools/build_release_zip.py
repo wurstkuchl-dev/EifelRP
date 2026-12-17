@@ -32,7 +32,7 @@ from backend import extras
 DEFAULT_VERSION_TAG = f"career-v{extras.EDITION_VERSION}"
 
 # Always excluded regardless of .gitignore edits
-HARD_EXCLUDED_DIRS = {".git", "__pycache__", ".venv", "venv", "env", "dist", "build", ".vscode", ".idea"}
+HARD_EXCLUDED_DIRS = {".git", ".github", "__pycache__", ".venv", "venv", "env", "dist", "build", ".vscode", ".idea"}
 HARD_EXCLUDED_REL = {
     "data/pois.json",
     "data/eifel_vectors.json",

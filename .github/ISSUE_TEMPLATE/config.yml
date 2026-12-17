@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Installation help / Hilfe zur Installation
+    url: https://github.com/wurstkuchl-dev/EifelRP/blob/main/INSTALL.md#if-something-does-not-work
+    about: Solutions for common problems. Auf Deutsch in INSTALL.de.md.
+  - name: Original EifelRP
+    url: https://github.com/stralec/EifelRP
+    about: For problems that also happen in the original version.
