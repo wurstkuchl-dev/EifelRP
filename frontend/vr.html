@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<!--
+  EifelRP Career Edition - phone for VR via OpenKneeboard (experimental, not part of upstream EifelRP).
+
+  Usage:  /vr.html?screen=maps   map and navigation
+          /vr.html?screen=home   home screen (screen = name after data-open in phone.html)
+
+  Shows phone.html at double resolution so text stays sharp in the headset.
+  Sound and start screen are handled by js/vr_mode.js.
+-->
+<head>
+  <meta charset="UTF-8" />
+  <title>EifelRP VR</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+    iframe { border: 0; width: 450px; height: 909px; transform-origin: 0 0; border-radius: 52px; background: #0b141c; }
+  </style>
+</head>
+<body>
+  <iframe id="phone" title="EifelRP"></iframe>
+  <script>
+    const W = 450, H = 909, SCALE = 2;
+    const screenName = new URLSearchParams(location.search).get("screen") || "maps";
+    const frame = document.getElementById("phone");
+    const fit = () => {
+      const s = Math.min(innerWidth / W, innerHeight / H) || 1;
+      frame.style.transform = `scale(${s})`;
+    };
+    addEventListener("resize", fit);
+    fit();
+    frame.src = `/phone.html?vr=${encodeURIComponent(screenName)}&dpr=${SCALE}`;
+    window.OpenKneeboard?.SetPreferredPixelSize?.(W * SCALE, H * SCALE);
+  </script>
+</body>
+</html>

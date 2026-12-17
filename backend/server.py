@@ -29,6 +29,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend import APP_VERSION
+from backend import console_de, extras
+console_de.install()
+
 from backend.carplay import (
     CarPlayDirectory,
     DEFAULT_EIFEL_LAT,
@@ -181,6 +184,7 @@ class EifelCompanionApp:
             else None
         )
         self._stop_event = asyncio.Event()
+        extras.install(self)
 
     def _register_routes(self) -> None:
         self.server.add_route("GET", "/api/health", self._api_health)
@@ -793,7 +797,7 @@ class EifelCompanionApp:
         msg_body = str((last_ev.get("message") or {}).get("body") or "")
         if callable(self.on_phone_peek):
             self.on_phone_peek(f"Message · {contact_name}", msg_body[:110], "💬", False, "default")
-        print(f"[Messages] {contact_name}: {msg_body[:90]}", flush=True)
+        print(f"[Messages] {contact_name}: {msg_body}", flush=True)
 
     async def _emit_quest_event(self, qev: dict[str, Any]) -> None:
         tier = str(self.garage.get_current(self.latest_telemetry).get("tier") or "starter")

@@ -19,6 +19,7 @@ data/*.sqlite3
 data/*.jsonl
 data/*.txt
 data/pois.json
+data/extras.json
 data/eifel_vectors.json
 !data/.gitkeep
 
