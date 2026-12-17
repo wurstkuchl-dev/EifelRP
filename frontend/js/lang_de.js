@@ -30,8 +30,6 @@
     "My favourite driver! Let's take the long way today.": "Mit dir fahre ich am liebsten! Heute nehmen wir die lange Strecke.",
     "Last ride was great, so I asked for you again.": "Die letzte Fahrt war super, deshalb wollte ich wieder dich.",
     "Last time was rough. One more chance, so please drive better.": "Letztes Mal war heftig. Eine Chance noch, also fahr bitte besser.",
-    "New rule on Eifel roads: every car needs insurance. Your premium is due every 10 km. Stay accident-free and it drops, crash and it climbs. Your class is in EifelBank.":
-      "Neue Regel in der Eifel: Jedes Auto braucht eine Versicherung. Der Beitrag wird alle 10 km fällig. Fährst du unfallfrei, sinkt er, nach einem Unfall steigt er. Deine Klasse steht in der EifelBank.",
     // --- Allgemein ---
     "Home": "Start",
     "Back": "Zurück",
@@ -1118,6 +1116,8 @@
     ["{x} was not happy with the last ride ({n}★) and won't book you for now. Finish {n2} more jobs, then you get another chance.", "{x} war mit der letzten Fahrt unzufrieden ({n}★) und bucht dich vorerst nicht mehr. Nach {n2} weiteren Aufträgen bekommst du wieder eine Chance."],
     ["Insurance · {x} · {n}%", "Versicherung · {x} · {n} %"],
     ["{n} km · {n2}% · {x}", "{n} km · {n2} % · {x}"],
+    ["New rule on Eifel roads: every car needs insurance. Your premium is due every {n} km. Stay accident-free and it drops, crash and it climbs. Your class is in EifelBank.",
+     "Neue Regel in der Eifel: Jedes Auto braucht eine Versicherung. Der Beitrag wird alle {n} km fällig. Fährst du unfallfrei, sinkt er, nach einem Unfall steigt er. Deine Klasse steht in der EifelBank."],
     ["Due in {n} km", "Fällig in {n} km"],
     ["Accident · {x} → {y}", "Unfall · {x} → {y}"],
     ["Insurance now {e} per {n} km", "Versicherung jetzt {e} pro {n} km"],

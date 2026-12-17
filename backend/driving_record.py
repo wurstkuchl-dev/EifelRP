@@ -34,14 +34,14 @@ MAX_LEVEL = 3
 BONUS_PER_LEVEL_PCT = 10
 
 # --- Insurance ---
-PERIOD_KM = 10.0
-PREMIUM_EUR = {"starter": 120.0, "street": 180.0, "sport": 260.0, "super": 360.0, "gt": 500.0}
+PERIOD_KM = 25.0
+PREMIUM_EUR = {"starter": 300.0, "street": 450.0, "sport": 650.0, "super": 900.0, "gt": 1250.0}
 CLASSES: tuple[tuple[str, int], ...] = (  # (name, percent of base premium), worst first
     ("M2", 250), ("M1", 200), ("SF 0", 150), ("SF 1", 100), ("SF 2", 85),
     ("SF 3", 70), ("SF 4", 60), ("SF 5", 50), ("SF 6", 40),
 )
 START_CLASS = 3  # SF 1
-ACCIDENT_STEPS = 2
+ACCIDENT_STEPS = 1
 ACCIDENT_DMG = 40.0  # this much new damage ...
 ACCIDENT_WINDOW_SEC = 5.0  # ... within this time is an accident
 ACCIDENT_COOLDOWN_SEC = 20.0  # later hits belong to the same accident
@@ -317,7 +317,7 @@ class Insurance:
 
 
 WELCOME = (
-    "New rule on Eifel roads: every car needs insurance. Your premium is due every 10 km. "
+    f"New rule on Eifel roads: every car needs insurance. Your premium is due every {PERIOD_KM:.0f} km. "
     "Stay accident-free and it drops, crash and it climbs. Your class is in EifelBank."
 )
 
