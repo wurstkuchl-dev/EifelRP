@@ -57,6 +57,7 @@ from backend.window_anchor import (
     user32,
     xy_to_custom_pct,
 )
+from backend.webview_fit import fit_webview
 
 # Must be called before importing/initializing GUI toolkits
 enable_dpi_awareness()
@@ -607,6 +608,7 @@ class PhoneOverlayController:
 
         while not self._stop.is_set():
             now = time.monotonic()
+            fit_webview(self.hwnd)
 
             # 0. Auto-hide cleanly whenever alt-tabbed away from Assetto Corsa EVO
             if self._is_game_active():
