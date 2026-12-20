@@ -145,16 +145,20 @@ class Translator:
                 return re.sub(r"\{(\w+)\}", lambda k: val[k.group(1)], de)
         return None
 
-    def words(self, s: str) -> str:
+    def _direct(self, s: str) -> str | None:
         if s in self.texts:
             return self.texts[s]
-        hit = self._apply(self.rules, s, "xyz")
+        return self._apply(self.rules, s, "xyz")
+
+    def words(self, s: str) -> str:
+        hit = self._direct(s)
         if hit is not None:
             return hit
+        # like lang_de.js: brackets only around a whole known text, otherwise split at " · "
         deco = re.fullmatch(r'([("“]*)(.*?)([)"”]*)', s, re.S)
         if deco and deco.group(2) and deco.group(2) != s:
-            inner = self.words(deco.group(2))
-            if inner != deco.group(2):
+            inner = self._direct(deco.group(2))
+            if inner is not None:
                 return deco.group(1) + inner + deco.group(3)
         parts = re.split(r"(\s*[·\n]\s*)", s)
         if len(parts) > 1:
