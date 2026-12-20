@@ -16,6 +16,7 @@ Based on EifelRP v0.3.0. Version 0.2.0.1 was never released, its changes are par
 
 ### Added
 - Regular guests and car insurance, both can be switched off in Settings.
+- Rental cars from v0.3.0 are not covered by your insurance: no premium distance and no accidents while a rental is active, their own deductible applies.
 - German interface, console messages and GPS voice. Language follows Windows and can be changed in Settings.
 - Notice about new Career Edition releases at startup.
 - EifelRP no longer starts a second time while another EifelRP, including the original, is already running.
@@ -23,6 +24,7 @@ Based on EifelRP v0.3.0. Version 0.2.0.1 was never released, its changes are par
 - Installation guide and README in English and German, third-party notices.
 
 ### Fixed
+- Console messages from contacts are shown in full instead of being cut after 90 characters.
 - Phone cut off on the right and at the bottom with Windows scaling above 100 %.
 
 ---

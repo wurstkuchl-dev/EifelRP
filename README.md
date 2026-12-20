@@ -40,6 +40,43 @@ You start in class SF 1. The current class, the price and the distance to the ne
 - **25 km without an accident:** one class better.
 - **Accident:** one class worse right away. An accident means at least 40 points of new damage within 5 seconds. Further hits in the next 20 seconds belong to the same accident, small bumps do not count.
 
+## Changes to the original
+
+This edition stays as close to the original as possible, so new versions of EifelRP can be merged with Git. New features live in their own files. The original code is only touched where they hook in.
+
+**What plays differently**
+
+- **Passenger offers:** regular guests change who books you, how far they ride and how much they pay (up to 30 % more). Passengers you disappointed stay away for a while.
+- **Costs:** the insurance premium every 25 km is a new expense. Accidents make it more expensive. Rental cars are not insured by you, they have their own deductible.
+- **Everything else is unchanged:** prices, courier jobs, garage, NurbTaxi, rentals and speed cameras work exactly as in the original. Regular guests and insurance can be switched off in Settings, then passenger jobs and costs are as in the original.
+
+**Files changed in the original**
+
+| File | Change |
+| :--- | :--- |
+| `backend/server.py` | loads insurance, regular guests, settings and the German console. Messages in the console are no longer cut after 90 characters |
+| `backend/overlay.py` | refuses to start a second time, fits the phone to Windows scaling |
+| `frontend/phone.html`, `frontend/index.html` | load the German texts, the new settings and the VR view |
+| `start_eifelrp.bat`, `start_browser_only.bat` | check for a new release of this edition at startup |
+| `tools/build_release_zip.py` | names the archive after this edition, leaves out `.github` |
+| `README.md`, `CHANGELOG.md` | describe this edition |
+
+**New files**
+
+| File | Content |
+| :--- | :--- |
+| `backend/driving_record.py` | regular guests and insurance |
+| `backend/extras.py`, `frontend/js/extras.js` | edition version, language, switches in Settings |
+| `backend/console_de.py`, `frontend/js/lang_de.js`, `frontend/audio/gps/de_*` | German console, interface and GPS voice |
+| `backend/update_check.py` | update notice at startup |
+| `backend/single_instance.py` | protection against starting twice |
+| `backend/webview_fit.py` | fix for Windows scaling above 100 % |
+| `frontend/vr.html`, `frontend/js/vr_mode.js`, `start_vr.bat`, `tools/openkneeboard_setup.py` | VR via OpenKneeboard |
+| `tools/gps_voice_de.py` | generates the German GPS voice |
+| `INSTALL*.md`, `README.de.md`, `CONTRIBUTING.md`, `THIRD_PARTY_NOTICES.md`, `docs/`, `.github/` | documentation and issue templates |
+
+The full list of changes per version is in the [Changelog](CHANGELOG.md).
+
 ## What EifelRP offers
 
 - **Smartphone overlay:** slides up over the game, only in Eifel Free Roam. Works in fullscreen, borderless, windowed and on triple screens.

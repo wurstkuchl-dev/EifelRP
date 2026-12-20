@@ -40,6 +40,43 @@ Du startest in Klasse SF 1. Klasse, Preis und Strecke bis zum nächsten Beitrag 
 - **25 km ohne Unfall:** eine Klasse besser.
 - **Unfall:** sofort eine Klasse schlechter. Als Unfall zählen mindestens 40 Punkte neuer Schaden innerhalb von 5 Sekunden. Weitere Treffer in den nächsten 20 Sekunden gehören dazu, kleine Rempler zählen nicht.
 
+## Änderungen am Original
+
+Diese Ausgabe bleibt so nah wie möglich am Original, damit neue Versionen von EifelRP per Git übernommen werden können. Neues steckt in eigenen Dateien. Der Code des Originals wird nur dort angefasst, wo es eingehängt wird.
+
+**Was sich anders spielt**
+
+- **Fahrgastangebote:** Stammgäste ändern, wer dich bucht, wie weit gefahren wird und wie viel es gibt (bis zu 30 % mehr). Enttäuschte Fahrgäste bleiben eine Weile weg.
+- **Kosten:** Der Versicherungsbeitrag alle 25 km ist neu. Unfälle machen ihn teurer. Mietwagen versicherst nicht du, für sie gilt die Selbstbeteiligung der Vermietung.
+- **Alles andere ist unverändert:** Preise, Kurieraufträge, Garage, NurbTaxi, Mietwagen und Blitzer funktionieren wie im Original. Stammgäste und Versicherung lassen sich in den Einstellungen ausschalten, dann sind Fahrgastaufträge und Kosten wie im Original.
+
+**Geänderte Dateien des Originals**
+
+| Datei | Änderung |
+| :--- | :--- |
+| `backend/server.py` | lädt Versicherung, Stammgäste, Einstellungen und die deutsche Konsole. Nachrichten in der Konsole werden nicht mehr nach 90 Zeichen abgeschnitten |
+| `backend/overlay.py` | verhindert einen zweiten Start, passt das Handy an die Windows-Skalierung an |
+| `frontend/phone.html`, `frontend/index.html` | laden die deutschen Texte, die neuen Einstellungen und die VR-Ansicht |
+| `start_eifelrp.bat`, `start_browser_only.bat` | prüfen beim Start, ob es eine neue Version dieser Ausgabe gibt |
+| `tools/build_release_zip.py` | benennt das Archiv nach dieser Ausgabe, lässt `.github` weg |
+| `README.md`, `CHANGELOG.md` | beschreiben diese Ausgabe |
+
+**Neue Dateien**
+
+| Datei | Inhalt |
+| :--- | :--- |
+| `backend/driving_record.py` | Stammgäste und Versicherung |
+| `backend/extras.py`, `frontend/js/extras.js` | Version, Sprache, Schalter in den Einstellungen |
+| `backend/console_de.py`, `frontend/js/lang_de.js`, `frontend/audio/gps/de_*` | deutsche Konsole, Oberfläche und Navi-Stimme |
+| `backend/update_check.py` | Hinweis auf neue Versionen beim Start |
+| `backend/single_instance.py` | Schutz gegen doppelten Start |
+| `backend/webview_fit.py` | Korrektur für Windows-Skalierung über 100 % |
+| `frontend/vr.html`, `frontend/js/vr_mode.js`, `start_vr.bat`, `tools/openkneeboard_setup.py` | VR über OpenKneeboard |
+| `tools/gps_voice_de.py` | erzeugt die deutsche Navi-Stimme |
+| `INSTALL*.md`, `README.de.md`, `CONTRIBUTING.md`, `THIRD_PARTY_NOTICES.md`, `docs/`, `.github/` | Doku und Meldevorlagen |
+
+Alle Änderungen je Version stehen im [Changelog](CHANGELOG.md) (englisch).
+
 ## Was EifelRP bietet
 
 - **Handy im Spiel:** schiebt sich über das Spiel, nur im Eifel Free Roam. Geht im Vollbild, randlos, im Fenster und mit drei Bildschirmen.
