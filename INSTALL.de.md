@@ -91,13 +91,9 @@ Das Handy zeigt dann eine simulierte Fahrt. **Das nutzt deinen echten Spielstand
 
 ## Auf einem echten Handy oder Tablet
 
-```bat
-start_eifelrp.bat --lan
-```
+Auf dem Handy im Spiel **Einstellungen → Echtes Handy (WLAN-QR)** öffnen, den WLAN-Zugriff einschalten und den Code mit dem Gerät scannen. Es muss im selben Netzwerk sein. Alternativ mit `start_eifelrp.bat --lan` starten und die Adresse aus dem schwarzen Fenster öffnen. Fragt Windows nach der Firewall, nur **private** Netzwerke erlauben.
 
-Die Adresse aus dem schwarzen Fenster auf einem Gerät im selben Netzwerk öffnen. Fragt Windows nach der Firewall, nur **private** Netzwerke erlauben.
-
-> Es gibt kein Passwort. Solange EifelRP so läuft, kann jedes Gerät in deinem Netzwerk es öffnen und bedienen. Nutze das nur zu Hause, nicht in öffentlichen oder geteilten Netzen.
+> Es gibt kein Passwort. Solange der WLAN-Zugriff an ist, kann jedes Gerät in deinem Netzwerk EifelRP öffnen und bedienen. Die Einstellung **bleibt auch nach einem Neustart an**, bis du sie wieder ausschaltest. Nutze das nur zu Hause, nicht in öffentlichen oder geteilten Netzen.
 
 ## VR mit OpenKneeboard (experimentell)
 

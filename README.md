@@ -43,9 +43,10 @@ You start in class SF 1. The current class, the price and the distance to the ne
 ## What EifelRP offers
 
 - **Smartphone overlay:** slides up over the game, only in Eifel Free Roam. Works in fullscreen, borderless, windowed and on triple screens.
-- **Sat-nav:** 3D map, satellite view, turn-by-turn directions with voice, 27 marked places.
+- **Sat-nav:** top-down map, satellite view, speed limit signs, speed camera warnings, turn-by-turn directions with voice, 27 marked places.
 - **Economy:** you start with €5,000. Fuel, repairs and speeding tickets cost money.
-- **Garage:** 61 cars in 5 tiers to buy and trade in. The first starter car is free.
+- **Garage:** 77 cars in 5 tiers to buy and trade in, with a logbook for each car. The first starter car is free.
+- **Track rentals:** rent a car you do not own for 1, 2 or 4 laps of the Nordschleife.
 - **Jobs:** courier runs, passengers with star ratings, 8 special quests, and NurbTaxi after passing the exam on the Nordschleife.
 - **Radio:** 11 regional stations, plus search for others.
 
@@ -78,7 +79,7 @@ Both keys can be changed under **Settings**.
 | :--- | :--- |
 | Phone over the game | `start_eifelrp.bat` |
 | Browser or second monitor | `start_browser_only.bat`, then open `http://127.0.0.1:8765/`. Needs no extra Python package |
-| Real phone or tablet | `start_eifelrp.bat --lan`, then open the address shown. [Please read the note](INSTALL.md#on-a-real-phone-or-tablet) |
+| Real phone or tablet | **Settings → Real Phone (Wi-Fi QR)**, then scan the code. Or start with `start_eifelrp.bat --lan`. [Please read the note](INSTALL.md#on-a-real-phone-or-tablet) |
 | Try it without the game | `start_eifelrp.bat --demo`. [Uses your save](INSTALL.md#try-it-without-the-game) |
 | VR | `start_vr.bat` after the [setup](INSTALL.md#vr-with-openkneeboard-experimental) |
 
@@ -100,7 +101,7 @@ Both keys can be changed under **Settings**.
 ## Safety and privacy
 
 - **Reads only:** EifelRP reads the shared memory that the game provides. It does not change game files and does not write to the game.
-- **Stays on your PC:** Your save is in the `data` folder. Without `--lan`, only your own PC can reach EifelRP.
+- **Stays on your PC:** Your save is in the `data` folder. Unless you switch on Wi-Fi access (Settings or `--lan`), only your own PC can reach EifelRP.
 - **Internet:** There is no account and no usage tracking. EifelRP loads maps, satellite images, search results, radio streams and the version number of the latest release from the services listed in [Third-party notices](THIRD_PARTY_NOTICES.md). As with any website, they see your IP address.
 
 ## Thanks and license

@@ -43,9 +43,10 @@ Du startest in Klasse SF 1. Klasse, Preis und Strecke bis zum nächsten Beitrag 
 ## Was EifelRP bietet
 
 - **Handy im Spiel:** schiebt sich über das Spiel, nur im Eifel Free Roam. Geht im Vollbild, randlos, im Fenster und mit drei Bildschirmen.
-- **Navi:** 3D-Karte, Satellitenbild, Abbiegehinweise mit Stimme, 27 markierte Orte.
+- **Navi:** Karte von oben, Satellitenbild, Tempolimit-Schilder, Blitzerwarnung, Abbiegehinweise mit Stimme, 27 markierte Orte.
 - **Geld:** Du startest mit 5.000 €. Tanken, Reparaturen und Blitzer kosten.
-- **Garage:** 61 Autos in 5 Klassen zum Kaufen und Eintauschen. Das erste Startauto ist kostenlos.
+- **Garage:** 77 Autos in 5 Klassen zum Kaufen und Eintauschen, mit Fahrtenbuch für jedes Auto. Das erste Startauto ist kostenlos.
+- **Mietwagen:** ein Auto, das dir nicht gehört, für 1, 2 oder 4 Runden auf der Nordschleife mieten.
 - **Aufträge:** Kurierfahrten, Fahrgäste mit Sternebewertung, 8 Sonderaufträge und NurbTaxi nach bestandener Prüfung auf der Nordschleife.
 - **Radio:** 11 Sender aus der Region und eine Suche nach weiteren.
 
@@ -78,7 +79,7 @@ Beide Tasten lassen sich unter **Einstellungen** ändern.
 | :--- | :--- |
 | Handy über dem Spiel | `start_eifelrp.bat` |
 | Browser oder zweiter Bildschirm | `start_browser_only.bat`, dann `http://127.0.0.1:8765/` öffnen. Braucht kein zusätzliches Python-Paket |
-| Echtes Handy oder Tablet | `start_eifelrp.bat --lan`, dann die angezeigte Adresse öffnen. [Bitte den Hinweis lesen](INSTALL.de.md#auf-einem-echten-handy-oder-tablet) |
+| Echtes Handy oder Tablet | **Einstellungen → Echtes Handy (WLAN-QR)**, dann den Code scannen. Oder mit `start_eifelrp.bat --lan` starten. [Bitte den Hinweis lesen](INSTALL.de.md#auf-einem-echten-handy-oder-tablet) |
 | Ohne Spiel ausprobieren | `start_eifelrp.bat --demo`. [Nutzt deinen Spielstand](INSTALL.de.md#ohne-spiel-ausprobieren) |
 | VR | `start_vr.bat` nach der [Einrichtung](INSTALL.de.md#vr-mit-openkneeboard-experimentell) |
 
@@ -87,7 +88,7 @@ Weitere Optionen stehen in der [englischen Fassung](README.md#ways-to-start).
 ## Sicherheit und Datenschutz
 
 - **Liest nur mit:** EifelRP liest den Speicherbereich, den das Spiel dafür bereitstellt. Es ändert keine Spieldateien und schreibt nicht ins Spiel.
-- **Bleibt auf deinem PC:** Dein Spielstand liegt im Ordner `data`. Ohne `--lan` ist EifelRP nur von deinem PC aus erreichbar.
+- **Bleibt auf deinem PC:** Dein Spielstand liegt im Ordner `data`. Solange du den WLAN-Zugriff nicht einschaltest (Einstellungen oder `--lan`), ist EifelRP nur von deinem PC aus erreichbar.
 - **Internet:** Es gibt kein Konto und keine Auswertung deiner Nutzung. EifelRP lädt Karten, Satellitenbilder, Suchergebnisse, Radiosender und die Nummer der neuesten Version von den Diensten in den [Hinweisen zu Dritten](THIRD_PARTY_NOTICES.md) (englisch). Wie bei jeder Webseite sehen sie deine IP-Adresse.
 
 ## Dank und Lizenz
