@@ -170,9 +170,11 @@ class RegularGuests:
 class Insurance:
     """Mandatory insurance: due by distance, price depends on driving record and car tier."""
 
-    def __init__(self, db: Any, garage: Any) -> None:
+    def __init__(self, db: Any, garage: Any, rentals: Any = None) -> None:
         self.db = db
         self.garage = garage
+        self.rentals = rentals
+        self.in_rental = False  # rental cars have their own deductible, so no premium and no accidents
         self.reset_detector()
         self._session: Any = None
         self._load()
@@ -229,8 +231,15 @@ class Insurance:
             "paid_eur": round(self.state["paid"], 2),
         }
 
+    def _rental_active(self, telemetry: dict[str, Any]) -> bool:
+        lookup = getattr(self.rentals, "is_model_active_rental", None)
+        if lookup is None:
+            return False
+        act = lookup(str((telemetry.get("driver") or {}).get("car_model") or ""))
+        return bool(act and act.get("status") == "active")
+
     def add_km(self, km: float) -> None:
-        if not extras.settings["insurance"]:
+        if not extras.settings["insurance"] or self.in_rental:
             return
         self.state["km"] += max(0.0, float(km))
         self._save()
@@ -248,6 +257,10 @@ class Insurance:
             self._session = economy._session_key
             self.reset_detector()
         damage = float(economy.latest_status.get("total_damage") or 0.0)
+        self.in_rental = self._rental_active(telemetry)
+        if self.in_rental:
+            self._ref = None  # start fresh once the rental is over
+            return events
         if self._ref is None or now < economy._grace_until:
             self._ref = damage
         elif self._accident(damage, now):
@@ -325,7 +338,7 @@ WELCOME = (
 def install(app: Any) -> None:
     db, economy, contracts, messages = app.db, app.economy, app.contracts, app.messages
     guests = RegularGuests(db, contracts)
-    insurance = Insurance(db, app.garage)
+    insurance = Insurance(db, app.garage, getattr(app, "rentals", None))
     app.guests, app.insurance = guests, insurance
 
     # Post-process new passenger offers
