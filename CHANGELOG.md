@@ -10,7 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-## [0.3.0.1] - Career Edition, not released yet
+## [0.3.0.1] - 2026-12-20 - Career Edition
 
 Based on EifelRP v0.3.0. Version 0.2.0.1 was never released, its changes are part of this one.
 
