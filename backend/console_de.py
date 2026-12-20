@@ -27,6 +27,8 @@ LINES: list[tuple[str, str]] = [
     # Startblock
     ("  EIFELRP v{x} — Companion Server (DEMO MODE (synthetic Eifel drive))", "  EIFELRP v{x} — Server (DEMO: simulierte Fahrt)"),
     ("  EIFELRP v{x} — Companion Server (LIVE ACE 0.10 (read-only))", "  EIFELRP v{x} — Server (LIVE mit AC EVO 0.10, liest nur mit)"),
+    ("  EIFELRP v{x} — Companion Server (DEMO MODE)", "  EIFELRP v{x} — Server (DEMO: simulierte Fahrt)"),
+    ("  EIFELRP v{x} — Companion Server", "  EIFELRP v{x} — Server (LIVE mit AC EVO, liest nur mit)"),
     ("  Notice    : Port {n} was busy or reserved by Windows — using port {n2}", "  Hinweis   : Port {n} ist belegt oder von Windows reserviert — nutze Port {n2}"),
     ("  Dashboard : {x}", "  Übersicht : {x}"),
     ("  Overlay   : {x}", "  Overlay   : {x}"),
@@ -46,6 +48,7 @@ LINES: list[tuple[str, str]] = [
     ("  Display   : {t} (anchor: {t2})", "  Anzeige   : {t} (Position: {t2})"),
     ("  Real Phone: {x}  (same Wi-Fi / LAN)", "  Smartphone: {x}  (im selben WLAN)"),
     ("  Overlay UI: {x}  (PC only; run --lan for real phone)", "  Im Browser: {x}  (nur an diesem PC, fürs Smartphone mit --lan starten)"),
+    ("  Overlay UI: {x}  (PC only; enable Real Phone QR in Settings)", "  Im Browser: {x}  (nur an diesem PC, fürs Smartphone in den Einstellungen „Echtes Handy“ einschalten)"),
     ("Server stopped cleanly.", "Server beendet."),
 
     # Bereitschaft und Fehler
@@ -60,6 +63,11 @@ LINES: list[tuple[str, str]] = [
      "[Server] Tipp: Prüfe, ob EifelRP schon läuft, starte mit „--port 18765“ oder erlaube python.exe in Firewall und Virenscanner."),
     ("[Hotkey {x}] callback error: {y}", "[Taste {x}] Fehler: {y}"),
     ("[Hotkey {x}] {t}", "[Taste {x}] {t}"),
+    ("[LAN] Wi-Fi Real Phone ENABLED -> {x}", "[LAN] Echtes Handy per WLAN EINGESCHALTET -> {x}"),
+    ("[LAN] Wi-Fi Real Phone DISABLED -> {x}", "[LAN] Echtes Handy per WLAN AUSGESCHALTET -> {x}"),
+    ("[LAN] Phone WebSocket connected from {x}", "[LAN] Handy per WebSocket verbunden: {x}"),
+    ("[LAN] Phone WebSocket error ({x}): {y}", "[LAN] Handy-WebSocket Fehler ({x}): {y}"),
+    ("[LAN] Phone WebSocket disconnected ({x})", "[LAN] Handy per WebSocket getrennt ({x})"),
 
     # Straßenkarte
     ("[Map Vectors] Downloading Eifel roads/buildings/fields from OpenStreetMap...", "[Karte] Straßen, Gebäude und Felder der Eifel werden von OpenStreetMap geladen..."),
@@ -79,6 +87,7 @@ LINES: list[tuple[str, str]] = [
     ("[Economy] {t} — {t2}", "[Bank] {t} — {t2}"),
     ("[Nordschleife] {t} — {t2}", "[Nordschleife] {t} — {t2}"),
     ("[Garage] {t} — {t2}", "[Garage] {t} — {t2}"),
+    ("[EifelRentals] {t} — {t2}", "[Mieten] {t} — {t2}"),
     ("[Contracts] {t} — {t2}", "[Aufträge] {t} — {t2}"),
     ("[Messages] {t}: {t2}", "[Nachricht] {t}: {t2}"),
     ("[Quests] {t}: {t2}", "[Sonderauftrag] {t}: {t2}"),
