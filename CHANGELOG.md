@@ -10,9 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-## [0.2.0.1] - Career Edition, not released yet
+## [0.3.0.1] - Career Edition, not released yet
 
-Based on EifelRP v0.2.0.
+Based on EifelRP v0.3.0. Version 0.2.0.1 was never released, its changes are part of this one.
 
 ### Added
 - Regular guests and car insurance, both can be switched off in Settings.
@@ -23,8 +23,40 @@ Based on EifelRP v0.2.0.
 - Installation guide and README in English and German, third-party notices.
 
 ### Fixed
-- Special quests locked for Tier 4 and Tier 5 cars, including the Sub-7:45 Master Lap.
 - Phone cut off on the right and at the bottom with Windows scaling above 100 %.
+
+---
+
+## [0.3.0] - 2026-12-18
+
+### Added
+- **NurbTaxi Dispatch in Messages & Readable Multi-Line Banners:** Added a dedicated **NurbTaxi Dispatch (`NT`)** thread in the **Messages** app (appearing automatically once you take a NurbTaxi run) that saves full step-by-step guest briefings & rules on accept, Gantry drop-off instructions, complete post-run BTG/rating/payout receipts, and exact abort reasons — and upgraded top phone notification banners to wrap cleanly up to 3 lines with longer reading time so messages are never cut off mid-sentence.
+- **EifelRentals — Touristenfahrten Track Rentals:** Added a dedicated **Rentals** tab inside **Garage** where you can rent any unowned Tier 2–5 dealership vehicle for **1 / 2 / 4 Nordschleife BTG lap packs** (book ahead and switch into the car at Touristenfahrten Garage for automatic activation, or 1-tap quick-rent a car you're already seated in). Rentals count toward BTG Personal Bests and NurbTaxi License Exam laps (while street Courier, Passenger Rides, and NurbTaxi passenger jobs remain owned-car only), track reset-proof cumulative damage for a fair proportional deductible (`€0` clean return if `≤ 5` pts), support `+1 Lap` add-ons and automatic car-swap returns, send live **EifelRentals SMS messages** in the **Messages** app (booking confirmations, key pickup notices, tracker alerts, and full post-ride session summaries), and enforce a live **Track-Only Geofence** with a `45 s` countdown banner in Dynamic Island, Home, Maps, and Garage (`€350` → `€500` → repossession) if you take a rental car onto public Eifel roads.
+- **Per-Car Driving History Logbook:** Tapping any owned car in **Garage → My Cars** now reveals its complete **Driving Logbook** — live odometer, clean km percentage, recorded top speed (`km/h`), speeding tickets & fines, fuel & repair costs, career earnings, best Nordschleife BTG lap, Top Run highlight, and recent runs history.
+- **Real Phone / Tablet Wi-Fi QR Code Pairing & Wireless PC Audio Remote:** Open **Settings → Real Phone (Wi-Fi QR)** to enable local Wi-Fi access live with zero restart, scan the built-in QR code from your iPhone or Android camera, pinch-to-zoom and press-and-hold to route on touchscreens, and use your mounted phone as a synced wireless FM Radio remote for your PC headset/speakers (preventing duplicate phone-speaker audio when the PC overlay is running), backed by gzipped map vectors and automatic live-sync fallback.
+- **Large Live German Speed Limit Sign, Circular G-Force Meter & Camera Alert HUD:** Added an authentic, high-contrast German StVO circular Speed Limit Sign (`50` / `70` / `100` km/h) with an integrated live speed pill and attached **Speed Camera Warning / Braking Countdown** banner in the bottom-left of the Maps app — automatically swapping to a smooth **60 fps Motorsport G-Force Meter** (crosshair reticle, glowing G-ball, and fixed red live G readout) while on the Nordschleife, and clickable on public roads to stay swapped on the G-Force Meter until clicked back.
+- **Complete 77-Car Assetto Corsa EVO 0.10 Dealership Roster:** Added all remaining ACE 0.10 vehicles across 28 manufacturers — **Mazda RX-7 Spirit R Type A (FD)**, **Morgan Super 3**, **Renault 5 GT Turbo**, **Mini John Cooper S Mk VI**, **Alfa Romeo 75 1.8 Turbo Evoluzione**, **Caterham Seven Academy Racer**, **Ford Escort RS Cosworth**, **Lancia Delta HF Integrale Evoluzione II**, **Mercedes-Benz 190E 2.5-16 Evo II**, **Peugeot 205 T16**, **Honda NSX-R (NA1)**, **Toyota Supra Turbo RZ (Mk IV)**, **Porsche 911 Turbo 3.6 (964)**, **Audi R8 V10 Performance quattro**, **Dallara EXP**, and **Audi R8 LMS GT2** (plus updated **Lamborghini Huracán Super Trofeo EVO2** to match ACE's actual car) — while keeping the **€0 Free Starter** pool strictly locked to the original **7 starter cars**.
+- **Phone UI Visual Refresh & Home Quick Widgets:** Refined EifelOS frosted-glass cards with subtle top-edge specular depth, upgraded bespoke duotone vector app icons across the 3×3 Home grid, and added a compact 3-chip Home quick-status strip (**Clean Streak**, **NurbTaxi License**, and **Garage Count**).
+- **Smooth App Transitions & Real Back History:** Switching between the Home screen and apps now uses crisp GPU-accelerated zoom animations, jumping between apps (e.g., Courier → Maps or Vehicle → Driver Profile) uses smooth push/pop slide transitions, and tapping Back (`‹` or bottom dock Back) steps back through your actual screen history instead of always jumping straight to Home.
+- **Smooth Sheets, Modals & Tactile Feedback:** Places search, POI inspect cards, Vehicle Spec sheets, Bank receipt sheets, Message threads, Wi-Fi QR pairing, and confirmation modals now slide/pop cleanly in the visible viewport even on scrolled pages, with subtle press feedback on icons, dock controls, tabs, and cards.
+
+### Changed
+- **Rebalanced Repairs & Speeding Tickets (-15% + €750 Ticket Cap):** Lowered garage / `Esc → Car Reset` repair billing by **15%** (`€2.13/pt`, `€42.50` min, `€1,020` cap — auto-migrating existing saves), reduced all Blitzer speeding ticket tiers by **15%** (`€25`–`€595` up to `+70 km/h`), and added a hard **€750** maximum cap on extreme speeding fines.
+- **Driver Profile Missions Breakdown Clarity:** Updated the `Missions Done` tile to match app names (`courier`, `rides`, `taxi`, `quests`) across two balanced lines so all four mission types add up cleanly at a glance.
+- **Clearer Special Quest Tier Labels:** Updated Special Quest tier badges and car requirement messages in **Messages** to clearly show exact garage tiers (`T2+ (Street)`, `T3+ (Sport)`, `T4+ (Supercar)`) and fixed `super` / `gt` tier matching against the dealership catalog.
+- **Stronger FM Radio Voice Ducking & GPS Voice Smoothness:** FM Radio now smoothly eases down to `12%` right before GPS voice prompts begin (`140 ms` fade-down) and gently fades back up (`520 ms` fade-up with a `180 ms` chained-turn hold tail), paired with tighter neural OGG clip cadence and click-free gain envelopes.
+- **Crisp Top-Down Bird's-Eye Sat-Nav Maps:** Replaced the tilted 3D perspective camera with a clean, razor-sharp 1:1 top-down bird's-eye driving map across both **World** and **Satellite** styles — keeping the modern turn-by-turn banner, right-rail controls, bottom Trip Dock, directional route chevrons, higher-sharpness satellite caching with instant parent-tile fallback, and clean GT coupe avatar.
+- **Always-On Career Vehicle Ownership:** Removed the `Lock ON` / `Lock OFF` bypass button from the Garage header so Zero-to-Hero vehicle ownership is always enforced cleanly.
+- **Modular EifelOS Frontend Architecture:** Split `frontend/js/phone.js` into focused zero-build ES modules under `frontend/js/phone/` (`formatters.js`, `map_artwork.js`, `audio_alerts.js`, `gps_voice.js`, `fm_radio.js`, `transitions.js`) for cleaner maintenance and faster future feature development, and prevented redundant map canvas clears when switching back to Maps.
+- Explicitly set `.js`/`.css` MIME types in `backend/ws_server.py` so ES module imports always load cleanly regardless of Windows registry associations.
+
+### Fixed
+- **NurbTaxi Lap Navigation & Real-Time Nordschleife Corner Callouts:** Accepting a NurbTaxi mission away from the circuit auto-routes you to the Touristenfahrten Gate and immediately cancels road routing & silences street GPS voice the instant you reach the gate/parking lot (switching cleanly into Track Mode with zero `"Recalculating"` prompts on the entry chute); finishing at Döttinger Höhe Gantry uses direct track-exit guidance (`Pull into Devil's Diner`) instead of routing onto the public roundabout; and all 39 Nordschleife corner zones (including **Brünnchen → Eiskurve → Pflanzgarten → Stefan-Bellof-S → Schwalbenschwanz → Kleines Karussell → Galgenkopf**) were recalibrated to exact real-world centerline coordinates with speed-scaled forward lookahead so turn names update crisply as you enter each corner.
+- **Highway Overpass Detours & Off-Ramp Voice/Banner Prompts:** Fixed grade-separated highway interchanges (such as the B257 / L92 Quiddelbach–Müllenbach overpass) routing through-traffic down a slightly shorter off-ramp/on-ramp loop instead of staying straight over the bridge, and added shallow off-ramp fork detection so legitimate highway exits reliably show and speak **`Keep right`** / **`Keep left`**.
+- **Roundabout Exit-Count Accuracy:** Fixed off-by-one roundabout exit numbering across Eifel — including the B258 / Historisches Fahrerlager roundabout and the 4-arm Touristenfahrten / Devil's Diner roundabout (mapping its missing North *Ticketverkauf* exit so exiting the parking lot toward Nürburg / Barweiler accurately calls the **3rd exit**) — by evaluating physical exits across each complete roundabout ring in strict counter-clockwise angular order and filtering stitched one-way entry ramps and micro-stubs.
+- **Softer Notification Chimes & Settings Polish:** Replaced harsh full-volume Windows system beeps on incoming messages/alerts with smooth volume-scaled soft chimes tied to **Alert Volume**, moved **Real Phone (Wi-Fi QR)** right below **Phone Opacity**, removed the unused **Test Peek Notification** row, and renamed **"Pocket Phone"** to **"Hide Phone"**.
+- **Map Auto-Follow & Smart Re-Center:** Opening Maps or clearing/finishing a waypoint now automatically re-engages live car following, tapping the Compass button while unfollowed immediately snaps back to your car, and dragging the map while driving (`≥ 8 km/h`) automatically re-centers after `7.5 s` of inactivity.
+- **NurbTaxi / Nordschleife False Teleport on Escape Menu (Multiplayer):** Pressing `Esc` mid-lap while your car keeps coasting in multiplayer Free Roam no longer falsely triggers `Teleport detected mid-lap` on resume — EifelRP now tracks smooth on-track coasting during pause (advancing sectors and lap time fairly) while still catching real World Map / pit teleports.
 
 ---
 

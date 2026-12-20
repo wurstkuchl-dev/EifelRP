@@ -85,7 +85,7 @@ export class MapTileLayer {
       scale: 1.0,
     };
     this.cache = new Map(); // key -> { img, loaded, failed, lastUsed }
-    this.maxCache = 260;
+    this.maxCache = 360;
   }
 
   setConfig(cfg) {
@@ -251,18 +251,22 @@ export class MapTileLayer {
     return entry;
   }
 
-  draw(ctx, width, height, camX, camZ, pxPerMeter, headingUp, carHeading) {
+  draw(ctx, width, height, camX, camZ, pxPerMeter, headingUp, carHeading, opts = {}) {
     const styleKey = this.config.style || "dark";
     const style = MAP_STYLES[styleKey];
     if (!style || !style.url || (this.config.opacity ?? 0) <= 0.01) {
       return;
     }
 
+    const centerX = Number.isFinite(opts.centerX) ? opts.centerX : width / 2;
+    const centerY = Number.isFinite(opts.centerY) ? opts.centerY : height / 2;
+    const zoomBias = Number(opts.zoomBias || 0);
+
     const mpm = this._mercPerMeter();
     const pxPerMerc = pxPerMeter / mpm;
 
-    // Pick crisp zoom level where tile renders at ~220..440 px
-    const rawZ = Math.log2((WORLD_MERC * pxPerMerc) / 256);
+    // Pick crisp zoom level; optional positive zoomBias sharpens 3D tilted satellite imagery
+    const rawZ = Math.log2((WORLD_MERC * pxPerMerc) / 256) + zoomBias;
     const z = Math.max(10, Math.min(style.maxZoom, Math.round(rawZ)));
     const numTiles = 1 << z;
     const tileMerc = WORLD_MERC / numTiles;
@@ -275,19 +279,45 @@ export class MapTileLayer {
     //   Heading-Up: (Math.PI - carHeading) - rotRad
     const mapNorthAngle = (headingUp ? Math.PI - (carHeading || 0) : 0) - rotRad;
 
-    // Bounding radius covers rotated corners cleanly
-    const halfDiagMerc = (Math.hypot(width, height) * 0.55) / pxPerMerc;
-    const minTx = Math.floor(((camMx - halfDiagMerc) + WORLD_MERC / 2) / tileMerc);
-    const maxTx = Math.floor(((camMx + halfDiagMerc) + WORLD_MERC / 2) / tileMerc);
-    const minTy = Math.floor((WORLD_MERC / 2 - (camMy + halfDiagMerc)) / tileMerc);
-    const maxTy = Math.floor((WORLD_MERC / 2 - (camMy - halfDiagMerc)) / tileMerc);
+    // Exact Mercator bounding box of the 4 rotated canvas corners (keeps tile count lean even on tall 3D canvases)
+    const cosA = Math.cos(mapNorthAngle);
+    const sinA = Math.sin(mapNorthAngle);
+    let minMx = Infinity;
+    let maxMx = -Infinity;
+    let minMy = Infinity;
+    let maxMy = -Infinity;
+    const corners = [
+      [0, 0],
+      [width, 0],
+      [width, height],
+      [0, height],
+    ];
+    for (let i = 0; i < 4; i++) {
+      const rx = corners[i][0] - centerX;
+      const ry = corners[i][1] - centerY;
+      const dxPx = rx * cosA + ry * sinA;
+      const dyPx = -rx * sinA + ry * cosA;
+      const mx = camMx + dxPx / pxPerMerc;
+      const my = camMy - dyPx / pxPerMerc;
+      if (mx < minMx) minMx = mx;
+      if (mx > maxMx) maxMx = mx;
+      if (my < minMy) minMy = my;
+      if (my > maxMy) maxMy = my;
+    }
+    const padMerc = tileMerc * 0.25;
+    const minTx = Math.floor(((minMx - padMerc) + WORLD_MERC / 2) / tileMerc);
+    const maxTx = Math.floor(((maxMx + padMerc) + WORLD_MERC / 2) / tileMerc);
+    const minTy = Math.floor((WORLD_MERC / 2 - (maxMy + padMerc)) / tileMerc);
+    const maxTy = Math.floor((WORLD_MERC / 2 - (minMy - padMerc)) / tileMerc);
 
     ctx.save();
     ctx.globalAlpha = this.config.opacity;
+    ctx.imageSmoothingEnabled = true;
+    if ("imageSmoothingQuality" in ctx) ctx.imageSmoothingQuality = "high";
     if (style.filter && style.filter !== "none") {
       ctx.filter = style.filter;
     }
-    ctx.translate(width / 2, height / 2);
+    ctx.translate(centerX, centerY);
     ctx.rotate(mapNorthAngle);
 
     for (let tx = minTx; tx <= maxTx; tx++) {
@@ -295,10 +325,36 @@ export class MapTileLayer {
       const drawX = (tileLeftMx - camMx) * pxPerMerc;
       for (let ty = minTy; ty <= maxTy; ty++) {
         const entry = this._getTile(styleKey, z, tx, ty);
-        if (!entry || !entry.loaded) continue;
         const tileTopMy = WORLD_MERC / 2 - ty * tileMerc;
         const drawY = (camMy - tileTopMy) * pxPerMerc;
-        ctx.drawImage(entry.img, drawX, drawY, tilePx + 0.75, tilePx + 0.75);
+        if (entry && entry.loaded) {
+          ctx.drawImage(entry.img, drawX, drawY, tilePx + 0.75, tilePx + 0.75);
+          continue;
+        }
+        // Instant cached parent-tile fallback while sharp higher-zoom tiles load
+        if (z > 10) {
+          const pz = z - 1;
+          const pMax = 1 << pz;
+          const ptx = ((Math.floor(tx / 2) % pMax) + pMax) % pMax;
+          const pty = Math.floor(ty / 2);
+          const pKey = `${styleKey}:${pz}:${ptx}:${pty}`;
+          const parent = this.cache.get(pKey);
+          if (parent && parent.loaded && parent.img.naturalWidth > 0) {
+            const subX = (tx & 1) * (parent.img.naturalWidth / 2);
+            const subY = (ty & 1) * (parent.img.naturalHeight / 2);
+            ctx.drawImage(
+              parent.img,
+              subX,
+              subY,
+              parent.img.naturalWidth / 2,
+              parent.img.naturalHeight / 2,
+              drawX,
+              drawY,
+              tilePx + 0.75,
+              tilePx + 0.75
+            );
+          }
+        }
       }
     }
 

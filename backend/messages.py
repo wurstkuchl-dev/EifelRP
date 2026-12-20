@@ -14,13 +14,37 @@ TIER_ORDER: dict[str, int] = {
     "street": 1,
     "sport": 2,
     "super": 3,
+    "supercar": 3,
     "gt": 4,
+    "gt_race": 4,
 }
 
 TIER_LABELS: dict[str, str] = {
-    tier_key: str(info.get("short") or tier_key.title())
-    for tier_key, info in CAR_TIERS.items()
+    "starter": "Starter",
+    "street": "Street",
+    "sport": "Sport",
+    "super": "Supercar",
+    "supercar": "Supercar",
+    "gt": "GT / Hyper",
+    "gt_race": "GT / Hyper",
 }
+
+TIER_REQ_LABELS: dict[str, str] = {
+    "starter": "T1+ (Starter)",
+    "street": "T2+ (Street)",
+    "sport": "T3+ (Sport)",
+    "super": "T4+ (Supercar)",
+    "supercar": "T4+ (Supercar)",
+    "gt": "T5 (GT / Hyper)",
+    "gt_race": "T5 (GT / Hyper)",
+}
+
+
+def format_tier_req(tier_key: str | None) -> str:
+    if not tier_key:
+        return ""
+    k = str(tier_key)
+    return TIER_REQ_LABELS.get(k, TIER_LABELS.get(k, k.title()))
 
 CONTACTS: dict[str, dict[str, Any]] = {
     "marco": {
@@ -50,9 +74,29 @@ CONTACTS: dict[str, dict[str, Any]] = {
         "accent": "rgba(248, 113, 113, 0.16)",
         "bio": "Oversees Nordschleife licensing, BTG benchmarks, and track safety.",
     },
+    "eifelrentals": {
+        "id": "eifelrentals",
+        "name": "EifelRentals",
+        "role": "Touristenfahrten Track Rentals",
+        "badge": "ER",
+        "color": "#34d399",
+        "accent": "rgba(16, 185, 129, 0.18)",
+        "bio": "Official Touristenfahrten track rental desk at Devil's Diner.",
+        "hide_when_empty": True,
+    },
+    "nurbtaxi": {
+        "id": "nurbtaxi",
+        "name": "NurbTaxi Dispatch",
+        "role": "Nordschleife Guest Runs",
+        "badge": "NT",
+        "color": "#f97316",
+        "accent": "rgba(249, 115, 22, 0.18)",
+        "bio": "Live briefings, track rules, and post-lap summaries for your NurbTaxi guests.",
+        "hide_when_empty": True,
+    },
 }
 
-CONTACT_ORDER: tuple[str, ...] = ("marco", "elena", "klaus")
+CONTACT_ORDER: tuple[str, ...] = ("marco", "elena", "klaus", "nurbtaxi", "eifelrentals")
 
 QUEST_DEFS: list[dict[str, Any]] = [
     {
@@ -203,7 +247,7 @@ QUEST_DEFS: list[dict[str, Any]] = [
         "unlock_msg_key": "ms_sub830_unlocked",
         "no_tickets": False,
         "max_new_damage": 100.0,
-        "min_tier": "super",
+        "min_tier": "supercar",
         "require_license": True,
         "target_btg_sec": 465.0,
     },
@@ -448,6 +492,206 @@ class MessagesEngine:
             game_clock=game_clock,
         )
 
+    def on_rental_event(
+        self,
+        ev: dict[str, Any],
+        *,
+        rental: dict[str, Any] | None = None,
+        game_clock: str = "",
+    ) -> dict[str, Any] | None:
+        """Send an authentic EifelRentals SMS for bookings, pickups, tracker fines & return summaries."""
+        kind = str(ev.get("kind") or "")
+        seq = getattr(self, "_rental_msg_seq", 0) + 1
+        self._rental_msg_seq = seq
+        msg_key = f"rental_{kind}_{int(time.time() * 1000)}_{seq}"
+
+        car_name = str(ev.get("car_name") or (rental or {}).get("car_name") or "your rental")
+        body = ""
+
+        if kind == "rental_reserved":
+            laps = int(ev.get("laps_booked") or (rental or {}).get("laps_booked") or 1)
+            fee = float(ev.get("rental_fee_eur") or (rental or {}).get("rental_fee_eur") or 0.0)
+            noun = "lap" if laps == 1 else "laps"
+            body = (
+                f"Booking confirmed for the {car_name} ({laps} {noun} · €{fee:,.0f})! "
+                "Head to the Touristenfahrten Garage and switch into the car to activate your keys. "
+                "100% refundable if cancelled before pickup."
+            )
+        elif kind in ("rental_started", "rental_picked_up"):
+            laps = int(ev.get("laps_remaining") or ev.get("laps_booked") or (rental or {}).get("laps_remaining") or 1)
+            noun = "lap" if laps == 1 else "laps"
+            body = (
+                f"Your keys are live for the {car_name} ({laps} {noun})! "
+                "Please keep the car inside Touristenfahrten & the Nordschleife — public roads are off-limits. "
+                "Clean return (≤5 pts damage) is €0 deductible. Enjoy the Green Hell!"
+            )
+        elif kind == "rental_cancelled":
+            refund = float(ev.get("refund_eur") or 0.0)
+            body = (
+                f"Your {car_name} reservation has been cancelled and €{refund:,.0f} has been refunded in full "
+                "to EifelBank. Hope to see you on track soon!"
+            )
+        elif kind == "rental_off_zone_fine":
+            strikes = int(ev.get("off_zone_strikes") or (rental or {}).get("off_zone_strikes") or 1)
+            fine = float(ev.get("fine_eur") or 350.0)
+            body = (
+                f"GPS Tracker Alert: Your {car_name} was logged on public Eifel roads "
+                f"(Strike {strikes}/3 · -€{fine:,.0f} fine). Return to the Touristenfahrten Parking Lot "
+                "within 60s to avoid additional fines or repossession."
+            )
+        elif kind in ("rental_returned", "rental_repossessed"):
+            rec = ev.get("receipt") or {}
+            rc_car = str(rec.get("car_name") or car_name)
+            tier_code = str(rec.get("tier_code") or "")
+            car_line = f"{rc_car} ({tier_code})" if tier_code else rc_car
+            laps_done = int(rec.get("laps_completed") or 0)
+            lap_noun = "lap" if laps_done == 1 else "laps"
+            best_sec = rec.get("best_lap_sec")
+            pb_bit = f" · Best BTG {format_lap_time(float(best_sec))}" if best_sec else ""
+            dmg = float(rec.get("cumulative_damage") or 0.0)
+            ded = float(rec.get("deductible_eur") or 0.0)
+            insp_bit = (
+                f"Clean return ({dmg:.0f} pts · €0 deductible)"
+                if ded <= 0.0
+                else f"{dmg:.0f} pts damage (€{ded:,.0f} deductible)"
+            )
+            fines = float(rec.get("fines_eur") or 0.0)
+            tow = float(rec.get("recovery_fee_eur") or 0.0)
+            total = float(rec.get("total_cost_eur") or 0.0)
+            extra_parts: list[str] = []
+            if fines > 0.0:
+                extra_parts.append(f"€{fines:,.0f} off-route fines")
+            if tow > 0.0:
+                extra_parts.append(f"€{tow:,.0f} tow recovery")
+            lines: list[str] = []
+            if kind == "rental_repossessed":
+                lines.append(
+                    f"EifelRentals Recovery Notice — your {rc_car} was repossessed after 3 public-road violations."
+                )
+            else:
+                lines.append("Thank you for choosing EifelRentals! Here's a summary of your ride today:")
+            lines.append(f"• Vehicle: {car_line}")
+            lines.append(f"• Laps: {laps_done} {lap_noun} completed{pb_bit}")
+            lines.append(f"• Inspection: {insp_bit}")
+            if extra_parts:
+                lines.append(f"• Penalties: {' · '.join(extra_parts)}")
+            lines.append(f"• Total Billed: €{total:,.0f}")
+            if kind == "rental_repossessed":
+                lines.append("Please keep future rentals strictly inside Touristenfahrten & the Nordschleife.")
+            else:
+                lines.append("See you back at Touristenfahrten soon!")
+            body = "\n".join(lines)
+        else:
+            return None
+
+        return self._emit_msg(
+            msg_key=msg_key,
+            contact_id="eifelrentals",
+            body=body,
+            quest_id="",
+            game_clock=game_clock,
+        )
+
+    def on_taxi_event(
+        self,
+        ev: dict[str, Any],
+        *,
+        contract: dict[str, Any] | None = None,
+        game_clock: str = "",
+    ) -> dict[str, Any] | None:
+        """Log NurbTaxi briefings, gantry drop-off reminders, run receipts & abort reasons in Messages."""
+        if str(ev.get("job_type") or (contract or {}).get("job_type") or "") != "taxi":
+            return None
+        kind = str(ev.get("kind") or "")
+        seq = getattr(self, "_taxi_msg_seq", 0) + 1
+        self._taxi_msg_seq = seq
+        msg_key = f"taxi_{kind}_{int(time.time() * 1000)}_{seq}"
+
+        c = contract or ev.get("contract") or {}
+        style_labels = {
+            "tourist": "Tourist Co-Drive",
+            "hotlap": "Trackday Hotlap",
+            "pro": "VIP Pro Lap",
+        }
+        style_key = str(ev.get("ride_style") or c.get("ride_style") or "tourist")
+        style_lbl = style_labels.get(style_key, style_key.title())
+        guest = str(ev.get("passenger_name") or c.get("passenger_name") or "Guest")
+        body = ""
+
+        if kind == "contract_accepted":
+            quote = str(c.get("passenger_quote") or "").strip()
+            max_dmg = int(round(float(c.get("max_new_damage") or 100.0)))
+            target_sec = c.get("target_sec")
+            max_off = c.get("max_off_tracks")
+            base_eur = float(c.get("base_eur") or 0.0)
+            max_eur = float(c.get("max_eur") or base_eur)
+            rules_bits = [f"Max {max_dmg} dmg"]
+            if target_sec:
+                rules_bits.append(f"Pace target ≤ {format_lap_time(float(target_sec))}")
+            if max_off is not None:
+                rules_bits.append(f"Max {int(max_off)} off-tracks")
+            lines = [f"New NurbTaxi Guest — {guest} ({style_lbl})"]
+            if quote:
+                lines.append(f'"{quote}"')
+            lines.append("• Start: Drive through the Touristenfahrten toll gate & cross Antoniusbuche Bridge.")
+            lines.append("• Finish: Cross Döttinger Höhe Gantry, then pull into Devil's Diner and stop 1.5 s.")
+            lines.append(f"• Rules: {' · '.join(rules_bits)}")
+            lines.append(f"• Payout: Base €{base_eur:,.0f} (up to €{max_eur:,.0f} with tip/pace bonuses)")
+            body = "\n".join(lines)
+        elif kind == "contract_lap_done":
+            btg = float(ev.get("btg_sec") or c.get("btg_sec") or 0.0)
+            stars = float(c.get("stars") or 4.5)
+            dropoff = str((c.get("dropoff") or {}).get("name") or "Devil's Diner")
+            btg_txt = format_lap_time(btg) if btg > 0 else "--:--.-"
+            body = (
+                f"Gantry crossed — {btg_txt} BTG ({stars:.1f}★)!\n"
+                f"Pull straight down the track exit into {dropoff} and stop for 1.5 s to drop off {guest} and collect your payout."
+            )
+        elif kind == "contract_completed":
+            rec = ev.get("record") or {}
+            btg = float(ev.get("btg_sec") or rec.get("elapsed_sec") or 0.0)
+            stars = float(ev.get("stars") or 0.0)
+            total = float(ev.get("amount") or rec.get("total_eur") or 0.0)
+            base_eur = float(ev.get("base_eur") or rec.get("base_eur") or 0.0)
+            tip_eur = float(ev.get("clean_bonus_eur") or rec.get("clean_bonus_eur") or 0.0)
+            pace_eur = float(ev.get("time_bonus_eur") or rec.get("time_bonus_eur") or 0.0)
+            car_m = str(ev.get("car_model") or rec.get("car_model") or "").strip()
+            clean = bool(ev.get("clean", rec.get("clean", True)))
+            on_time = bool(ev.get("on_time", rec.get("on_time", False)))
+            pay_bits = [f"Base €{base_eur:,.0f}"]
+            if tip_eur > 0:
+                pay_bits.append(f"Tip +€{tip_eur:,.0f}")
+            if pace_eur > 0:
+                pay_bits.append(f"Pace +€{pace_eur:,.0f}")
+            lines = [f"NurbTaxi Complete — {guest} ({style_lbl})"]
+            if car_m:
+                lines.append(f"• Vehicle: {car_m}")
+            btg_bit = format_lap_time(btg) if btg > 0 else "--:--.-"
+            lines.append(f"• BTG Time: {btg_bit}" + (" (Pace Bonus ✓)" if on_time else ""))
+            rating_bit = f"{stars:.1f}★" if stars > 0 else "Rated"
+            lines.append(f"• Guest Rating: {rating_bit}" + (" · Clean Lap" if clean else ""))
+            lines.append(f"• Total Paid: +€{total:,.0f} ({' · '.join(pay_bits)})")
+            body = "\n".join(lines)
+        elif kind == "contract_failed":
+            reason = str(ev.get("reason") or ev.get("message") or "Lap aborted").strip()
+            body = (
+                f"NurbTaxi Run Aborted — {guest} ({style_lbl})\n"
+                f"• Reason: {reason}\n"
+                "The client has been returned to the NurbTaxi board whenever you're ready to try again."
+            )
+        elif kind == "contract_cancelled":
+            body = f"NurbTaxi booking with {guest} ({style_lbl}) was cancelled."
+        else:
+            return None
+
+        return self._emit_msg(
+            msg_key=msg_key,
+            contact_id="nurbtaxi",
+            body=body,
+            quest_id="",
+            game_clock=game_clock,
+        )
+
     def _is_quest_unlocked(
         self,
         quest_def: dict[str, Any],
@@ -490,8 +734,8 @@ class MessagesEngine:
             have_idx = TIER_ORDER.get(str(current_car_tier or "starter"), 0)
             need_idx = TIER_ORDER.get(str(min_tier), 0)
             if have_idx < need_idx:
-                need_label = TIER_LABELS.get(str(min_tier), str(min_tier).title())
-                return False, f"Switch to a {need_label}+ car in your Garage first."
+                need_label = format_tier_req(str(min_tier))
+                return False, f"Switch to a {need_label} car in your Garage first."
 
         return True, ""
 
@@ -550,6 +794,7 @@ class MessagesEngine:
             "no_tickets": bool(q_def.get("no_tickets")),
             "max_new_damage": q_def.get("max_new_damage"),
             "min_tier": q_def.get("min_tier"),
+            "min_tier_label": format_tier_req(q_def.get("min_tier")),
             "target_btg_sec": q_def.get("target_btg_sec"),
             "start_damage": round(float(total_damage), 1),
             "damage_taken": 0.0,
@@ -704,11 +949,11 @@ class MessagesEngine:
             have_idx = TIER_ORDER.get(str(current_car_tier or "starter"), 0)
             need_idx = TIER_ORDER.get(str(min_tier), 0)
             if have_idx < need_idx:
-                need_label = TIER_LABELS.get(str(min_tier), str(min_tier).title())
+                need_label = format_tier_req(str(min_tier))
                 return [{
                     "type": "quest_notice",
                     "quest": dict(q),
-                    "message": f"Switch to a {need_label}+ car to check in at {stop['name']}.",
+                    "message": f"Switch to a {need_label} car to check in at {stop['name']}.",
                 }]
 
         car_model = str(driver.get("car_model") or "")
@@ -766,11 +1011,11 @@ class MessagesEngine:
             have_idx = TIER_ORDER.get(str(current_car_tier or "starter"), 0)
             need_idx = TIER_ORDER.get(str(min_tier), 0)
             if have_idx < need_idx:
-                need_label = TIER_LABELS.get(str(min_tier), str(min_tier).title())
+                need_label = format_tier_req(str(min_tier))
                 return [{
                     "type": "quest_notice",
                     "quest": dict(q),
-                    "message": f"Clocked {format_lap_time(lap_time_sec)}, but quest requires a {need_label}+ car.",
+                    "message": f"Clocked {format_lap_time(lap_time_sec)}, but quest requires a {need_label} car.",
                 }]
 
         target = float(q.get("target_btg_sec") or 0.0)
@@ -840,8 +1085,8 @@ class MessagesEngine:
             elif q.get("min_tier"):
                 need_idx = TIER_ORDER.get(str(q["min_tier"]), 0)
                 if have_tier_idx < need_idx:
-                    need_label = TIER_LABELS.get(str(q["min_tier"]), str(q["min_tier"]).title())
-                    blocked_reason = f"Requires {need_label}+ car"
+                    need_label = format_tier_req(str(q["min_tier"]))
+                    blocked_reason = f"Requires {need_label}"
 
             quests_out.append({
                 "id": qid,
@@ -855,7 +1100,7 @@ class MessagesEngine:
                 "no_tickets": bool(q.get("no_tickets")),
                 "max_new_damage": q.get("max_new_damage"),
                 "min_tier": q.get("min_tier"),
-                "min_tier_label": TIER_LABELS.get(str(q["min_tier"]), "") if q.get("min_tier") else "",
+                "min_tier_label": format_tier_req(q.get("min_tier")),
                 "require_license": bool(q.get("require_license")),
                 "target_btg_sec": q.get("target_btg_sec"),
                 "target_btg_formatted": (
@@ -876,6 +1121,8 @@ class MessagesEngine:
         for cid in CONTACT_ORDER:
             c = CONTACTS[cid]
             t_msgs = threads[cid]
+            if c.get("hide_when_empty") and not t_msgs:
+                continue
             last_msg = t_msgs[-1] if t_msgs else None
             c_quests = [q for q in quests_out if q["contact_id"] == cid]
             avail_cnt = sum(1 for q in c_quests if q["unlocked"] and not q["completed"])

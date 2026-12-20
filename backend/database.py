@@ -58,20 +58,21 @@ DEFAULT_OVERLAY_CONFIG: dict[str, Any] = {
     "gps_voice": True,
     "gps_voice_volume": 0.85,
     "gps_voice_name": "female",
+    "lan_enabled": False,
     "onboarding_dismissed": False,
 }
 
-ECONOMY_CONFIG_VERSION = 2
+ECONOMY_CONFIG_VERSION = 4
 
 DEFAULT_ECONOMY_CONFIG: dict[str, Any] = {
     "config_version": ECONOMY_CONFIG_VERSION,
     "starting_balance": 5000.0,
     "fuel_price_per_l": 1.89,
     # ACE 0.10 car_damage[4] is a multi-zone sum (observed > 400 on heavy wrecks).
-    # Voluntary BMW M Test Centre repair prompt: €2.50/pt (€50 min, €1,200 cap).
-    "repair_cost_per_pct": 2.5,
-    "repair_min_eur": 50.0,
-    "repair_max_eur": 1200.0,
+    # Garage & Car Reset repair schedule (-15%): €2.13/pt (€42.50 min, €1,020 cap).
+    "repair_cost_per_pct": 2.13,
+    "repair_min_eur": 42.5,
+    "repair_max_eur": 1020.0,
     "blitzer_enabled": True,
     "auto_fuel_billing": True,
     "auto_repair_billing": True,
@@ -270,12 +271,43 @@ class EifelDatabase:
                 elapsed_sec REAL NOT NULL DEFAULT 0.0,
                 best_lap_sec REAL
             );
+
+            CREATE TABLE IF NOT EXISTS rental_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                catalog_id TEXT NOT NULL,
+                car_name TEXT NOT NULL,
+                tier TEXT NOT NULL DEFAULT 'street',
+                laps_booked INTEGER NOT NULL DEFAULT 1,
+                laps_completed INTEGER NOT NULL DEFAULT 0,
+                overtime_laps INTEGER NOT NULL DEFAULT 0,
+                rental_fee_eur REAL NOT NULL DEFAULT 0.0,
+                overtime_fee_eur REAL NOT NULL DEFAULT 0.0,
+                damage_pts REAL NOT NULL DEFAULT 0.0,
+                deductible_eur REAL NOT NULL DEFAULT 0.0,
+                fines_eur REAL NOT NULL DEFAULT 0.0,
+                recovery_fee_eur REAL NOT NULL DEFAULT 0.0,
+                total_cost_eur REAL NOT NULL DEFAULT 0.0,
+                best_lap_sec REAL,
+                return_reason TEXT NOT NULL DEFAULT 'returned',
+                started_at TEXT NOT NULL DEFAULT '',
+                completed_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_rental_hist_id ON rental_history(id DESC);
             """
         )
         # v1 -> v2 migration: preserve existing user POIs and add 'source' column if absent
         poi_cols = {str(r["name"]) for r in cur.execute("PRAGMA table_info(pois)").fetchall()}
         if "source" not in poi_cols:
             cur.execute("ALTER TABLE pois ADD COLUMN source TEXT NOT NULL DEFAULT 'user'")
+
+        # v6 -> v7 migration: per-car Driving History Logbook metrics on garage_cars
+        gar_cols = {str(r["name"]) for r in cur.execute("PRAGMA table_info(garage_cars)").fetchall()}
+        if "max_speed_kmh" not in gar_cols:
+            cur.execute("ALTER TABLE garage_cars ADD COLUMN max_speed_kmh REAL NOT NULL DEFAULT 0.0")
+        if "clean_km" not in gar_cols:
+            cur.execute("ALTER TABLE garage_cars ADD COLUMN clean_km REAL NOT NULL DEFAULT 0.0")
+            cur.execute("UPDATE garage_cars SET clean_km = km_driven WHERE clean_km = 0.0 AND km_driven > 0.0")
 
         start_bal = float(DEFAULT_ECONOMY_CONFIG["starting_balance"])
         cur.execute(
@@ -286,7 +318,7 @@ class EifelDatabase:
             (start_bal, start_bal, _utc_now()),
         )
         cur.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '6')"
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '8')"
         )
         self._conn.commit()
 
@@ -706,6 +738,7 @@ class EifelDatabase:
             cfg["gps_voice_volume"] = DEFAULT_OVERLAY_CONFIG["gps_voice_volume"]
         vname = str(cfg.get("gps_voice_name") or "female").strip().lower()
         cfg["gps_voice_name"] = "male" if vname in ("male", "system_male") else "female"
+        cfg["lan_enabled"] = bool(cfg.get("lan_enabled", False))
         cfg["onboarding_dismissed"] = bool(cfg.get("onboarding_dismissed", False))
         return cfg
 
@@ -762,6 +795,8 @@ class EifelDatabase:
         if "gps_voice_name" in updates:
             vname = str(updates["gps_voice_name"] or "female").strip().lower()
             cfg["gps_voice_name"] = "male" if vname in ("male", "system_male") else "female"
+        if "lan_enabled" in updates:
+            cfg["lan_enabled"] = bool(updates["lan_enabled"])
         if "onboarding_dismissed" in updates:
             cfg["onboarding_dismissed"] = bool(updates["onboarding_dismissed"])
 
@@ -801,7 +836,7 @@ class EifelDatabase:
                 saved = json.loads(row["value"])
                 if isinstance(saved, dict):
                     if int(saved.get("config_version", 1)) < ECONOMY_CONFIG_VERSION:
-                        # Upgrade legacy harsh €45/pt auto-repair rate to voluntary €2.50/pt prompt
+                        # Upgrade legacy repair pricing to the latest balanced repair schedule
                         cfg.update(saved)
                         cfg["repair_cost_per_pct"] = DEFAULT_ECONOMY_CONFIG["repair_cost_per_pct"]
                         cfg["repair_min_eur"] = DEFAULT_ECONOMY_CONFIG["repair_min_eur"]
@@ -955,6 +990,8 @@ class EifelDatabase:
         exam_cnt = 0
         purchase_amt = 0.0
         purchase_cnt = 0
+        rental_amt = 0.0
+        rental_cnt = 0
         other_out_amt = 0.0
         other_out_cnt = 0
 
@@ -998,6 +1035,9 @@ class EifelDatabase:
                 elif kind == "purchase":
                     purchase_amt += mag
                     purchase_cnt += 1
+                elif kind in ("rental", "rental_damage", "rental_fine"):
+                    rental_amt += mag
+                    rental_cnt += 1
                 else:
                     other_out_amt += mag
                     other_out_cnt += 1
@@ -1056,13 +1096,15 @@ class EifelDatabase:
         ]
         if exam_cnt > 0:
             expenses.append({"key": "exam", "label": "NurbTaxi Exam Fees", "amount": round(exam_amt, 2), "count": exam_cnt})
+        if rental_cnt > 0:
+            expenses.append({"key": "rentals", "label": "EifelRentals Track Fees", "amount": round(rental_amt, 2), "count": rental_cnt})
         if purchase_amt > 0.0:
             expenses.append({"key": "purchases", "label": "Vehicle Purchases", "amount": round(purchase_amt, 2), "count": purchase_cnt})
         if other_out_amt > 0.0:
             expenses.append({"key": "other", "label": "Other Expenses", "amount": round(other_out_amt, 2), "count": other_out_cnt})
 
         income_total = round(courier_amt + ride_amt + taxi_amt + quest_amt + sale_amt + other_in_amt, 2)
-        expense_total = round(fine_amt + fuel_amt + repair_amt + exam_amt + purchase_amt + other_out_amt, 2)
+        expense_total = round(fine_amt + fuel_amt + repair_amt + exam_amt + rental_amt + purchase_amt + other_out_amt, 2)
         return {
             "starting_balance": round(float(w.get("starting_balance") or 0.0), 2),
             "income_total": income_total,
@@ -1529,6 +1571,8 @@ class EifelDatabase:
             "is_starter": bool(row["is_starter"]),
             "aliases": aliases,
             "km_driven": round(float(row["km_driven"]), 1),
+            "clean_km": round(float(row["clean_km"] if "clean_km" in row.keys() else row["km_driven"]), 1),
+            "max_speed_kmh": round(float(row["max_speed_kmh"] if "max_speed_kmh" in row.keys() else 0.0), 1),
             "jobs_completed": int(row["jobs_completed"]),
             "acquired_at": str(row["acquired_at"]),
         }
@@ -1598,36 +1642,63 @@ class EifelDatabase:
         self._conn.commit()
         return cur.rowcount > 0
 
-    def add_garage_car_stats(self, car_id: int, *, delta_km: float = 0.0, delta_jobs: int = 0) -> None:
-        if delta_km <= 0.0 and delta_jobs <= 0:
+    def add_garage_car_stats(
+        self,
+        car_id: int,
+        *,
+        delta_km: float = 0.0,
+        delta_clean_km: float = 0.0,
+        delta_jobs: int = 0,
+        peak_speed_kmh: float = 0.0,
+    ) -> None:
+        if delta_km <= 0.0 and delta_clean_km <= 0.0 and delta_jobs <= 0 and peak_speed_kmh <= 0.0:
             return
         self._conn.execute(
             """
             UPDATE garage_cars
                SET km_driven = km_driven + ?,
-                   jobs_completed = jobs_completed + ?
+                   clean_km = clean_km + ?,
+                   jobs_completed = jobs_completed + ?,
+                   max_speed_kmh = MAX(max_speed_kmh, ?)
              WHERE id = ?
             """,
-            (round(max(0.0, float(delta_km)), 3), max(0, int(delta_jobs)), int(car_id)),
+            (
+                round(max(0.0, float(delta_km)), 3),
+                round(max(0.0, float(delta_clean_km)), 3),
+                max(0, int(delta_jobs)),
+                round(max(0.0, float(peak_speed_kmh)), 1),
+                int(car_id),
+            ),
         )
         self._conn.commit()
 
+    def get_car_logbook_sources(self) -> dict[str, list[dict[str, Any]]]:
+        """Fetch read-only historical rows across tickets, contracts, laps & expenses."""
+        t_rows = self._conn.execute(
+            "SELECT id, camera_name, speed_kmh, effective_speed_kmh, speed_limit_kmh, over_kmh, fine_eur, points, car_model, game_clock, created_at FROM tickets ORDER BY id DESC"
+        ).fetchall()
+        c_rows = self._conn.execute(
+            "SELECT id, cargo, tier, pickup_name, dropoff_name, distance_km, total_eur, clean, on_time, elapsed_sec, car_model, game_clock, completed_at FROM contract_history ORDER BY id DESC"
+        ).fetchall()
+        l_rows = self._conn.execute(
+            "SELECT id, lap_time_sec, damage_taken, car_model, is_taxi, valid, game_clock, completed_at FROM nordschleife_laps ORDER BY id DESC"
+        ).fetchall()
+        tx_rows = self._conn.execute(
+            "SELECT id, kind, amount, title, car_model FROM transactions WHERE kind IN ('fuel', 'repair') ORDER BY id DESC"
+        ).fetchall()
+        return {
+            "tickets": [dict(r) for r in t_rows],
+            "contracts": [dict(r) for r in c_rows],
+            "laps": [dict(r) for r in l_rows],
+            "expenses": [dict(r) for r in tx_rows],
+        }
+
     def get_garage_config(self) -> dict[str, Any]:
-        row = self._conn.execute("SELECT value FROM meta WHERE key = 'garage_config'").fetchone()
-        cfg = {"enforce_garage": True}
-        if row:
-            try:
-                saved = json.loads(row["value"])
-                if isinstance(saved, dict) and "enforce_garage" in saved:
-                    cfg["enforce_garage"] = bool(saved["enforce_garage"])
-            except ValueError:
-                pass
-        return cfg
+        # Vehicle ownership enforcement is always ON for Zero-to-Hero immersion
+        return {"enforce_garage": True}
 
     def set_garage_config(self, updates: dict[str, Any]) -> dict[str, Any]:
-        cfg = self.get_garage_config()
-        if "enforce_garage" in updates:
-            cfg["enforce_garage"] = bool(updates["enforce_garage"])
+        cfg = {"enforce_garage": True}
         self._conn.execute(
             "INSERT OR REPLACE INTO meta(key, value) VALUES ('garage_config', ?)",
             (json.dumps(cfg, ensure_ascii=False),),
@@ -2043,3 +2114,97 @@ class EifelDatabase:
         )
         self._conn.commit()
         return favs
+
+    # --- Phase 5 / v0.3.0: EifelRentals (Nordschleife Track Rentals) ---
+    def get_active_rental(self) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT value FROM meta WHERE key = 'active_rental'"
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            data = json.loads(str(row["value"]))
+            return data if isinstance(data, dict) else None
+        except (ValueError, TypeError):
+            return None
+
+    def set_active_rental(self, payload: dict[str, Any] | None) -> None:
+        if payload is None:
+            self._conn.execute("DELETE FROM meta WHERE key = 'active_rental'")
+        else:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES ('active_rental', ?)",
+                (json.dumps(payload),),
+            )
+        self._conn.commit()
+
+    def record_rental_history(self, rec: dict[str, Any]) -> dict[str, Any]:
+        now = _utc_now()
+        cur = self._conn.execute(
+            """
+            INSERT INTO rental_history(
+                catalog_id, car_name, tier, laps_booked, laps_completed, overtime_laps,
+                rental_fee_eur, overtime_fee_eur, damage_pts, deductible_eur,
+                fines_eur, recovery_fee_eur, total_cost_eur, best_lap_sec,
+                return_reason, started_at, completed_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(rec.get("catalog_id") or ""),
+                str(rec.get("car_name") or ""),
+                str(rec.get("tier") or "street"),
+                int(rec.get("laps_booked") or 1),
+                int(rec.get("laps_completed") or 0),
+                int(rec.get("overtime_laps") or 0),
+                round(float(rec.get("rental_fee_eur") or 0.0), 2),
+                round(float(rec.get("overtime_fee_eur") or 0.0), 2),
+                round(float(rec.get("damage_pts") or 0.0), 1),
+                round(float(rec.get("deductible_eur") or 0.0), 2),
+                round(float(rec.get("fines_eur") or 0.0), 2),
+                round(float(rec.get("recovery_fee_eur") or 0.0), 2),
+                round(float(rec.get("total_cost_eur") or 0.0), 2),
+                round(float(rec["best_lap_sec"]), 2) if rec.get("best_lap_sec") is not None else None,
+                str(rec.get("return_reason") or "returned"),
+                str(rec.get("started_at") or now),
+                now,
+            ),
+        )
+        self._conn.commit()
+        row = self._conn.execute("SELECT * FROM rental_history WHERE id = ?", (cur.lastrowid,)).fetchone()
+        assert row is not None
+        return self._row_to_rental_history(row)
+
+    @staticmethod
+    def _row_to_rental_history(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "catalog_id": str(row["catalog_id"]),
+            "car_name": str(row["car_name"]),
+            "tier": str(row["tier"]),
+            "laps_booked": int(row["laps_booked"]),
+            "laps_completed": int(row["laps_completed"]),
+            "overtime_laps": int(row["overtime_laps"]),
+            "rental_fee_eur": round(float(row["rental_fee_eur"]), 2),
+            "overtime_fee_eur": round(float(row["overtime_fee_eur"]), 2),
+            "damage_pts": round(float(row["damage_pts"]), 1),
+            "deductible_eur": round(float(row["deductible_eur"]), 2),
+            "fines_eur": round(float(row["fines_eur"]), 2),
+            "recovery_fee_eur": round(float(row["recovery_fee_eur"]), 2),
+            "total_cost_eur": round(float(row["total_cost_eur"]), 2),
+            "best_lap_sec": round(float(row["best_lap_sec"]), 2) if row["best_lap_sec"] is not None else None,
+            "return_reason": str(row["return_reason"]),
+            "started_at": str(row["started_at"]),
+            "completed_at": str(row["completed_at"]),
+        }
+
+    def list_rental_history(self, limit: int = 20) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM rental_history ORDER BY id DESC LIMIT ?", (int(limit),)
+        ).fetchall()
+        return [self._row_to_rental_history(r) for r in rows]
+
+    def clear_rentals(self) -> None:
+        self._conn.execute("DELETE FROM rental_history")
+        self._conn.execute("DELETE FROM meta WHERE key = 'active_rental'")
+        self._conn.commit()

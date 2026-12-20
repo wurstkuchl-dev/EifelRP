@@ -180,7 +180,7 @@ btnHeadingUp.addEventListener("click", () => {
 btnFollow.addEventListener("click", () => {
   const ok = radar.jumpToCar();
   if (!ok) {
-    showToast("Waiting for live car coordinates from ACE 0.10…", "warn");
+    showToast("Waiting for live car coordinates from AC EVO…", "warn");
   }
 });
 
@@ -209,8 +209,8 @@ if (btnSeedPois) {
       const added = Number(res.added || 0);
       showToast(
         added > 0
-          ? `Restored ${added} preset ACE 0.10 POI${added === 1 ? "" : "s"}.`
-          : "All starter ACE 0.10 POIs are already on the map."
+          ? `Restored ${added} preset AC EVO POI${added === 1 ? "" : "s"}.`
+          : "All starter AC EVO POIs are already on the map."
       );
     } catch (err) {
       showToast(err.message, "warn");

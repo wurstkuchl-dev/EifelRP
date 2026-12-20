@@ -11,10 +11,14 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import io
+import math
+import struct
 import sys
 import threading
 import time
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
+import wave
 
 VK_MAP = {
     "F6": 0x75,
@@ -39,49 +43,112 @@ else:
     winsound = None
     _user32 = None
 
+_CHIME_SAMPLE_RATE = 22050
+_chime_volume: float = 0.75
+_chime_cache: dict[tuple[Any, ...], bytes] = {}
+_chime_lock = threading.Lock()
 
-def _beep_sequence(tones: list[tuple[int, int]], enabled: bool = True) -> None:
-    if not enabled or winsound is None:
+
+def set_chime_volume(volume: float) -> float:
+    """Scale backend notification chimes (0.0 to 1.0) to match the Settings Alert Volume slider."""
+    global _chime_volume
+    try:
+        v = float(volume)
+    except (TypeError, ValueError):
+        v = 0.75
+    _chime_volume = max(0.0, min(1.0, v))
+    return _chime_volume
+
+
+def _build_chime_wav(tones: list[tuple[float, int, float]], volume: float) -> bytes:
+    """Synthesize a smooth, soft-enveloped 16-bit PCM WAV chime in RAM (no harsh winsound.Beep blasts)."""
+    vol = max(0.0, min(1.0, float(volume)))
+    sr = _CHIME_SAMPLE_RATE
+    samples: list[int] = []
+    gap_n = int(sr * 0.018)
+
+    for idx, (freq_hz, dur_ms, base_gain) in enumerate(tones):
+        n = max(1, int(sr * (max(10, int(dur_ms)) / 1000.0)))
+        amp = max(0.0, min(0.50, float(base_gain) * vol))
+        atk_n = max(1, min(n // 4, int(sr * 0.008)))
+        rel_n = max(1, min(n // 2, int(sr * 0.032)))
+        w = 2.0 * math.pi * float(freq_hz) / sr
+        for i in range(n):
+            if i < atk_n:
+                env = 0.5 - 0.5 * math.cos(math.pi * i / atk_n)
+            elif i >= n - rel_n:
+                rem = (n - 1 - i) / max(1, rel_n)
+                env = 0.5 - 0.5 * math.cos(math.pi * rem)
+            else:
+                # Gentle natural bell decay across the sustain body
+                t_norm = (i - atk_n) / max(1, n - atk_n)
+                env = math.exp(-1.6 * t_norm)
+            # Fundamental + subtle soft 2nd harmonic warmth
+            sig = math.sin(w * i) * 0.88 + math.sin(2.0 * w * i) * 0.12
+            samples.append(max(-32767, min(32767, int(sig * amp * env * 32767.0))))
+        if idx + 1 < len(tones):
+            samples.extend([0] * gap_n)
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+    return buf.getvalue()
+
+
+def _play_chime(tones: list[tuple[float, int, float]], enabled: bool = True) -> None:
+    if not enabled or winsound is None or _chime_volume <= 0.01:
         return
+    q_vol = round(_chime_volume, 2)
+    key = (tuple(tones), q_vol)
+    with _chime_lock:
+        wav = _chime_cache.get(key)
+        if wav is None:
+            if len(_chime_cache) > 64:
+                _chime_cache.clear()
+            wav = _build_chime_wav(tones, q_vol)
+            _chime_cache[key] = wav
 
     def _worker() -> None:
-        for freq, dur_ms in tones:
-            try:
-                winsound.Beep(freq, dur_ms)
-            except RuntimeError:
-                break
+        # CPython's winsound forbids SND_MEMORY | SND_ASYNC, so play synchronously on a daemon thread
+        try:
+            winsound.PlaySound(wav, winsound.SND_MEMORY)
+        except RuntimeError:
+            pass
 
-    threading.Thread(target=_worker, name="eifel-beep", daemon=True).start()
+    threading.Thread(target=_worker, name="eifel-chime", daemon=True).start()
 
 
 def play_pin_beep(success: bool = True, enabled: bool = True) -> None:
-    tones = [(1175, 65)] if success else [(440, 110)]
-    _beep_sequence(tones, enabled=enabled)
+    tones = [(740.0, 65, 0.22)] if success else [(392.0, 105, 0.22)]
+    _play_chime(tones, enabled=enabled)
 
 
 def play_blitzer_sound(enabled: bool = True) -> None:
     """Distinct double camera-shutter / alert chime (non-blocking)."""
-    _beep_sequence([(1480, 55), (988, 95)], enabled=enabled)
+    _play_chime([(880.0, 60, 0.30), (659.25, 95, 0.28)], enabled=enabled)
 
 
 def play_radar_warn_sound(enabled: bool = True) -> None:
-    """Crisp high radar-detector warning chirp during Blitzer braking window."""
-    _beep_sequence([(1320, 40), (1568, 45), (1320, 40)], enabled=enabled)
+    """Clear warning chirp for off-route / radar alerts without ear-piercing volume."""
+    _play_chime([(783.99, 55, 0.30), (987.77, 65, 0.30), (783.99, 55, 0.28)], enabled=enabled)
 
 
 def play_cash_sound(enabled: bool = True) -> None:
-    """Short two-tone receipt chime for fuel or repair billing (non-blocking)."""
-    _beep_sequence([(880, 45), (1175, 65)], enabled=enabled)
+    """Short warm two-tone receipt chime for fuel, repair, or rental billing."""
+    _play_chime([(587.33, 60, 0.26), (783.99, 95, 0.26)], enabled=enabled)
 
 
 def play_prompt_sound(enabled: bool = True) -> None:
-    """Soft rising chime when the phone pops up a confirmation or loads cargo."""
-    _beep_sequence([(660, 45), (880, 55)], enabled=enabled)
+    """Soft, gentle smartphone chime for incoming messages and confirmation popups."""
+    _play_chime([(523.25, 70, 0.24), (659.25, 110, 0.24)], enabled=enabled)
 
 
 def play_payout_sound(enabled: bool = True) -> None:
-    """Upbeat three-tone arpeggio when completing a paid courier contract."""
-    _beep_sequence([(784, 50), (988, 55), (1319, 95)], enabled=enabled)
+    """Upbeat warm three-tone arpeggio when completing a paid contract or buying a car."""
+    _play_chime([(587.33, 60, 0.26), (739.99, 65, 0.27), (880.0, 115, 0.28)], enabled=enabled)
 
 
 class GlobalHotkeyWatcher:

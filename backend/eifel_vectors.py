@@ -25,7 +25,7 @@ import urllib.request
 try:
     from backend import APP_VERSION
 except ImportError:
-    APP_VERSION = "0.1.1"
+    APP_VERSION = "0.3.0"
 
 TILEJSON_URL = "https://tiles.openfreemap.org/planet"
 USER_AGENT = f"EifelRP/{APP_VERSION} (+https://github.com/stralec/EifelRP)"

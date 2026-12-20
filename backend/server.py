@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gzip
 import math
 from pathlib import Path
+import socket
 import sys
 import threading
 import time
@@ -55,6 +57,7 @@ from backend.hotkeys import (
     play_pin_beep,
     play_prompt_sound,
     play_radar_warn_sound,
+    set_chime_volume,
 )
 from backend.nordschleife import (
     NordschleifeLapTracker,
@@ -62,6 +65,8 @@ from backend.nordschleife import (
     _extract_max_zone_damage as extract_max_zone_damage,
     _is_car_wrecked,
 )
+from backend.qr import render_qr_svg
+from backend.rentals import RentalEngine
 from backend.router import EifelRoadRouter
 from backend.seed_pois import build_starter_pois
 from backend.telemetry import ACEvoTelemetryReader, DemoTelemetryReader, is_eifel_free_roam
@@ -71,6 +76,30 @@ TRAIL_MIN_STEP_M = 10.0  # Minimum distance before recording next breadcrumb
 TRAIL_MAX_JUMP_M = 250.0  # Ignore teleports / fast-travel jumps
 DEFAULT_PORT = 8765
 DEFAULT_FALLBACK_PORTS: tuple[int, ...] = (18765, 28765, 38765, 0)
+
+
+def detect_lan_ip() -> str:
+    """Return the PC's active local network IPv4 address (never sends any network packets)."""
+    for probe in (("10.255.255.255", 1), ("8.8.8.8", 80)):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(probe)
+                ip = str(s.getsockname()[0])
+                if ip and not ip.startswith("127.") and not ip.startswith("169.254."):
+                    return ip
+        except OSError:
+            continue
+    try:
+        _, _, ips = socket.gethostbyname_ex(socket.gethostname())
+        for ip in ips:
+            if ip.startswith(("192.168.", "10.", "172.")):
+                return ip
+        for ip in ips:
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
+        pass
+    return "127.0.0.1"
 
 
 class EifelCompanionApp:
@@ -113,19 +142,31 @@ class EifelCompanionApp:
         self.vectors_path = data_dir / "eifel_vectors.json"
         self._vectors_fetching = False
         self._vectors_error: str | None = None
+        self._vectors_cache_mtime: float | None = None
+        self._vectors_cache_raw: bytes | None = None
+        self._vectors_cache_gz: bytes | None = None
         self.db = EifelDatabase(
             db_path=data_dir / "eifel_rpg.db",
             pois_json_path=data_dir / "pois.json",
         )
-        self.enable_beep = self._cli_enable_beep and bool(self.db.get_overlay_config().get("sound_alerts", True))
+        saved_ov = self.db.get_overlay_config()
+        if self.host == "127.0.0.1" and bool(saved_ov.get("lan_enabled", False)):
+            self.host = "0.0.0.0"
+        self.enable_beep = self._cli_enable_beep and bool(saved_ov.get("sound_alerts", True))
+        set_chime_volume(float(saved_ov.get("alert_volume", 0.75)))
         self._seeded_poi_count = self.db.seed_starter_pois(build_starter_pois(), force=False)
         self._cached_pois: list[dict[str, Any]] = self.db.list_pois()
         self.economy = EconomyEngine(self.db)
         self._last_economy_alert: dict[str, Any] = dict(self.economy.latest_status)
         self.router = EifelRoadRouter(self.vectors_path)
-        self.garage = GarageEngine(self.db)
         self.lap_tracker = NordschleifeLapTracker(self.db, self.vectors_path)
         self._last_nord_live: dict[str, Any] = dict(self.lap_tracker.latest_live)
+        self.rentals = RentalEngine(
+            self.db,
+            is_on_track_fn=lambda x, z: self.lap_tracker.is_on_track(x, z, radius_m=34.0),
+        )
+        self._last_rental_live: dict[str, Any] = dict(self.rentals.latest_live)
+        self.garage = GarageEngine(self.db, rental_lookup=self.rentals.is_model_active_rental)
         self.contracts = ContractEngine(self.db, self.router)
         if not self.contracts.taxi_offers and not (
             self.contracts.active and self.contracts.active.get("job_type") == "taxi"
@@ -148,6 +189,13 @@ class EifelCompanionApp:
             current_car_tier=str(init_cur.get("tier") or "starter"),
         )
         self.carplay_dir = CarPlayDirectory()
+        self._carplay_playback: dict[str, Any] = {
+            "status": "idle",
+            "status_note": "",
+            "muted": False,
+            "station": None,
+            "user_wants_play": False,
+        }
 
         # Quick-pin defaults used when pressing the global hotkey in-game
         self.quick_pin_config: dict[str, Any] = {
@@ -190,6 +238,7 @@ class EifelCompanionApp:
     def _register_routes(self) -> None:
         self.server.add_route("GET", "/api/health", self._api_health)
         self.server.add_route("GET", "/api/telemetry", self._api_telemetry)
+        self.server.add_route("GET", "/api/phone/sync", self._api_phone_sync)
         self.server.add_route("GET", "/api/pois", self._api_list_pois)
         self.server.add_route("POST", "/api/pois", self._api_create_poi)
         self.server.add_route("POST", "/api/pois/pin-current", self._api_pin_current)
@@ -211,11 +260,17 @@ class EifelCompanionApp:
         self.server.add_route("POST", "/api/contracts/accept", self._api_accept_contract)
         self.server.add_route("POST", "/api/contracts/cancel", self._api_cancel_contract)
         self.server.add_route("GET", "/api/garage", self._api_get_garage)
+        self.server.add_route("GET", "/api/garage/{id}/history", self._api_get_garage_history)
         self.server.add_route("POST", "/api/garage/buy", self._api_buy_garage_car)
         self.server.add_route("POST", "/api/garage/sell", self._api_sell_garage_car)
         self.server.add_route("POST", "/api/garage/link", self._api_link_garage_car)
         self.server.add_route("POST", "/api/garage/config", self._api_set_garage_config)
         self.server.add_route("POST", "/api/garage/pi", self._api_set_garage_pi)
+        self.server.add_route("GET", "/api/rentals", self._api_get_rentals)
+        self.server.add_route("POST", "/api/rentals/book", self._api_book_rental)
+        self.server.add_route("POST", "/api/rentals/cancel", self._api_cancel_rental)
+        self.server.add_route("POST", "/api/rentals/add-lap", self._api_add_rental_lap)
+        self.server.add_route("POST", "/api/rentals/return", self._api_return_rental)
         self.server.add_route("GET", "/api/messages", self._api_get_messages)
         self.server.add_route("POST", "/api/messages/read", self._api_mark_messages_read)
         self.server.add_route("POST", "/api/quests/accept", self._api_accept_quest)
@@ -224,6 +279,8 @@ class EifelCompanionApp:
         self.server.add_route("GET", "/api/carplay/nearby", self._api_carplay_nearby)
         self.server.add_route("GET", "/api/carplay/search", self._api_carplay_search)
         self.server.add_route("POST", "/api/carplay/config", self._api_set_carplay_config)
+        self.server.add_route("POST", "/api/carplay/control", self._api_carplay_control)
+        self.server.add_route("POST", "/api/carplay/playback", self._api_carplay_playback)
         self.server.add_route("POST", "/api/carplay/favorites", self._api_save_carplay_favorite)
         self.server.add_route("DELETE", "/api/carplay/favorites/{id}", self._api_delete_carplay_favorite)
         self.server.add_route("POST", "/api/config/quick-pin", self._api_set_quick_pin)
@@ -232,6 +289,8 @@ class EifelCompanionApp:
         self.server.add_route("POST", "/api/config/map/reset", self._api_reset_map_config)
         self.server.add_route("GET", "/api/config/overlay", self._api_get_overlay_config)
         self.server.add_route("POST", "/api/config/overlay", self._api_set_overlay_config)
+        self.server.add_route("GET", "/api/lan/info", self._api_get_lan_info)
+        self.server.add_route("POST", "/api/lan/toggle", self._api_toggle_lan)
         self.server.add_route("POST", "/api/phone/peek", self._api_phone_peek)
         self.server.add_route("POST", "/api/phone/command", self._api_phone_command)
         self.server.add_route("GET", "/api/map/vectors", self._api_get_map_vectors)
@@ -246,41 +305,47 @@ class EifelCompanionApp:
         if loop is not None and loop.is_running():
             asyncio.run_coroutine_threadsafe(self.server.broadcast_json(msg), loop)
 
-    # --- WebSocket lifecycle ---
-    async def _on_ws_connect(self, client: WebSocketClient) -> None:
+    def _build_init_payload(self, *, include_trail: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
         overlay_cfg = self.db.get_overlay_config()
+        overlay_cfg["lan_enabled"] = self.server.host == "0.0.0.0"
         if callable(self.overlay_state_provider):
             extra = self.overlay_state_provider() or {}
             overlay_cfg.update(extra.get("overlay", {}))
         else:
             extra = {}
 
-        await client.send_json(
-            {
-                "type": "init",
-                "telemetry": self.latest_telemetry,
-                "pois": self._cached_pois,
-                "trail": self.db.list_trail_points(),
-                "categories": POI_CATEGORIES,
-                "economy": self.db.get_economy_snapshot(),
-                "economy_status": self.economy.latest_status,
-                "contracts": self.contracts.get_snapshot(),
-                "contract_live": self.contracts.latest_live,
-                "nordschleife": self.lap_tracker.get_snapshot(include_polyline=True),
-                "garage": self.garage.get_snapshot(include_catalog=True),
-                "messages": self.messages.get_snapshot(
-                    current_car_tier=str(self.garage.get_current(self.latest_telemetry).get("tier") or "starter")
-                ),
-                "carplay": self._carplay_snapshot(),
-                "config": {
-                    "pin_key": self.pin_key,
-                    "demo_mode": self.demo_mode,
-                    "quick_pin": self.quick_pin_config,
-                    "map": self.db.get_map_calibration(),
-                    "overlay": overlay_cfg,
-                },
-            }
-        )
+        payload = {
+            "type": "init",
+            "telemetry": self.latest_telemetry,
+            "pois": self._cached_pois,
+            "trail": self.db.list_trail_points() if include_trail else [],
+            "categories": POI_CATEGORIES,
+            "economy": self.db.get_economy_snapshot(),
+            "economy_status": self.economy.latest_status,
+            "contracts": self.contracts.get_snapshot(),
+            "contract_live": self.contracts.latest_live,
+            "nordschleife": self.lap_tracker.get_snapshot(include_polyline=True),
+            "garage": self.garage.get_snapshot(include_catalog=True),
+            "rentals": self._rentals_snapshot(include_fleet=True),
+            "messages": self.messages.get_snapshot(
+                current_car_tier=str(self.garage.get_current(self.latest_telemetry).get("tier") or "starter")
+            ),
+            "carplay": self._carplay_snapshot(),
+            "config": {
+                "pin_key": self.pin_key,
+                "demo_mode": self.demo_mode,
+                "quick_pin": self.quick_pin_config,
+                "map": self.db.get_map_calibration(),
+                "overlay": overlay_cfg,
+            },
+        }
+        return payload, extra
+
+    # --- WebSocket lifecycle ---
+    async def _on_ws_connect(self, client: WebSocketClient) -> None:
+        is_phone = "phone" in (client.query.get("client") or [])
+        payload, extra = self._build_init_payload(include_trail=not is_phone)
+        await client.send_json(payload)
         if extra:
             await client.send_json({"type": "overlay_state", **extra})
 
@@ -304,7 +369,17 @@ class EifelCompanionApp:
         }
 
     async def _api_telemetry(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
-        return 200, self.latest_telemetry
+        return 200, {
+            **self.latest_telemetry,
+            "economy_status": self.economy.latest_status,
+            "contract_live": self.contracts.latest_live,
+            "nordschleife_live": self.lap_tracker.latest_live,
+            "rental_live": self.rentals.latest_live,
+        }
+
+    async def _api_phone_sync(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+        payload, _extra = self._build_init_payload(include_trail=False)
+        return 200, payload
 
     async def _api_list_pois(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         track = req.query.get("track", [None])[0]
@@ -440,6 +515,8 @@ class EifelCompanionApp:
         self.contracts.reset_all()
         self.contracts.generate_taxi_offers(self._cached_pois)
         self.lap_tracker.reset_all()
+        self.rentals.reset_all()
+        self._last_rental_live = dict(self.rentals.latest_live)
         self.garage.reset_all(self.latest_telemetry)
         cur_tier = str(self.garage.get_current(self.latest_telemetry).get("tier") or "starter")
         self.messages.reset_all(
@@ -463,6 +540,7 @@ class EifelCompanionApp:
         c_snap = self.contracts.get_snapshot()
         n_snap = self.lap_tracker.get_snapshot(include_polyline=False)
         g_snap = self.garage.get_snapshot(include_catalog=False)
+        r_snap = self._rentals_snapshot(include_fleet=True)
         m_snap = self.messages.get_snapshot(current_car_tier=cur_tier)
         await self.server.broadcast_json({"type": "economy_updated", "economy": snapshot})
         await self.server.broadcast_json(
@@ -472,9 +550,10 @@ class EifelCompanionApp:
         await self.server.broadcast_json(
             {"type": "garage_updated", "garage": g_snap}
         )
+        await self.server.broadcast_json({"type": "rentals_updated", "rentals": r_snap})
         await self.server.broadcast_json({"type": "messages_updated", "messages": m_snap})
         asyncio.create_task(self._refresh_offers_background(only_if_empty=True))
-        return 200, {"economy": snapshot, "contracts": c_snap, "nordschleife": n_snap, "garage": g_snap, "messages": m_snap}
+        return 200, {"economy": snapshot, "contracts": c_snap, "nordschleife": n_snap, "garage": g_snap, "rentals": r_snap, "messages": m_snap}
 
     async def _api_test_blitzer(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         ev = self.economy.trigger_test_blitzer(self.latest_telemetry)
@@ -667,6 +746,12 @@ class EifelCompanionApp:
         await self.server.broadcast_json(
             {"type": "contract_event", "event": ev, "contracts": snap, "contract_live": self.contracts.latest_live}
         )
+        if is_taxi:
+            self.messages.on_taxi_event(
+                ev,
+                contract=active,
+                game_clock=str((self.latest_telemetry.get("clock") or {}).get("formatted") or ""),
+            )
         m_snap = self.messages.get_snapshot(current_car_tier=str(g_cur.get("tier") or "starter"))
         await self.server.broadcast_json({"type": "messages_updated", "messages": m_snap})
         tag = "NurbTaxi" if is_taxi else ("Rides" if is_ride else "Contracts")
@@ -698,6 +783,12 @@ class EifelCompanionApp:
         await self.server.broadcast_json(
             {"type": "contract_event", "event": ev, "contracts": snap, "contract_live": None}
         )
+        if is_taxi and prev:
+            self.messages.on_taxi_event(
+                ev,
+                contract=prev,
+                game_clock=str((self.latest_telemetry.get("clock") or {}).get("formatted") or ""),
+            )
         m_snap = self.messages.get_snapshot(
             current_car_tier=str(self.garage.get_current(self.latest_telemetry).get("tier") or "starter")
         )
@@ -709,10 +800,22 @@ class EifelCompanionApp:
         self.garage.get_current(self.latest_telemetry)
         return 200, {"garage": self.garage.get_snapshot(include_catalog=True)}
 
+    async def _api_get_garage_history(self, _req: HttpRequest, params: dict[str, str]) -> tuple[int, Any]:
+        car_id = int(params["id"])
+        return 200, {"history": self.garage.get_car_history(car_id)}
+
     async def _api_buy_garage_car(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         body = req.json()
         if body.get("catalog_id"):
-            car, ev = self.garage.buy_catalog_car(str(body["catalog_id"]), telemetry=self.latest_telemetry)
+            buy_cid = str(body["catalog_id"])
+            if (
+                self.rentals.active
+                and self.rentals.active.get("status") == "reserved"
+                and self.rentals.active.get("catalog_id") == buy_cid
+            ):
+                self.rentals.cancel_reservation(telemetry=self.latest_telemetry)
+                self._last_rental_live = dict(self.rentals.latest_live)
+            car, ev = self.garage.buy_catalog_car(buy_cid, telemetry=self.latest_telemetry)
         else:
             raw_model = str(body.get("raw_model") or self.garage.get_current(self.latest_telemetry)["raw_model"])
             car, ev = self.garage.buy_custom_car(raw_model, str(body.get("tier") or "starter"), telemetry=self.latest_telemetry)
@@ -721,12 +824,14 @@ class EifelCompanionApp:
         e_snap = self.db.get_economy_snapshot()
         await self.server.broadcast_json({"type": "economy_updated", "economy": e_snap})
         await self.server.broadcast_json({"type": "garage_updated", "garage": g_snap, "event": ev})
+        r_snap = self._rentals_snapshot(include_fleet=True)
+        await self.server.broadcast_json({"type": "rentals_updated", "rentals": r_snap})
         await self._sync_and_broadcast_messages(
             current_car_tier=str(self.garage.get_current(self.latest_telemetry).get("tier") or "starter"),
             always_broadcast=True,
         )
         print(f"[Garage] {ev['title']} — {ev['message']}", flush=True)
-        return 200, {"car": car, "event": ev, "garage": g_snap, "economy": e_snap}
+        return 200, {"car": car, "event": ev, "garage": g_snap, "economy": e_snap, "rentals": r_snap}
 
     async def _api_sell_garage_car(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         body = req.json()
@@ -736,12 +841,14 @@ class EifelCompanionApp:
         e_snap = self.db.get_economy_snapshot()
         await self.server.broadcast_json({"type": "economy_updated", "economy": e_snap})
         await self.server.broadcast_json({"type": "garage_updated", "garage": g_snap, "event": ev})
+        r_snap = self._rentals_snapshot(include_fleet=True)
+        await self.server.broadcast_json({"type": "rentals_updated", "rentals": r_snap})
         await self._sync_and_broadcast_messages(
             current_car_tier=str(self.garage.get_current(self.latest_telemetry).get("tier") or "starter"),
             always_broadcast=True,
         )
         print(f"[Garage] {ev['title']} — {ev['message']}", flush=True)
-        return 200, {"car": car, "event": ev, "garage": g_snap, "economy": e_snap}
+        return 200, {"car": car, "event": ev, "garage": g_snap, "economy": e_snap, "rentals": r_snap}
 
     async def _api_link_garage_car(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         body = req.json()
@@ -766,7 +873,104 @@ class EifelCompanionApp:
         result = self.garage.set_car_pi(cid, pi_val)
         g_snap = self.garage.get_snapshot(include_catalog=True)
         await self.server.broadcast_json({"type": "garage_updated", "garage": g_snap})
-        return 200, {"pi": result, "garage": g_snap}
+        r_snap = self._rentals_snapshot(include_fleet=True)
+        await self.server.broadcast_json({"type": "rentals_updated", "rentals": r_snap})
+        return 200, {"pi": result, "garage": g_snap, "rentals": r_snap}
+
+    # --- v0.3.0: EifelRentals (Touristenfahrten Track Rentals) ---
+    def _owned_catalog_ids(self) -> set[str]:
+        return {str(c.get("catalog_id") or "") for c in self.db.list_garage_cars()}
+
+    def _rentals_snapshot(self, *, include_fleet: bool = True) -> dict[str, Any]:
+        return self.rentals.get_snapshot(
+            owned_catalog_ids=self._owned_catalog_ids(),
+            telemetry=self.latest_telemetry,
+            pi_overrides=self.db.get_car_pi_overrides(),
+            include_fleet=include_fleet,
+        )
+
+    async def _emit_rental_event(
+        self,
+        ev: dict[str, Any],
+        *,
+        include_fleet: bool = False,
+        economy_changed: bool = False,
+    ) -> dict[str, Any]:
+        r_snap = self._rentals_snapshot(include_fleet=include_fleet)
+        payload: dict[str, Any] = {"type": "rentals_updated", "rentals": r_snap, "event": ev}
+        if economy_changed or ev.get("economy_changed"):
+            payload["economy"] = self.db.get_economy_snapshot()
+        await self.server.broadcast_json(payload)
+        g_cur = self.garage.get_current(self.latest_telemetry)
+        await self.server.broadcast_json({"type": "garage_status", "current": g_cur})
+        msg_ev = self.messages.on_rental_event(
+            ev,
+            rental=self.rentals.active,
+            game_clock=str((self.latest_telemetry.get("clock") or {}).get("formatted") or ""),
+        )
+        if msg_ev is not None:
+            m_snap = self.messages.get_snapshot(
+                current_car_tier=str(g_cur.get("tier") or "starter")
+            )
+            await self.server.broadcast_json({"type": "messages_updated", "messages": m_snap})
+        kind = str(ev.get("kind") or "")
+        if kind in ("rental_off_zone_warning", "rental_off_zone_fine", "rental_repossessed", "rental_overtime_lap"):
+            play_radar_warn_sound(enabled=self.enable_beep)
+        elif kind in ("rental_started", "rental_picked_up", "rental_returned", "rental_lap_added"):
+            play_cash_sound(enabled=self.enable_beep)
+        else:
+            play_prompt_sound(enabled=self.enable_beep)
+        if callable(self.on_phone_peek):
+            self.on_phone_peek(
+                str(ev.get("title") or "EifelRentals"),
+                str(ev.get("message") or ""),
+                str(ev.get("icon") or "🔑"),
+                False,
+                str(ev.get("variant") or "default"),
+            )
+        print(f"[EifelRentals] {ev.get('title')} — {ev.get('message')}", flush=True)
+        return r_snap
+
+    async def _api_get_rentals(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+        return 200, {"rentals": self._rentals_snapshot(include_fleet=True)}
+
+    async def _api_book_rental(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+        body = req.json()
+        cid = str(body.get("catalog_id") or "").strip()
+        laps = int(body.get("laps") or 1)
+        active, ev = self.rentals.book_rental(
+            cid,
+            laps,
+            owned_catalog_ids=self._owned_catalog_ids(),
+            telemetry=self.latest_telemetry,
+        )
+        self._last_rental_live = dict(self.rentals.latest_live)
+        e_snap = self.db.get_economy_snapshot()
+        r_snap = await self._emit_rental_event(ev, include_fleet=True, economy_changed=True)
+        return 200, {"active": active, "event": ev, "rentals": r_snap, "economy": e_snap}
+
+    async def _api_cancel_rental(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+        ev = self.rentals.cancel_reservation(telemetry=self.latest_telemetry)
+        self._last_rental_live = dict(self.rentals.latest_live)
+        e_snap = self.db.get_economy_snapshot()
+        r_snap = await self._emit_rental_event(ev, include_fleet=True, economy_changed=True)
+        return 200, {"event": ev, "rentals": r_snap, "economy": e_snap}
+
+    async def _api_add_rental_lap(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+        active, ev = self.rentals.add_lap(telemetry=self.latest_telemetry)
+        self._last_rental_live = dict(self.rentals.latest_live)
+        e_snap = self.db.get_economy_snapshot()
+        r_snap = await self._emit_rental_event(ev, include_fleet=False, economy_changed=True)
+        return 200, {"active": active, "event": ev, "rentals": r_snap, "economy": e_snap}
+
+    async def _api_return_rental(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+        body = req.json()
+        force_away = bool(body.get("force_away", False))
+        receipt, ev = self.rentals.return_rental(telemetry=self.latest_telemetry, force_away=force_away)
+        self._last_rental_live = dict(self.rentals.latest_live)
+        e_snap = self.db.get_economy_snapshot()
+        r_snap = await self._emit_rental_event(ev, include_fleet=True, economy_changed=True)
+        return 200, {"receipt": receipt, "event": ev, "rentals": r_snap, "economy": e_snap}
 
     # --- Phase 4D: NPC Messages & Special Quests ---
     async def _sync_and_broadcast_messages(
@@ -904,6 +1108,8 @@ class EifelCompanionApp:
             "favorites": self.db.get_carplay_favorites(),
             "config": self.db.get_carplay_config(),
             "gps": {"lat": lat, "lon": lon, "live": live_gps},
+            "playback": dict(self._carplay_playback),
+            "remote_audio_host": self.server.has_shell_client(),
         }
 
     async def _api_get_carplay(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
@@ -936,6 +1142,36 @@ class EifelCompanionApp:
         snap = self._carplay_snapshot()
         await self.server.broadcast_json({"type": "carplay_updated", "carplay": snap})
         return 200, {"carplay": snap}
+
+    async def _api_carplay_control(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+        """Forward a wireless remote FM Radio command (play/pause/tune/step/mute) to the PC overlay host."""
+        body = req.json()
+        action = str(body.get("action") or "").strip().lower()
+        if action not in ("toggle", "play", "pause", "tune", "step", "mute"):
+            raise ValueError(f"Unsupported FM Radio control action: '{action}'")
+        cmd: dict[str, Any] = {"type": "carplay_control", "action": action}
+        if isinstance(body.get("station"), dict):
+            cmd["station"] = body["station"]
+        if "delta" in body:
+            cmd["delta"] = int(body.get("delta") or 1)
+        if "muted" in body:
+            cmd["muted"] = bool(body.get("muted"))
+        await self.server.broadcast_json(cmd)
+        return 200, {"ok": True, "has_shell": self.server.has_shell_client()}
+
+    async def _api_carplay_playback(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+        """Accept live playback status from the PC overlay audio host and mirror it to companion phones."""
+        body = req.json()
+        pb = {
+            "status": str(body.get("status") or "idle")[:24],
+            "status_note": str(body.get("status_note") or "")[:120],
+            "muted": bool(body.get("muted", False)),
+            "station": body.get("station") if isinstance(body.get("station"), dict) else None,
+            "user_wants_play": bool(body.get("user_wants_play", False)),
+        }
+        self._carplay_playback = pb
+        await self.server.broadcast_json({"type": "carplay_playback", "playback": pb})
+        return 200, {"ok": True, "playback": pb}
 
     async def _api_save_carplay_favorite(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         body = req.json()
@@ -998,6 +1234,7 @@ class EifelCompanionApp:
         body = req.json()
         cfg = self.db.set_overlay_config(body)
         self.enable_beep = self._cli_enable_beep and bool(cfg.get("sound_alerts", True))
+        set_chime_volume(float(cfg.get("alert_volume", 0.75)))
         if callable(self.on_overlay_config_change):
             self.on_overlay_config_change(cfg)
         hotkeys = {
@@ -1007,6 +1244,55 @@ class EifelCompanionApp:
         }
         await self.server.broadcast_json({"type": "overlay_state", "overlay": cfg, "hotkeys": hotkeys})
         return 200, {"overlay": cfg, "hotkeys": hotkeys}
+
+    def _build_lan_info(self) -> dict[str, Any]:
+        lan_ip = detect_lan_ip()
+        port = int(self.port)
+        lan_enabled = self.server.host == "0.0.0.0"
+        phone_url = f"http://{lan_ip}:{port}/phone.html"
+        dashboard_url = f"http://{lan_ip}:{port}/"
+        qr_svg = ""
+        qr_error = None
+        if lan_ip != "127.0.0.1":
+            try:
+                qr_svg = render_qr_svg(phone_url)
+            except Exception as exc:
+                qr_error = str(exc)
+        else:
+            qr_error = "No local Wi-Fi/Ethernet IP detected — connect your PC to your home router."
+        return {
+            "lan_enabled": lan_enabled,
+            "host": self.server.host,
+            "port": port,
+            "lan_ip": lan_ip,
+            "phone_url": phone_url,
+            "dashboard_url": dashboard_url,
+            "qr_svg": qr_svg,
+            "qr_error": qr_error,
+        }
+
+    async def _api_get_lan_info(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+        return 200, {"lan": self._build_lan_info()}
+
+    async def _api_toggle_lan(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+        body = req.json()
+        want = bool(body.get("enabled", True))
+        target_host = "0.0.0.0" if want else "127.0.0.1"
+        try:
+            new_host, new_port = await self.server.rebind_host(target_host)
+            self.host = new_host
+            self.port = new_port
+        except OSError as exc:
+            return 500, {"error": f"Could not switch Wi-Fi access ({exc}). Try launching with start_eifelrp.bat --lan."}
+        cfg = self.db.set_overlay_config({"lan_enabled": want})
+        info = self._build_lan_info()
+        print(
+            f"[LAN] Wi-Fi Real Phone {'ENABLED' if want else 'DISABLED'} -> "
+            f"{info['phone_url'] if want else f'http://127.0.0.1:{self.port}/phone.html'}",
+            flush=True,
+        )
+        await self.server.broadcast_json({"type": "overlay_state", "overlay": cfg})
+        return 200, {"lan": info, "overlay": cfg}
 
     async def _api_phone_peek(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         body = req.json()
@@ -1056,9 +1342,18 @@ class EifelCompanionApp:
         finally:
             self._vectors_fetching = False
 
-    async def _api_get_map_vectors(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+    async def _api_get_map_vectors(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         if self.vectors_path.is_file():
-            return 200, self.vectors_path.read_bytes()
+            mtime = self.vectors_path.stat().st_mtime
+            if self._vectors_cache_mtime != mtime or self._vectors_cache_raw is None:
+                raw = await asyncio.to_thread(self.vectors_path.read_bytes)
+                gz = await asyncio.to_thread(gzip.compress, raw, 5)
+                self._vectors_cache_raw = raw
+                self._vectors_cache_gz = gz
+                self._vectors_cache_mtime = mtime
+            if "gzip" in req.headers.get("accept-encoding", "").lower() and self._vectors_cache_gz is not None:
+                return 200, ("__gzip__", self._vectors_cache_gz)
+            return 200, self._vectors_cache_raw
         asyncio.create_task(self._ensure_vectors_background(force=False))
         return 200, {
             "ready": False,
@@ -1122,7 +1417,7 @@ class EifelCompanionApp:
     ) -> dict[str, Any]:
         t = self.latest_telemetry
         if not t.get("connected") or not t.get("car"):
-            raise ValueError("ACE 0.10 telemetry is not connected yet — load into Eifel Free Roam first.")
+            raise ValueError("AC EVO telemetry is not connected yet — load into Eifel Free Roam first.")
 
         car = t["car"]
         x, y, z = float(car["x"]), float(car["y"]), float(car["z"])
@@ -1225,7 +1520,11 @@ class EifelCompanionApp:
                 or self.lap_tracker.is_on_track(float(car_pos.get("x", 0.0)), float(car_pos.get("z", 0.0)))
             )
             econ_events, econ_status = self.economy.update(
-                frame, self._cached_pois, suppress_blitzer=on_track, now=t0
+                frame,
+                self._cached_pois,
+                suppress_blitzer=on_track,
+                road_limit_lookup=self.router.get_road_speed_limit,
+                now=t0,
             )
             if econ_status != self._last_economy_alert:
                 self._last_economy_alert = econ_status
@@ -1367,8 +1666,23 @@ class EifelCompanionApp:
                             str(lev.get("variant") or "default"),
                         )
                 print(f"[Nordschleife] {lev.get('title')} — {lev.get('message')}", flush=True)
-                if lkind == "lap_completed":
+                if lkind == "lap_started":
+                    for rev in self.rentals.on_lap_started(
+                        car_model=str((frame.get("driver") or {}).get("car_model") or ""),
+                        game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
+                    ):
+                        self._last_rental_live = dict(self.rentals.latest_live)
+                        await self._emit_rental_event(rev, include_fleet=False, economy_changed=bool(rev.get("economy_changed")))
+                elif lkind == "lap_completed":
                     lap_sec = float(lev.get("lap_time_sec") or 0.0)
+                    for rev in self.rentals.on_lap_completed(
+                        lap_time_sec=lap_sec,
+                        valid=True,
+                        car_model=str((frame.get("driver") or {}).get("car_model") or ""),
+                        game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
+                    ):
+                        self._last_rental_live = dict(self.rentals.latest_live)
+                        await self._emit_rental_event(rev, include_fleet=False)
                     pb_extras: list[dict[str, Any]] = []
                     if lap_sec > 0.0 and (self._last_best_lap_sec is None or lap_sec < self._last_best_lap_sec):
                         self._last_best_lap_sec = lap_sec
@@ -1398,6 +1712,19 @@ class EifelCompanionApp:
                         game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
                     ):
                         await self._emit_quest_event(qev)
+
+            # Evaluate v0.3.0 EifelRentals pickup, geofence warning/fines & auto-return
+            r_events, r_live = self.rentals.update(frame, now=t0)
+            if r_live != self._last_rental_live:
+                self._last_rental_live = dict(r_live)
+                await self.server.broadcast_json({"type": "rental_live", "live": r_live})
+            for rev in r_events:
+                rkind = str(rev.get("kind") or "")
+                await self._emit_rental_event(
+                    rev,
+                    include_fleet=(rkind in ("rental_returned", "rental_repossessed")),
+                    economy_changed=bool(rev.get("economy_changed")),
+                )
 
             # Evaluate Phase 3/4B/4C courier contract, passenger ride & NurbTaxi progress
             veh_ok = g_cur["allowed_for_jobs"]
@@ -1433,7 +1760,7 @@ class EifelCompanionApp:
                             "title": str(cev.get("title") or "Passenger"),
                             "message": str(cev.get("message") or ""),
                             "icon": str(cev.get("icon") or "💬"),
-                            "duration_ms": 2800,
+                            "duration_ms": 4200,
                         }
                     )
                     if callable(self.on_phone_peek):
@@ -1479,7 +1806,14 @@ class EifelCompanionApp:
                         str(cev.get("variant") or "default"),
                     )
                 print(f"[Contracts] {cev.get('title')} — {cev.get('message')}", flush=True)
-                if ckind in ("contract_completed", "contract_failed"):
+                taxi_msg = None
+                if str(cev.get("job_type") or "") == "taxi" and ckind in ("contract_lap_done", "contract_completed", "contract_failed"):
+                    taxi_msg = self.messages.on_taxi_event(
+                        cev,
+                        contract=cev.get("contract") or self.contracts.active,
+                        game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
+                    )
+                if ckind in ("contract_completed", "contract_failed") or taxi_msg is not None:
                     await self._sync_and_broadcast_messages(current_car_tier=cur_tier, always_broadcast=True)
 
             for qev in self.messages.update(frame, current_car_tier=cur_tier):
@@ -1514,9 +1848,11 @@ class EifelCompanionApp:
         self.port = bound_port
         self.server_ready_event.set()
 
-        mode_tag = "DEMO MODE (synthetic Eifel drive)" if self.demo_mode else "LIVE ACE 0.10 (read-only)"
+        banner = f"EIFELRP v{APP_VERSION} — Companion Server"
+        if self.demo_mode:
+            banner += " (DEMO MODE)"
         print("=" * 72, flush=True)
-        print(f"  EIFELRP v{APP_VERSION} — Companion Server ({mode_tag})", flush=True)
+        print(f"  {banner}", flush=True)
         if bound_port != requested_port:
             print(
                 f"  Notice    : Port {requested_port} was busy or reserved by Windows — using port {bound_port}",

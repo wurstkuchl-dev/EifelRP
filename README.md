@@ -4,7 +4,7 @@
 
 A career for the Eifel Free Roam in **Assetto Corsa EVO**: a smartphone on your screen with courier jobs, passengers, a garage, a bank account and sat-nav. This edition adds regular guests, car insurance and a German version.
 
-> **Unofficial extended version of [EifelRP](https://github.com/stralec/EifelRP) by stralec**, based on v0.2.0. Most of what you see here is their work. Please report problems with this edition [here](https://github.com/wurstkuchl-dev/EifelRP/issues), not to the original author.
+> **Unofficial extended version of [EifelRP](https://github.com/stralec/EifelRP) by stralec**, based on v0.3.0. Most of what you see here is their work. Please report problems with this edition [here](https://github.com/wurstkuchl-dev/EifelRP/issues), not to the original author.
 
 ![The phone: home screen, map, EifelBank with insurance, and settings](docs/phone-en.png)
 
@@ -21,7 +21,7 @@ A career for the Eifel Free Roam in **Assetto Corsa EVO**: a smartphone on your 
 | **Only one at a time** | Refuses to start while another EifelRP, including the original, is running. |
 | **VR (experimental)** | Map and phone in the headset via OpenKneeboard. Not tested in a headset yet. [Setup](INSTALL.md#vr-with-openkneeboard-experimental) |
 
-**Fixed compared to v0.2.0:** Special quests that were locked for Tier 4 and Tier 5 cars, and the phone being cut off with Windows scaling above 100 %.
+**Fixed compared to v0.3.0:** The phone being cut off with Windows scaling above 100 %.
 
 Regular guests and insurance can each be switched off under **Settings**.
 

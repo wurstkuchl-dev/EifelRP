@@ -37,7 +37,7 @@ export class HudWidget {
       return;
     }
     if (!telemetry || !telemetry.connected) {
-      this.elStatusText.textContent = "Backend ready — waiting for ACE 0.10…";
+      this.elStatusText.textContent = "Backend ready — waiting for AC EVO…";
       return;
     }
     const status = telemetry.status || "OFF";
@@ -62,7 +62,7 @@ export class HudWidget {
       this.elFuel.textContent = "-- L";
       this.elFuelPct.textContent = "--%";
       this.elFuelBar.style.width = "0%";
-      this.elCar.textContent = "Waiting for ACE 0.10…";
+      this.elCar.textContent = "Waiting for AC EVO…";
       this.elCoords.textContent = "X 0.0 · Z 0.0";
       this.elElev.textContent = "ELEV 0.0 m · HDG 0°";
       this.elHb.classList.remove("active");

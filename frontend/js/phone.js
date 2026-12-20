@@ -8,11 +8,67 @@
 import { MAP_STYLES, MapTileLayer } from "./map_tiles.js";
 import { EvoVectorMap } from "./evo_vector_map.js";
 import { CATEGORY_STYLE } from "./radar.js";
+import {
+  PHONE_POI_META,
+  MAP_STYLE_ORDER,
+  MAP_STYLE_LABELS,
+  SCALE_OPTIONS,
+  ALERT_SOUND_ORDER,
+  ALERT_SOUND_LABELS,
+  GPS_VOICE_CHOICES,
+  GPS_VOICE_LABELS,
+  KEYBIND_CHOICES,
+  DRIVER_RANKS,
+  isBmwRepairPoi,
+  cleanCameraName,
+  displayPoiName,
+  poiCategoryLabel,
+  normalizeStyle,
+  normalizeGpsVoiceChoice,
+  apiReq,
+  formatEur,
+  formatDist,
+  formatLapTime,
+  formatCooldownMMSS,
+  formatClockSec,
+  formatSpokenDist,
+  capitalizeSpeech,
+  anchorLabel,
+} from "./phone/formatters.js";
+import {
+  drawPoiVectorGlyph,
+  drawNavCarAvatar,
+  drawGForceMeterCanvas,
+  getNavTurnSvg,
+  pickDistanceClip,
+  maneuverTailClip,
+  maneuverNearClip,
+  maneuverSpatialKey,
+} from "./phone/map_artwork.js";
+import { createAudioAlertsController } from "./phone/audio_alerts.js";
+import { createGpsVoiceController } from "./phone/gps_voice.js";
+import { createFmRadioController } from "./phone/fm_radio.js";
+import { createScreenNavigator } from "./phone/transitions.js";
 
 const params = new URLSearchParams(window.location.search);
 const isShell = params.get("shell") === "1";
+const isTouchDevice = !isShell && (navigator.maxTouchPoints > 0 || window.matchMedia?.("(pointer: coarse)")?.matches);
 if (isShell) {
   document.body.classList.add("shell-mode");
+}
+
+// Polyfill CanvasRenderingContext2D.roundRect for older iOS Safari (<15.4) WebKit builds
+if (typeof CanvasRenderingContext2D !== "undefined" && !CanvasRenderingContext2D.prototype.roundRect) {
+  CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h, radii = 0) {
+    const r = Math.max(0, Math.min(Array.isArray(radii) ? radii[0] : Number(radii) || 0, Math.abs(w) / 2, Math.abs(h) / 2));
+    this.moveTo(x + r, y);
+    this.arcTo(x + w, y, x + w, y + h, r);
+    this.arcTo(x + w, y + h, x, y + h, r);
+    this.arcTo(x, y + h, x, y, r);
+    this.arcTo(x, y, x + w, y, r);
+    this.closePath();
+    return this;
+  };
 }
 
 const state = {
@@ -39,6 +95,7 @@ const state = {
     gps_voice: true,
     gps_voice_volume: 0.85,
     gps_voice_name: "female",
+    lan_enabled: false,
     onboarding_dismissed: false,
     detected_mode: "Browser Mode",
     monitors: [],
@@ -68,6 +125,8 @@ const state = {
   },
   economyStatus: {
     nearby_blitzer: null,
+    pending_blitzer: null,
+    road_limit: null,
     active_zone: null,
     fuel_pump: null,
     repair_ready: null,
@@ -104,6 +163,7 @@ const state = {
   gpsVoiceLastRecalcMs: 0,
   gpsVoiceLastUturnMs: 0,
   gpsVoiceNextNav: null,
+  taxiGateClearedJobId: null,
   inspectedPoi: null,
   placesFilter: "all",
   placesOpen: false,
@@ -178,11 +238,48 @@ const state = {
   garageBusy: false,
   garageArmedKey: null,
   garageArmedTimer: null,
+  rentals: {
+    active: null,
+    live: {
+      has_rental: false,
+      status: "none",
+      in_lot: false,
+      on_track: false,
+      off_zone_warned: false,
+      off_zone_countdown_sec: 0,
+      off_zone_strikes: 0,
+      est_deductible_eur: 0,
+      can_return_free: false,
+    },
+    quick_rent: null,
+    last_receipt: null,
+    fleet: [],
+    history: [],
+    pickup_poi: { name: "Touristenfahrten Garage", x: 3962.6, z: 4844.5 },
+    rules: { grace_sec: 45, fine_first_eur: 350, fine_repeat_eur: 500, recovery_fee_eur: 150, clean_dmg_tol: 5 },
+  },
+  rentalBusy: false,
+  rentalDismissedReceiptKey: null,
   selectedCarId: null,
+  carHistoryCache: {},
   piEditorOpen: false,
   careerResetStep: 0, // 0 = closed, 1 = step 1 warning, 2 = final confirm
   careerResetBusy: false,
+  hudGmeterOverride: false,
+  gMeter: {
+    lat: 0,
+    lon: 0,
+    targetLat: 0,
+    targetLon: 0,
+    displayMag: 0,
+    peaks: { brake: 0, accel: 0, left: 0, right: 0 },
+    trail: [],
+    active: false,
+    isUnrestricted: false,
+    lastCar: "",
+  },
   overlayGameActive: true,
+  remoteAudioHost: false,
   carplay: {
     presets: [],
     favorites: [],
@@ -215,56 +312,52 @@ const state = {
 
 document.addEventListener("contextmenu", (ev) => ev.preventDefault());
 
-const PHONE_POI_META = {
-  fuel: { color: "#16a34a", glyph: "⛽", label: "Gas Station", short: "Gas" },
-  garage: { color: "#2563eb", glyph: "🔧", label: "Garage", short: "Garage" },
-  blitzer: { color: "#dc2626", glyph: "!", label: "Speed Camera", short: "Camera" },
-  delivery: { color: "#9333ea", glyph: "◆", label: "Shop / Restaurant", short: "Shop" },
-  landmark: { color: "#0891b2", glyph: "★", label: "Landmark", short: "Landmark" },
-  village: { color: "#eab308", glyph: "V", label: "Village", short: "Village" },
-  custom: { color: "#64748b", glyph: "•", label: "Custom Pin", short: "Pin" },
-};
+// --- Modular Subsystem Controllers ---
+let fmRadio = null;
+const audioAlerts = createAudioAlertsController({
+  state,
+  isShell,
+  updateSettingsUI: () => updateSettingsUI(),
+  showNotif: (...args) => showNotif(...args),
+});
+const { getAlertAudioCtx, playSpeedTrapCue, bindSpeedTrapControls } = audioAlerts;
 
-function isBmwRepairPoi(poi) {
-  return poi?.category === "garage" && String(poi.name || "").toLowerCase().includes("bmw m test");
-}
+const gpsVoice = createGpsVoiceController({
+  state,
+  isShell,
+  getAlertAudioCtx,
+  applyCarPlayVolume: () => fmRadio?.applyCarPlayVolume(),
+  updateSettingsUI: () => updateSettingsUI(),
+  showNotif: (...args) => showNotif(...args),
+});
+const {
+  speakGps,
+  cancelGpsVoice,
+  resetGpsVoiceForRoute,
+  getGpsVoiceStyleLabel,
+  setCarPlayVoiceDuck,
+  updateGpsVoiceBtn,
+  bindGpsVoiceControls,
+} = gpsVoice;
 
-function cleanCameraName(name) {
-  const txt = String(name || "").trim().replace(/^blitzer\s+/i, "");
-  return txt || "Speed Camera";
-}
-
-function displayPoiName(poi) {
-  if (!poi) return "";
-  return poi.category === "blitzer" ? cleanCameraName(poi.name) : String(poi.name || "");
-}
-
-function poiCategoryLabel(poi) {
-  if (poi?.category === "blitzer" && poi.speed_limit_kmh) return `Speed Camera · ${poi.speed_limit_kmh} km/h`;
-  return (PHONE_POI_META[poi?.category] || PHONE_POI_META.custom).label;
-}
-
-const MAP_STYLE_ORDER = ["evo", "satellite"];
-const MAP_STYLE_LABELS = {
-  evo: "World",
-  satellite: "Satellite",
-};
-function normalizeStyle(s) {
-  return s === "satellite" ? "satellite" : "evo";
-}
-const SCALE_OPTIONS = [0.85, 1.0, 1.15, 1.3];
-
-async function apiReq(method, path, body) {
-  const opts = { method, headers: {} };
-  if (body !== undefined) {
-    opts.headers["Content-Type"] = "application/json";
-    opts.body = JSON.stringify(body);
-  }
-  const res = await fetch(path, opts);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-  return data;
-}
+fmRadio = createFmRadioController({
+  state,
+  isShell,
+  showNotif: (...args) => showNotif(...args),
+  renderFocus: () => renderFocus(),
+  onGameBlur: () => cancelGpsVoice(),
+});
+const {
+  applyCarPlayVolume,
+  applyCarPlaySnapshot,
+  applyRemoteCarPlayPlayback,
+  handleRemoteCarPlayControl,
+  stopLocalAudioSilent,
+  syncCarPlayGameFocus,
+  syncCarPlayNearby,
+  renderCarPlay,
+  bindCarPlayEvents,
+} = fmRadio;
 
 // --- Notification Banner & Blitzer Camera Flash ---
 const elNotif = document.getElementById("notif-banner");
@@ -282,8 +375,9 @@ function triggerBlitzerFlash() {
 }
 
 function showNotif(title, message, icon = "★", durationMs = 3100, variant = "default") {
+  const msgStr = String(message || "");
   elNotifTitle.textContent = title;
-  elNotifMsg.textContent = message;
+  elNotifMsg.textContent = msgStr;
   elNotifIcon.textContent = icon;
   elNotif.classList.remove("blitzer", "warn", "clear");
   if (variant === "blitzer" || variant === "warn" || variant === "clear") {
@@ -293,20 +387,12 @@ function showNotif(title, message, icon = "★", durationMs = 3100, variant = "d
   if (variant === "blitzer") {
     triggerBlitzerFlash();
   }
+  const effMs = Math.max(durationMs, msgStr.length > 52 ? 5200 : msgStr.length > 32 ? 4200 : durationMs);
   clearTimeout(notifTimer);
   notifTimer = setTimeout(() => {
     elNotif.classList.add("hidden");
     elNotif.classList.remove("blitzer", "warn", "clear");
-  }, durationMs);
-}
-
-function formatEur(val, decimals = 2) {
-  const n = Number(val) || 0;
-  const sign = n < 0 ? "-" : "";
-  return `${sign}€${Math.abs(n).toLocaleString("en-US", {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  })}`;
+  }, effMs);
 }
 
 function getActiveServiceOffer() {
@@ -447,7 +533,19 @@ function renderEconomyContext() {
   renderServiceModal();
 }
 
-const TX_ICON_MAP = { blitzer: "!", fuel: "⛽", repair: "🔧", exam: "🏁", income: "+", purchase: "🔑", sale: "€" };
+const TX_ICON_MAP = {
+  blitzer: "!",
+  fuel: "⛽",
+  repair: "🔧",
+  exam: "🏁",
+  income: "+",
+  purchase: "🔑",
+  sale: "€",
+  rental: "🔑",
+  rental_refund: "↩",
+  rental_damage: "🔧",
+  rental_fine: "⚠",
+};
 const RE_FUEL_DETAIL = new RegExp("\\+([\\d.]+)\\s*L(?:\\s*\\((\\d+×)\\))?(?:\\s*@\\s*€([\\d.]+)/L)?", "i");
 const RE_REPAIR_DETAIL = new RegExp("-?([\\d.]+)\\s*dmg(?:\\s*\\(([^)]+)\\))?", "i");
 const RE_JOB_DETAIL = new RegExp("^(.+?)\\s*\\(([^)]+)\\)(?:\\s*·\\s*(.+))?$");
@@ -509,6 +607,22 @@ function summarizeTransaction(tx) {
     label = "Vehicle Sale";
     place = subj || tx.car_model || "";
     kicker = "VEHICLE SALE";
+  } else if (kind === "rental") {
+    label = rawTitle.includes("Overtime") ? "Rental Overtime Lap" : rawTitle.includes("+1 Lap") ? "Rental Extra Lap" : "Track Rental";
+    place = subj || tx.car_model || "";
+    kicker = "EIFELRENTALS";
+  } else if (kind === "rental_refund") {
+    label = "Rental Refund";
+    place = subj || tx.car_model || "";
+    kicker = "RENTAL REFUND";
+  } else if (kind === "rental_damage") {
+    label = "Rental Deductible";
+    place = subj || tx.car_model || "";
+    kicker = "DAMAGE DEDUCTIBLE";
+  } else if (kind === "rental_fine") {
+    label = rawTitle.includes("Tow") ? "Rental Tow Recovery" : "Rental Off-Route Fine";
+    place = subj || tx.car_model || "";
+    kicker = "EIFELRENTALS PENALTY";
   }
   const subParts = [];
   if (place) subParts.push(place);
@@ -669,11 +783,14 @@ function renderBankDetail() {
   } else if (kind === "purchase" || kind === "sale") {
     addRow("Vehicle", info.place);
     if (detail) addRow("Details", detail);
+  } else if (kind === "rental" || kind === "rental_refund" || kind === "rental_damage" || kind === "rental_fine") {
+    addRow("Rental Car", info.place || tx.car_model);
+    if (detail) addRow("Details", detail);
   } else if (detail) {
     addRow("Details", detail);
   }
 
-  if (kind !== "purchase" && kind !== "sale") {
+  if (kind !== "purchase" && kind !== "sale" && kind !== "rental" && kind !== "rental_refund" && kind !== "rental_damage" && kind !== "rental_fine") {
     addRow("Vehicle", tx.car_model);
   }
   addRow("Time", tx.game_clock ? tx.game_clock.slice(0, 8) : "");
@@ -972,7 +1089,7 @@ function syncGarageBalance() {
     el.textContent = formatEur(bal, 0);
     el.classList.toggle("negative", bal < 0);
   }
-  if (state.screen === "garage" && state.garageTab === "dealer") {
+  if (state.screen === "garage" && (state.garageTab === "dealer" || state.garageTab === "rentals")) {
     renderGarage();
   } else if (state.screen === "garage" && state.selectedCarId) {
     renderCarDetail();
@@ -982,25 +1099,36 @@ function syncGarageBalance() {
 function renderGarageCurrent() {
   const g = state.garage || {};
   const cur = g.current || {};
-  const enforce = cur.enforce_garage !== false && g.config?.enforce_garage !== false;
   const raw = cur.raw_model || "";
+  const rLive = state.rentals?.live || {};
+  const isRented = Boolean(cur.rented);
+  const isOffZone = Boolean(isRented && rLive.off_zone_warned);
+  const lapsRem = Number(rLive.has_rental ? rLive.laps_remaining : cur.rental_laps_remaining ?? 0);
 
   const hcOwn = document.getElementById("hc-own");
   if (hcOwn) {
     if (raw) {
-      hcOwn.textContent = cur.owned ? "OWNED" : "UNOWNED";
-      hcOwn.classList.toggle("owned", Boolean(cur.owned));
-      hcOwn.classList.toggle("unowned", !cur.owned);
+      if (isRented) {
+        hcOwn.textContent = isOffZone
+          ? `⚠ ${Math.max(0, Number(rLive.off_zone_countdown_sec || 0))}s`
+          : cur.rental_status === "reserved"
+          ? "RESERVED"
+          : `RENTAL · ${lapsRem}L`;
+        hcOwn.classList.remove("owned", "unowned");
+        hcOwn.classList.add("rental");
+        hcOwn.classList.toggle("offzone", isOffZone);
+        hcOwn.dataset.openTab = "rentals";
+      } else {
+        hcOwn.textContent = cur.owned ? "OWNED" : "UNOWNED";
+        hcOwn.classList.toggle("owned", Boolean(cur.owned));
+        hcOwn.classList.toggle("unowned", !cur.owned);
+        hcOwn.classList.remove("rental", "offzone");
+        delete hcOwn.dataset.openTab;
+      }
       hcOwn.classList.remove("hidden");
     } else {
       hcOwn.classList.add("hidden");
     }
-  }
-
-  const lockBtn = document.getElementById("gar-lock-btn");
-  if (lockBtn) {
-    lockBtn.textContent = enforce ? "Lock ON" : "Lock OFF";
-    lockBtn.classList.toggle("off", !enforce);
   }
 
   const card = document.getElementById("gar-current");
@@ -1017,9 +1145,13 @@ function renderGarageCurrent() {
   }
 
   card.classList.toggle("owned", Boolean(raw && cur.owned));
-  card.classList.toggle("unowned", Boolean(raw && !cur.owned));
+  card.classList.toggle("unowned", Boolean(raw && !cur.owned && !isRented));
+  card.classList.toggle("rental", Boolean(raw && isRented));
+  card.classList.toggle("offzone", Boolean(raw && isOffZone));
   chipEl.classList.toggle("owned", Boolean(raw && cur.owned));
-  chipEl.classList.toggle("unowned", Boolean(raw && !cur.owned));
+  chipEl.classList.toggle("unowned", Boolean(raw && !cur.owned && !isRented));
+  chipEl.classList.toggle("rental", Boolean(raw && isRented));
+  chipEl.classList.toggle("offzone", Boolean(raw && isOffZone));
 
   if (!raw) {
     modelEl.textContent = "No Active Car";
@@ -1030,6 +1162,16 @@ function renderGarageCurrent() {
     chipEl.textContent = "OWNED";
     const tTxt = cur.tier_code ? `${cur.tier_code} ${cur.tier_label || ""}`.trim() : "Owned";
     subEl.textContent = `${tTxt} · ${Number(cur.payout_mult || 1)}× job pay`;
+  } else if (isRented) {
+    modelEl.textContent = state.rentals?.active?.car_name || raw;
+    chipEl.textContent = isOffZone
+      ? `⚠ OFF-ZONE · ${Math.max(0, Number(rLive.off_zone_countdown_sec || 0))}s`
+      : cur.rental_status === "reserved"
+      ? "RESERVED"
+      : `RENTAL · ${lapsRem}L`;
+    subEl.textContent = isOffZone
+      ? "Return to Touristenfahrten Lot before fine!"
+      : "Track-only rental · Nordschleife & Exam laps";
   } else {
     modelEl.textContent = raw;
     chipEl.textContent = "UNOWNED";
@@ -1056,6 +1198,7 @@ async function buyGarageCar(payload, label) {
       renderEconomy();
     }
     if (res.garage) mergeGarageSnapshot(res.garage);
+    if (res.rentals) mergeRentalsSnapshot(res.rentals);
     state.garageTab = "owned";
     renderGarage();
     renderContracts();
@@ -1077,6 +1220,7 @@ async function sellGarageCar(carId) {
       renderEconomy();
     }
     if (res.garage) mergeGarageSnapshot(res.garage);
+    if (res.rentals) mergeRentalsSnapshot(res.rentals);
     renderGarage();
     renderContracts();
   } catch (err) {
@@ -1101,12 +1245,544 @@ async function linkGarageCar(carId) {
   }
 }
 
+// --- EifelRentals (Touristenfahrten Track Rentals) ---
+function mergeRentalsSnapshot(snap) {
+  if (!snap || typeof snap !== "object") return;
+  const prevFleet = state.rentals?.fleet || [];
+  const prevReceiptKey = state.rentals?.last_receipt?.returned_at || null;
+  const nextReceiptKey = snap.last_receipt?.returned_at || null;
+  if (nextReceiptKey && nextReceiptKey !== prevReceiptKey) {
+    state.rentalDismissedReceiptKey = null;
+  }
+  state.rentals = {
+    ...state.rentals,
+    ...snap,
+    fleet: Array.isArray(snap.fleet) ? snap.fleet : prevFleet,
+    live: snap.live ? { ...state.rentals.live, ...snap.live } : state.rentals.live,
+  };
+}
+
+function navigateToTfRentalLot() {
+  const poi = state.rentals?.pickup_poi || { name: "Touristenfahrten Garage", x: 3962.6, z: 4844.5 };
+  setWaypoint(
+    {
+      x: Number(poi.x ?? 3962.6),
+      z: Number(poi.z ?? 4844.5),
+      name: poi.name || "Touristenfahrten Garage",
+      category: "garage",
+      poiId: 0,
+      radius_m: 45,
+    },
+    true
+  );
+  openScreen("maps");
+  recenterMap();
+}
+
+async function bookRental(catalogId, laps) {
+  if (state.rentalBusy) return;
+  state.rentalBusy = true;
+  clearGarageArm();
+  try {
+    const res = await apiReq("POST", "/api/rentals/book", { catalog_id: catalogId, laps });
+    if (res.economy) {
+      state.economy = res.economy;
+      renderEconomy();
+    }
+    if (res.rentals) mergeRentalsSnapshot(res.rentals);
+    state.garageTab = "rentals";
+    renderGarage();
+    renderContractLive();
+    updateDynamicIsland();
+    const feed = document.getElementById("gar-feed");
+    if (feed) feed.scrollTop = 0;
+  } catch (err) {
+    showNotif("Rental Failed", err.message, "!", 3400, "warn");
+  } finally {
+    state.rentalBusy = false;
+  }
+}
+
+async function cancelRental() {
+  if (state.rentalBusy) return;
+  state.rentalBusy = true;
+  clearGarageArm();
+  try {
+    const res = await apiReq("POST", "/api/rentals/cancel");
+    if (res.economy) {
+      state.economy = res.economy;
+      renderEconomy();
+    }
+    if (res.rentals) mergeRentalsSnapshot(res.rentals);
+    renderGarage();
+    renderContractLive();
+    updateDynamicIsland();
+  } catch (err) {
+    showNotif("Cancel Failed", err.message, "!", 3200, "warn");
+  } finally {
+    state.rentalBusy = false;
+  }
+}
+
+async function addRentalLap() {
+  if (state.rentalBusy) return;
+  state.rentalBusy = true;
+  clearGarageArm();
+  try {
+    const res = await apiReq("POST", "/api/rentals/add-lap");
+    if (res.economy) {
+      state.economy = res.economy;
+      renderEconomy();
+    }
+    if (res.rentals) mergeRentalsSnapshot(res.rentals);
+    renderGarage();
+    renderContractLive();
+    updateDynamicIsland();
+  } catch (err) {
+    showNotif("Add Lap Failed", err.message, "!", 3200, "warn");
+  } finally {
+    state.rentalBusy = false;
+  }
+}
+
+async function returnRental(forceAway = false) {
+  if (state.rentalBusy) return;
+  state.rentalBusy = true;
+  clearGarageArm();
+  try {
+    const res = await apiReq("POST", "/api/rentals/return", { force_away: Boolean(forceAway) });
+    if (res.economy) {
+      state.economy = res.economy;
+      renderEconomy();
+    }
+    if (res.rentals) mergeRentalsSnapshot(res.rentals);
+    renderGarage();
+    renderContractLive();
+    updateDynamicIsland();
+  } catch (err) {
+    showNotif("Return Blocked", err.message, "!", 3600, "warn");
+  } finally {
+    state.rentalBusy = false;
+  }
+}
+
+function updateRentalLiveDom() {
+  const r = state.rentals || {};
+  const live = r.live || {};
+  const act = r.active || null;
+  renderGarageCurrent();
+  const tabRent = document.getElementById("gtab-rentals");
+  if (tabRent) {
+    if (act && live.off_zone_warned) {
+      tabRent.textContent = "⚠ Rental";
+      tabRent.classList.add("rent-alert");
+    } else if (act) {
+      tabRent.textContent = act.status === "reserved" ? "Rentals •" : `Rental (${Number(live.laps_remaining ?? act.laps_remaining ?? 0)}L)`;
+      tabRent.classList.remove("rent-alert");
+    } else {
+      tabRent.textContent = "Rentals";
+      tabRent.classList.remove("rent-alert");
+    }
+  }
+  if (state.screen !== "garage" || state.garageTab !== "rentals" || !act) return;
+  const feed = document.getElementById("gar-feed");
+  const card = feed?.querySelector(".rent-active-card");
+  if (!card) return;
+  const wasOffZone = card.dataset.offZone === "1";
+  const nowOffZone = Boolean(live.off_zone_warned);
+  const wasFree = card.dataset.canFree === "1";
+  const nowFree = Boolean(live.can_return_free);
+  const wasInLot = card.dataset.inLot === "1";
+  const nowInLot = Boolean(live.in_lot);
+  if (wasOffZone !== nowOffZone || wasFree !== nowFree || wasInLot !== nowInLot) {
+    renderGarage();
+    return;
+  }
+  const cdEl = card.querySelector("[data-rent-countdown]");
+  if (cdEl && nowOffZone) {
+    const cd = Math.max(0, Number(live.off_zone_countdown_sec || 0));
+    const st = Number(live.off_zone_strikes || 0);
+    const rules = r.rules || {};
+    const nextFine = st === 0 ? Number(rules.fine_first_eur || 350) : Number(rules.fine_repeat_eur || 500);
+    cdEl.textContent = `Return to Touristenfahrten Lot in ${cd}s or face €${nextFine} fine (Strike ${st}/3)`;
+  }
+  const badgeEl = card.querySelector("[data-rent-status-badge]");
+  if (badgeEl && nowOffZone) {
+    badgeEl.textContent = `⚠ OFF-ZONE · ${Math.max(0, Number(live.off_zone_countdown_sec || 0))}s`;
+  }
+  const lapsEl = card.querySelector("[data-rent-laps]");
+  if (lapsEl) {
+    const rem = Number(live.laps_remaining ?? act.laps_remaining ?? 0);
+    const booked = Number(act.laps_booked || 1);
+    lapsEl.textContent = `${rem} / ${booked}`;
+  }
+  const dmgEl = card.querySelector("[data-rent-dmg]");
+  if (dmgEl) {
+    const dmg = Number(live.cumulative_damage ?? act.cumulative_damage ?? 0);
+    const ded = Number(live.est_deductible_eur ?? 0);
+    dmgEl.textContent = `${dmg.toFixed(0)} pts · ${ded > 0 ? formatEur(ded, 0) : "€0"}`;
+  }
+  const fineEl = card.querySelector("[data-rent-fines]");
+  if (fineEl) {
+    const fines = Number(live.fines_eur ?? act.fines_eur ?? 0);
+    fineEl.textContent = formatEur(fines, 0);
+    fineEl.classList.toggle("warn", fines > 0);
+  }
+}
+
+function renderRentalsTab(feed, bal) {
+  const r = state.rentals || {};
+  const act = r.active || null;
+  const live = r.live || {};
+  const rules = r.rules || { grace_sec: 45, fine_first_eur: 350, fine_repeat_eur: 500, recovery_fee_eur: 150, clean_dmg_tol: 5 };
+  const quick = r.quick_rent || null;
+  const receipt = r.last_receipt || null;
+  const fleet = r.fleet || [];
+  const history = r.history || [];
+
+  // 1. Active / Reserved Rental Hero Card
+  if (act) {
+    const isRes = act.status === "reserved";
+    const isOff = Boolean(!isRes && live.off_zone_warned);
+    const canFree = Boolean(!isRes && live.can_return_free);
+    const inLot = Boolean(live.in_lot);
+    const lapsRem = Number(live.laps_remaining ?? act.laps_remaining ?? 0);
+    const lapsBooked = Number(act.laps_booked || 1);
+    const cumDmg = Number(live.cumulative_damage ?? act.cumulative_damage ?? 0);
+    const estDed = Number(live.est_deductible_eur ?? 0);
+    const finesEur = Number(live.fines_eur ?? act.fines_eur ?? 0);
+    const addFee = Number(act.addon_lap_eur || 0);
+    const towFee = Number(rules.recovery_fee_eur || 150);
+
+    const card = document.createElement("div");
+    card.className = `rent-active-card${isOff ? " offzone" : isRes ? " reserved" : ""}`;
+    card.dataset.offZone = isOff ? "1" : "0";
+    card.dataset.canFree = canFree ? "1" : "0";
+    card.dataset.inLot = inLot ? "1" : "0";
+
+    const head = document.createElement("div");
+    head.className = "rent-ah-top";
+    const tTag = document.createElement("span");
+    tTag.className = `gar-tier-tag ${act.tier || "street"}`;
+    tTag.textContent = `${act.tier_code || "T2"} ${act.tier_label || "Rental"}`;
+    const stPill = document.createElement("span");
+    stPill.className = `rent-status-pill${isOff ? " danger" : isRes ? " reserved" : lapsRem === 0 ? " warn" : ""}`;
+    stPill.dataset.rentStatusBadge = "1";
+    stPill.textContent = isOff
+      ? `⚠ OFF-ZONE · ${Math.max(0, Number(live.off_zone_countdown_sec || 0))}s`
+      : isRes
+      ? "RESERVED"
+      : lapsRem === 0
+      ? "0 LAPS LEFT"
+      : live.on_track
+      ? "ON NORDSCHLEIFE"
+      : inLot
+      ? "AT TF LOT"
+      : "ACTIVE";
+    head.append(tTag, stPill);
+
+    const title = document.createElement("div");
+    title.className = "rent-ah-name";
+    title.textContent = act.car_name || act.catalog_id;
+
+    card.append(head, title);
+
+    if (isOff) {
+      const alertBox = document.createElement("div");
+      alertBox.className = "rent-offzone-alert";
+      const st = Number(live.off_zone_strikes || 0);
+      const nextFine = st === 0 ? Number(rules.fine_first_eur || 350) : Number(rules.fine_repeat_eur || 500);
+      const cd = Math.max(0, Number(live.off_zone_countdown_sec || 0));
+      alertBox.dataset.rentCountdown = "1";
+      alertBox.textContent = `Return to Touristenfahrten Lot in ${cd}s or face €${nextFine} fine (Strike ${st}/3)`;
+      card.appendChild(alertBox);
+    } else if (isRes) {
+      const note = document.createElement("div");
+      note.className = "rent-ah-note";
+      note.textContent = "Switch into this car at the Touristenfahrten in-game Garage — your rental activates automatically. 100% refundable until pickup.";
+      card.appendChild(note);
+    } else if (lapsRem === 0) {
+      const note = document.createElement("div");
+      note.className = "rent-ah-note warn";
+      note.textContent = `All paid laps finished. Pit into Touristenfahrten Lot for a free return, or add +1 Lap (${formatEur(addFee, 0)}) before crossing the Bridge.`;
+      card.appendChild(note);
+    }
+
+    const stats = document.createElement("div");
+    stats.className = "rent-stat-grid";
+    const mkStat = (lbl, val, attr, warn = false) => {
+      const box = document.createElement("div");
+      box.className = "rent-stat-cell";
+      const sp = document.createElement("span");
+      sp.textContent = lbl;
+      const st = document.createElement("strong");
+      if (attr) st.setAttribute(attr, "1");
+      if (warn) st.classList.add("warn");
+      st.textContent = val;
+      box.append(sp, st);
+      return box;
+    };
+    stats.append(
+      mkStat("Laps Left", `${lapsRem} / ${lapsBooked}`, "data-rent-laps", !isRes && lapsRem === 0),
+      mkStat("Damage · Ded.", `${cumDmg.toFixed(0)} pts · ${estDed > 0 ? formatEur(estDed, 0) : "€0"}`, "data-rent-dmg", estDed > 0),
+      mkStat("Fines", formatEur(finesEur, 0), "data-rent-fines", finesEur > 0)
+    );
+    card.appendChild(stats);
+
+    const actions = document.createElement("div");
+    actions.className = "rent-ah-actions";
+    if (isRes) {
+      const routeBtn = document.createElement("button");
+      routeBtn.className = "gar-act-btn link nav-item";
+      routeBtn.textContent = "➤ Route to Garage";
+      routeBtn.addEventListener("click", navigateToTfRentalLot);
+
+      const armKey = "rental:cancel";
+      const armed = state.garageArmedKey === armKey;
+      const cancelBtn = document.createElement("button");
+      cancelBtn.className = `gar-act-btn nav-item ${armed ? "armed" : "sell"}`;
+      cancelBtn.textContent = armed ? "Confirm Cancel?" : `Cancel (+${formatEur(act.rental_fee_eur || 0, 0)})`;
+      cancelBtn.addEventListener("click", () => {
+        if (armGarageAction(armKey)) cancelRental();
+      });
+      actions.append(routeBtn, cancelBtn);
+    } else {
+      const canAdd = bal >= addFee;
+      const addArmKey = "rental:addlap";
+      const addArmed = state.garageArmedKey === addArmKey;
+      const addBtn = document.createElement("button");
+      addBtn.className = `gar-act-btn nav-item ${addArmed ? "armed" : "buy"}${!canAdd ? " unaffordable" : ""}`;
+      addBtn.textContent = addArmed ? "Confirm +1L?" : `+1 Lap · ${formatEur(addFee, 0)}`;
+      addBtn.addEventListener("click", () => {
+        if (!canAdd) {
+          showNotif("Insufficient Funds", `Need ${formatEur(addFee - bal, 0)} more for +1 Lap.`, "€", 2600, "warn");
+          return;
+        }
+        if (armGarageAction(addArmKey)) addRentalLap();
+      });
+
+      const retBtn = document.createElement("button");
+      if (canFree) {
+        retBtn.className = "gar-act-btn free nav-item";
+        retBtn.textContent = "Return (Free)";
+        retBtn.addEventListener("click", () => returnRental(false));
+      } else {
+        const towKey = "rental:tow";
+        const towArmed = state.garageArmedKey === towKey;
+        retBtn.className = `gar-act-btn nav-item ${towArmed ? "armed" : "sell"}`;
+        retBtn.textContent = towArmed ? `Pay €${towFee} Tow?` : `Tow Return (€${towFee})`;
+        retBtn.addEventListener("click", () => {
+          if (armGarageAction(towKey)) returnRental(true);
+        });
+      }
+      actions.append(addBtn, retBtn);
+    }
+    card.appendChild(actions);
+
+    if (!isRes && !inLot) {
+      const rtBtn = document.createElement("button");
+      rtBtn.className = `rent-route-wide nav-item${isOff ? " urgent" : ""}`;
+      rtBtn.textContent = isOff ? "➤ Route Back to Touristenfahrten NOW" : "➤ Route to Touristenfahrten Lot (Free Return)";
+      rtBtn.addEventListener("click", navigateToTfRentalLot);
+      card.appendChild(rtBtn);
+    }
+    feed.appendChild(card);
+  }
+
+  // 2. Last Return Receipt Card (dismissible)
+  if (!act && receipt && receipt.returned_at !== state.rentalDismissedReceiptKey) {
+    const rec = document.createElement("div");
+    rec.className = "rent-receipt-card";
+    const rTop = document.createElement("div");
+    rTop.className = "rent-rc-top";
+    const rTitle = document.createElement("strong");
+    const reasonLbl =
+      receipt.return_reason === "repossessed"
+        ? "Repossessed"
+        : receipt.return_reason === "returned_tow"
+        ? "Tow Return"
+        : "Clean Return";
+    rTitle.textContent = `Receipt · ${receipt.car_name} (${reasonLbl})`;
+    const rClose = document.createElement("button");
+    rClose.className = "rent-rc-close";
+    rClose.textContent = "✕";
+    rClose.addEventListener("click", () => {
+      state.rentalDismissedReceiptKey = receipt.returned_at || "dismissed";
+      renderGarage();
+    });
+    rTop.append(rTitle, rClose);
+
+    const rBody = document.createElement("div");
+    rBody.className = "rent-rc-meta";
+    const bits = [`${receipt.laps_completed || 0} laps`];
+    if (receipt.best_lap_sec) bits.push(`PB ${formatLapTime(receipt.best_lap_sec)}`);
+    bits.push(
+      Number(receipt.deductible_eur || 0) > 0
+        ? `Dmg ${Number(receipt.cumulative_damage || 0).toFixed(0)} pts (€${Math.round(receipt.deductible_eur)})`
+        : "€0 damage"
+    );
+    if (Number(receipt.fines_eur || 0) > 0) bits.push(`Fines €${Math.round(receipt.fines_eur)}`);
+    if (Number(receipt.recovery_fee_eur || 0) > 0) bits.push(`Tow €${Math.round(receipt.recovery_fee_eur)}`);
+    rBody.textContent = `${bits.join(" · ")} · Total ${formatEur(receipt.total_cost_eur || 0, 0)}`;
+    rec.append(rTop, rBody);
+    feed.appendChild(rec);
+  }
+
+  // 3. Quick-Rent Card (when already seated in an unowned T2-T5 car!)
+  if (!act && quick && quick.quote) {
+    const qc = document.createElement("div");
+    qc.className = "rent-quick-card";
+    const qk = document.createElement("div");
+    qk.className = "rent-qk-kicker";
+    qk.textContent = quick.in_lot ? "SEATED AT TOURISTENFAHRTEN · INSTANT START" : "YOUR CURRENT UNOWNED CAR";
+    const qn = document.createElement("div");
+    qn.className = "rent-qk-name";
+    qn.textContent = `${quick.name} (${quick.tier_code})`;
+    const qs = document.createElement("div");
+    qs.className = "rent-qk-sub";
+    qs.textContent = quick.in_lot
+      ? `Pick a lap pack to activate immediately · Max €${quick.quote.deductible_cap_eur} deductible`
+      : `Reserves now · activates when you enter Touristenfahrten Garage · Max €${quick.quote.deductible_cap_eur} ded.`;
+    const qRow = document.createElement("div");
+    qRow.className = "rent-pack-row";
+    for (const lp of [1, 2, 4]) {
+      const fee = Number(quick.quote[`lap_${lp}_eur`] || 0);
+      const canAff = bal >= fee;
+      const aKey = `rent:quick:${quick.id}:${lp}`;
+      const armed = state.garageArmedKey === aKey;
+      const btn = document.createElement("button");
+      btn.className = `rent-pack-btn nav-item${armed ? " armed" : ""}${!canAff ? " unaffordable" : ""}`;
+      btn.innerHTML = armed
+        ? `<span>Confirm?</span><strong>${formatEur(fee, 0)}</strong>`
+        : `<span>${lp} ${lp === 1 ? "Lap" : "Laps"}</span><strong>${formatEur(fee, 0)}</strong>`;
+      btn.addEventListener("click", () => {
+        if (!canAff) {
+          showNotif("Insufficient Funds", `Need ${formatEur(fee - bal, 0)} more for ${quick.name} (${lp}L).`, "€", 2600, "warn");
+          return;
+        }
+        if (armGarageAction(aKey)) bookRental(quick.id, lp);
+      });
+      qRow.appendChild(btn);
+    }
+    qc.append(qk, qn, qs, qRow);
+    feed.appendChild(qc);
+  }
+
+  // 4. Compact Rules Strip
+  const rulesBar = document.createElement("div");
+  rulesBar.className = "rent-rules-strip";
+  rulesBar.textContent = `EifelRentals · Track-only (Touristenfahrten & Exam laps) · €0 damage if ≤${rules.clean_dmg_tol || 5} pts · ${rules.grace_sec || 45}s off-route grace (€${rules.fine_first_eur || 350}/€${rules.fine_repeat_eur || 500} fine)`;
+  feed.appendChild(rulesBar);
+
+  // 5. Rentable T2-T5 Fleet Cards
+  const filt = state.garageTier === "all" || state.garageTier === "starter"
+    ? fleet
+    : fleet.filter((c) => c.tier === state.garageTier);
+  if (!filt.length) {
+    const empty = document.createElement("div");
+    empty.className = "mini-empty";
+    empty.textContent = fleet.length
+      ? "You already own every vehicle in this tier!"
+      : "Loading EifelRentals fleet…";
+    feed.appendChild(empty);
+  } else {
+    for (const entry of filt) {
+      const q = entry.quote || {};
+      const minFee = Number(q.lap_1_eur || 0);
+      const card = document.createElement("div");
+      card.className = `gar-card rent-fleet-card${bal < minFee && !act ? " unaffordable" : ""}`;
+      card.addEventListener("click", () => openCarDetail(entry.id));
+
+      const top = document.createElement("div");
+      top.className = "gar-row-top";
+      const badges = document.createElement("div");
+      badges.className = "gar-badges";
+      const tTag = document.createElement("span");
+      tTag.className = `gar-tier-tag ${entry.tier}`;
+      tTag.textContent = `${entry.tier_code} ${entry.tier_label}`;
+      const piPill = formatPiBadge(entry);
+      if (piPill) badges.append(tTag, piPill);
+      else badges.append(tTag);
+      const ded = document.createElement("span");
+      ded.className = "rent-ded-cap";
+      ded.textContent = `Max €${Number(q.deductible_cap_eur || 0)} ded.`;
+      top.append(badges, ded);
+
+      const name = document.createElement("div");
+      name.className = "gar-name";
+      name.textContent = entry.name;
+
+      const specLine = buildSpecLine(entry);
+
+      const packRow = document.createElement("div");
+      packRow.className = "rent-pack-row";
+      for (const lp of [1, 2, 4]) {
+        const fee = Number(q[`lap_${lp}_eur`] || 0);
+        const canAff = bal >= fee;
+        const disabled = Boolean(act);
+        const aKey = `rent:${entry.id}:${lp}`;
+        const armed = state.garageArmedKey === aKey;
+        const btn = document.createElement("button");
+        btn.className = `rent-pack-btn nav-item${armed ? " armed" : ""}${disabled || !canAff ? " unaffordable" : ""}`;
+        btn.innerHTML = armed
+          ? `<span>Confirm?</span><strong>${formatEur(fee, 0)}</strong>`
+          : `<span>${lp}L</span><strong>${formatEur(fee, 0)}</strong>`;
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          if (act) {
+            showNotif("Rental Active", `Return or cancel your ${act.car_name} first.`, "🔑", 2600, "warn");
+            return;
+          }
+          if (!canAff) {
+            showNotif("Insufficient Funds", `Need ${formatEur(fee - bal, 0)} more for ${entry.name} (${lp}L).`, "€", 2600, "warn");
+            return;
+          }
+          if (armGarageAction(aKey)) bookRental(entry.id, lp);
+        });
+        packRow.appendChild(btn);
+      }
+
+      card.append(top, name, specLine, packRow);
+      feed.appendChild(card);
+    }
+  }
+
+  // 6. Recent Rental History
+  if (history.length) {
+    const sep = document.createElement("div");
+    sep.className = "lap-log-sep";
+    sep.textContent = `Past Rentals (${history.length})`;
+    feed.appendChild(sep);
+    for (const h of history.slice(0, 8)) {
+      const row = document.createElement("div");
+      row.className = "rent-hist-row";
+      const left = document.createElement("div");
+      left.className = "rent-hist-l";
+      const nm = document.createElement("strong");
+      nm.textContent = `${h.car_name} (${h.tier_code || "T2"})`;
+      const meta = document.createElement("small");
+      const mParts = [`${h.laps_completed || 0}/${h.laps_booked || 1}L`];
+      if (h.best_lap_sec) mParts.push(`PB ${formatLapTime(h.best_lap_sec)}`);
+      if (Number(h.deductible_eur || 0) > 0) mParts.push(`Ded €${Math.round(h.deductible_eur)}`);
+      if (Number(h.fines_eur || 0) > 0) mParts.push(`Fines €${Math.round(h.fines_eur)}`);
+      if (h.return_reason === "repossessed") mParts.push("Repo");
+      meta.textContent = mParts.join(" · ");
+      left.append(nm, meta);
+      const cost = document.createElement("span");
+      cost.className = "rent-hist-cost";
+      cost.textContent = formatEur(h.total_cost_eur || 0, 0);
+      row.append(left, cost);
+      feed.appendChild(row);
+    }
+  }
+}
+
 function formatPiBadge(item) {
   if (item?.pi == null) return null;
   const pill = document.createElement("span");
   pill.className = `gar-pi-pill${item.pi_verified ? " verified" : ""}`;
   pill.textContent = item.pi_verified ? `PI ${item.pi}` : `PI ~${item.pi}`;
-  pill.title = item.pi_verified ? "Verified ACE 0.10 index" : "Estimated index (tap car to edit)";
+  pill.title = item.pi_verified ? "Verified AC EVO index" : "Estimated index (tap car to edit)";
   return pill;
 }
 
@@ -1131,6 +1807,128 @@ function openCarDetail(catalogId) {
   state.piEditorOpen = false;
   clearGarageArm();
   renderCarDetail();
+  const owned = state.garage?.owned || [];
+  const ownedEntry = owned.find((c) => c.catalog_id === catalogId) || null;
+  if (ownedEntry) {
+    loadCarHistory(ownedEntry.id, catalogId);
+  }
+}
+
+async function loadCarHistory(carId, catalogId) {
+  try {
+    const res = await apiReq("GET", `/api/garage/${carId}/history`);
+    if (res && res.history) {
+      state.carHistoryCache[String(carId)] = res.history;
+      if (state.selectedCarId === catalogId) renderCarDetail();
+    }
+  } catch {
+    // non-fatal: cached live odometer/top-speed stats remain shown
+  }
+}
+
+function renderCarLogbook(ownedEntry) {
+  const box = document.getElementById("gd-logbook");
+  if (!box) return;
+  if (!ownedEntry) {
+    box.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+  const hist = state.carHistoryCache[String(ownedEntry.id)] || null;
+  const km = Number(hist ? hist.km_driven : ownedEntry.km_driven || 0);
+  const cleanKm = Number(hist ? hist.clean_km : ownedEntry.clean_km ?? km);
+  const cleanPct = hist
+    ? Number(hist.clean_pct ?? 100)
+    : km >= 0.2
+    ? Math.max(0, Math.min(100, Math.round((cleanKm / km) * 100)))
+    : 100;
+  const topSpd = Math.round(Number(hist ? hist.max_speed_kmh : ownedEntry.max_speed_kmh || 0));
+
+  const badge = document.getElementById("gd-lb-clean-badge");
+  if (badge) {
+    badge.textContent = cleanPct >= 95 ? `${cleanPct}% clean` : `${cleanPct}% clean`;
+    badge.classList.toggle("warn", cleanPct < 85);
+  }
+  const odoEl = document.getElementById("gd-lb-odo");
+  const ckmEl = document.getElementById("gd-lb-clean-km");
+  const topEl = document.getElementById("gd-lb-top");
+  const btgEl = document.getElementById("gd-lb-btg");
+  const tktEl = document.getElementById("gd-lb-tickets");
+  const finEl = document.getElementById("gd-lb-fines");
+  const ernEl = document.getElementById("gd-lb-earned");
+  const cstEl = document.getElementById("gd-lb-costs");
+
+  if (odoEl) odoEl.textContent = `${km.toFixed(1)} km`;
+  if (ckmEl) ckmEl.textContent = `${cleanKm.toFixed(1)} km clean`;
+  if (topEl) topEl.textContent = topSpd > 0 ? `${topSpd} km/h` : "-- km/h";
+  if (btgEl) {
+    btgEl.textContent =
+      hist && hist.best_btg_sec != null
+        ? `Best BTG ${formatLapTime(hist.best_btg_sec)}`
+        : "No BTG lap yet";
+  }
+  const tkts = hist ? Number(hist.ticket_count || 0) : 0;
+  const fines = hist ? Number(hist.total_fines_eur || 0) : 0;
+  if (tktEl) tktEl.textContent = tkts === 0 ? "Clean (0)" : `${tkts} ${tkts === 1 ? "ticket" : "tickets"}`;
+  if (finEl) finEl.textContent = hist ? `${formatEur(fines, 0)} fines · ${hist.ticket_points || 0} pts` : "Loading…";
+
+  const earned = hist ? Number(hist.total_earned_eur || 0) : 0;
+  const jobs = hist ? Number(hist.jobs_completed || 0) : Number(ownedEntry.jobs_completed || 0);
+  if (ernEl) ernEl.textContent = hist ? formatEur(earned, 0) : `${jobs} ${jobs === 1 ? "job" : "jobs"}`;
+  if (cstEl) {
+    cstEl.textContent = hist
+      ? `${formatEur(hist.fuel_spent_eur || 0, 0)} fuel · ${formatEur(hist.repair_spent_eur || 0, 0)} fix`
+      : "Loading history…";
+  }
+
+  const favEl = document.getElementById("gd-lb-fav");
+  if (favEl) {
+    const fav = hist?.favorite_run;
+    if (fav) {
+      favEl.classList.remove("hidden");
+      favEl.innerHTML = "";
+      const left = document.createElement("div");
+      left.className = "gd-lb-fav-l";
+      const sm = document.createElement("small");
+      sm.textContent = `★ Top Run · ${fav.badge || "Run"}`;
+      const st = document.createElement("strong");
+      st.textContent = fav.title || "Favorite Run";
+      left.append(sm, st);
+      const val = document.createElement("span");
+      val.className = "gd-lb-fav-val";
+      val.textContent = fav.value || "";
+      favEl.append(left, val);
+    } else {
+      favEl.classList.add("hidden");
+    }
+  }
+
+  const runsEl = document.getElementById("gd-lb-runs");
+  if (runsEl) {
+    const runs = hist?.recent_runs || [];
+    if (runs.length) {
+      runsEl.classList.remove("hidden");
+      runsEl.innerHTML = "";
+      for (const r of runs.slice(0, 4)) {
+        const row = document.createElement("div");
+        row.className = "gd-lb-run-row";
+        const txt = document.createElement("div");
+        txt.className = "gd-lb-run-txt";
+        const tStrong = document.createElement("strong");
+        tStrong.textContent = r.title || "Run";
+        const tSmall = document.createElement("small");
+        tSmall.textContent = [r.route, r.meta].filter(Boolean).join(" · ");
+        txt.append(tStrong, tSmall);
+        const rv = document.createElement("span");
+        rv.className = "gd-lb-run-val";
+        rv.textContent = r.value || "";
+        row.append(txt, rv);
+        runsEl.appendChild(row);
+      }
+    } else {
+      runsEl.classList.add("hidden");
+    }
+  }
 }
 
 function closeCarDetail() {
@@ -1207,9 +2005,13 @@ function renderCarDetail() {
   document.getElementById("gd-name").textContent = item.name || cid;
 
   const isDriving = Boolean(ownedEntry && cur.owned_car_id === ownedEntry.id);
+  const isRentedThis = Boolean(state.rentals?.active && state.rentals.active.catalog_id === cid);
   const stTag = document.getElementById("gd-status-tag");
   if (isDriving || ownedEntry) {
     stTag.textContent = isDriving ? "DRIVING" : "OWNED";
+    stTag.classList.remove("hidden");
+  } else if (isRentedThis) {
+    stTag.textContent = state.rentals.active.status === "reserved" ? "RESERVED" : "RENTAL";
     stTag.classList.remove("hidden");
   } else {
     stTag.classList.add("hidden");
@@ -1241,7 +2043,7 @@ function renderCarDetail() {
   document.getElementById("gd-gbx").textContent = item.gearbox || "--";
 
   const needsStarter = owned.length === 0;
-  const isFree = !ownedEntry && needsStarter && tierKey === "starter";
+  const isFree = !ownedEntry && needsStarter && Boolean((catEntry || item).starter_eligible);
   const bal = Number(state.economy?.wallet?.balance ?? 5000);
   const price = isFree ? 0 : Number((catEntry || item).price_eur ?? item.purchase_price ?? 0);
   const resale = Number(item.resale_eur || 0);
@@ -1272,10 +2074,19 @@ function renderCarDetail() {
   } else {
     addRow("Dealer Price", isFree ? "FREE" : formatEur(price, 0), isFree ? "pos" : "gold");
     addRow("Trade-In (70%)", isFree ? "€0 (starter)" : formatEur(resale, 0));
+    const fleetHit = (state.rentals?.fleet || []).find((f) => f.id === cid);
+    if (fleetHit?.quote) {
+      addRow(
+        "EifelRentals",
+        `${formatEur(fleetHit.quote.lap_1_eur, 0)} (1L) · ${formatEur(fleetHit.quote.lap_2_eur, 0)} (2L) · ${formatEur(fleetHit.quote.lap_4_eur, 0)} (4L)`
+      );
+    }
     if (!isFree && bal < price) {
       addRow("Shortfall", `Need ${formatEur(price - bal, 0)} more`, "warn");
     }
   }
+
+  renderCarLogbook(ownedEntry);
 
   const noteEl = document.getElementById("gd-note");
   if (item.power_hp == null) {
@@ -1343,7 +2154,7 @@ function renderCarDetail() {
 }
 
 function buildCatalogCard(entry, { isOwned, needsStarter, balance, starterMode }) {
-  const isFree = needsStarter && entry.tier === "starter";
+  const isFree = needsStarter && Boolean(entry.starter_eligible);
   const price = isFree ? 0 : Number(entry.price_eur || 0);
   const canAfford = isOwned || isFree || balance >= price;
 
@@ -1433,13 +2244,32 @@ function renderGarage() {
 
   const tabOwned = document.getElementById("gtab-owned");
   if (tabOwned) tabOwned.textContent = owned.length ? `My Cars (${owned.length})` : "My Cars";
+  const tabRent = document.getElementById("gtab-rentals");
+  if (tabRent) {
+    const rAct = state.rentals?.active;
+    const rLive = state.rentals?.live || {};
+    if (rAct && rLive.off_zone_warned) {
+      tabRent.textContent = "⚠ Rental";
+      tabRent.classList.add("rent-alert");
+    } else if (rAct) {
+      tabRent.textContent = rAct.status === "reserved" ? "Rentals •" : `Rental (${Number(rLive.laps_remaining ?? rAct.laps_remaining ?? 0)}L)`;
+      tabRent.classList.remove("rent-alert");
+    } else {
+      tabRent.textContent = "Rentals";
+      tabRent.classList.remove("rent-alert");
+    }
+  }
   document.querySelectorAll(".btab[data-garage-tab]").forEach((b) =>
     b.classList.toggle("active", b.dataset.garageTab === state.garageTab)
   );
 
   const tierBar = document.getElementById("gar-tier-bar");
+  const isRentTab = state.garageTab === "rentals";
   if (tierBar) {
-    tierBar.classList.toggle("hidden", state.garageTab !== "dealer");
+    tierBar.classList.toggle("hidden", state.garageTab !== "dealer" && !isRentTab);
+    tierBar.classList.toggle("rentals-mode", isRentTab);
+    const t1Pill = document.getElementById("gt-pill-t1");
+    if (t1Pill) t1Pill.classList.toggle("hidden", isRentTab);
     tierBar.querySelectorAll(".gt-pill").forEach((p) =>
       p.classList.toggle("active", p.dataset.garTier === state.garageTier)
     );
@@ -1490,7 +2320,7 @@ function renderGarage() {
       intro.className = "gar-starter-intro";
       intro.innerHTML = "<strong>Pick Your Free Starter</strong><p>Claim 1 Tier 1 car for €0 to start career contracts and keep your €5,000 bankroll. Visit a Garage in ACE to change cars.</p>";
       feed.appendChild(intro);
-      const starters = catalog.filter((c) => c.tier === "starter");
+      const starters = catalog.filter((c) => Boolean(c.starter_eligible));
       if (!starters.length) {
         const empty = document.createElement("div");
         empty.className = "mini-empty";
@@ -1546,7 +2376,11 @@ function renderGarage() {
       const stat = document.createElement("span");
       stat.className = "gar-stat";
       const jobs = Number(car.jobs_completed || 0);
-      stat.textContent = `${Number(car.km_driven || 0).toFixed(1)} km · ${jobs} ${jobs === 1 ? "job" : "jobs"}`;
+      const topSpd = Math.round(Number(car.max_speed_kmh || 0));
+      stat.textContent =
+        topSpd > 0
+          ? `${Number(car.km_driven || 0).toFixed(1)} km · ${topSpd} km/h max · ${jobs} ${jobs === 1 ? "job" : "jobs"}`
+          : `${Number(car.km_driven || 0).toFixed(1)} km · ${jobs} ${jobs === 1 ? "job" : "jobs"}`;
 
       const btns = document.createElement("div");
       btns.className = "gar-btns";
@@ -1583,6 +2417,13 @@ function renderGarage() {
     return;
   }
 
+  if (state.garageTab === "rentals") {
+    renderRentalsTab(feed, bal);
+    if (state.screen === "garage") renderFocus();
+    if (state.selectedCarId) renderCarDetail();
+    return;
+  }
+
   // Dealership tab
   const ownedIds = new Set(owned.map((c) => c.catalog_id));
   const items =
@@ -1606,16 +2447,18 @@ function renderGarage() {
   if (state.selectedCarId) renderCarDetail();
 }
 
-// --- Compact Embedded EVO Vector Map ---
+// --- Compact Embedded Top-Down Bird's-Eye Map (World & Satellite) ---
 const mapStage = document.getElementById("pm-map-stage");
 const mapCanvas = document.getElementById("phone-map-canvas");
 const mapCtx = mapCanvas.getContext("2d");
 const mapLayer = new MapTileLayer();
 const vectorMap = new EvoVectorMap();
+const MAP_AUTO_RECENTER_MS = 7500;
+
 const pMap = {
   width: 300,
   height: 480,
-  pxPerMeter: 0.56,
+  pxPerMeter: 0.62,
   savedDriveZoom: 0.62,
   headingUp: true,
   follow: true,
@@ -1625,6 +2468,7 @@ const pMap = {
   camHeading: Math.PI,
   hasCar: false,
   lastFrameMs: 0,
+  manualPanMs: 0,
   dragging: false,
   panning: false,
   dragStartPt: { x: 0, y: 0 },
@@ -1638,20 +2482,15 @@ function isNavModeActive() {
   return true;
 }
 
-function isNavTiltActive() {
-  return !pMap.overviewMode;
-}
-
 function getMapViewHeading() {
   if (pMap.overviewMode) return Math.PI;
   return pMap.headingUp ? pMap.camHeading : Math.PI;
 }
 
 function getFollowCameraTarget(car, viewHeading) {
-  // In 3D Nav Mode anchor car right on the 3D pivot (50% X, 74% canvas Y = 72% down screen)
-  const tiltFactor = isNavTiltActive() ? 0.24 : 0.13;
+  // Subtle forward look-ahead in Car-Up mode so you see plenty of road ahead of your car
   const lookAheadM = pMap.headingUp && !pMap.overviewMode
-    ? (tiltFactor * pMap.height) / Math.max(0.08, pMap.pxPerMeter)
+    ? (0.14 * pMap.height) / Math.max(0.08, pMap.pxPerMeter)
     : 0;
   return {
     x: car.x - Math.sin(viewHeading) * lookAheadM,
@@ -1664,24 +2503,23 @@ function resizePhoneMap() {
   const ch = mapCanvas.offsetHeight;
   if (cw < 20 || ch < 20) return;
   const dpr = window.devicePixelRatio || 1;
+  const targetW = Math.round(cw * dpr);
+  const targetH = Math.round(ch * dpr);
   pMap.width = cw;
   pMap.height = ch;
-  mapCanvas.width = Math.round(cw * dpr);
-  mapCanvas.height = Math.round(ch * dpr);
+  if (mapCanvas.width !== targetW || mapCanvas.height !== targetH) {
+    mapCanvas.width = targetW;
+    mapCanvas.height = targetH;
+  }
   mapCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
 function eventToCanvasCoords(ev) {
-  const stageRect = (mapStage || mapCanvas).getBoundingClientRect();
-  const sx = ev.clientX - stageRect.left;
-  const sy = ev.clientY - stageRect.top;
-  if (mapCanvas.classList.contains("nav-3d")) {
-    return {
-      x: sx + stageRect.width * 0.31,
-      y: sy + stageRect.height * 0.54,
-    };
-  }
-  return { x: sx, y: sy };
+  const rect = mapCanvas.getBoundingClientRect();
+  return {
+    x: ev.clientX - rect.left,
+    y: ev.clientY - rect.top,
+  };
 }
 window.addEventListener("resize", resizePhoneMap);
 
@@ -1691,6 +2529,12 @@ mapCanvas.addEventListener(
     ev.preventDefault();
     const f = ev.deltaY < 0 ? 1.2 : 1 / 1.2;
     pMap.pxPerMeter = Math.max(0.08, Math.min(4.5, pMap.pxPerMeter * f));
+    if (!pMap.overviewMode && pMap.pxPerMeter >= 0.25) {
+      pMap.savedDriveZoom = pMap.pxPerMeter;
+    }
+    if (!pMap.follow) {
+      pMap.manualPanMs = performance.now();
+    }
   },
   { passive: false }
 );
@@ -1708,6 +2552,7 @@ function syncFollowBtn() {
     elPmAttrib.classList.toggle("lifted", Boolean(state.inspectedPoi));
   }
   syncMapNavMode();
+  updateSpeedLimitHud();
 }
 syncFollowBtn();
 
@@ -1715,14 +2560,7 @@ function syncMapNavMode() {
   const sec = document.getElementById("screen-maps");
   const navOn = isNavModeActive();
   const showChrome = navOn && !state.placesOpen;
-  const tilted = isNavTiltActive();
-  const wasTilted = Boolean(mapCanvas?.classList.contains("nav-3d"));
   sec?.classList.toggle("nav-active", navOn);
-  sec?.classList.toggle("nav-tilted", tilted);
-  mapCanvas?.classList.toggle("nav-3d", tilted);
-  if (wasTilted !== tilted && state.screen === "maps") {
-    resizePhoneMap();
-  }
   document.getElementById("pm-right-rail")?.classList.toggle("hidden", !showChrome);
   document.getElementById("pm-trip-dock")?.classList.toggle("hidden", !showChrome);
   const styleBtn = document.getElementById("pm-rr-style");
@@ -1735,88 +2573,53 @@ function syncMapNavMode() {
   if (ovBtn) {
     ovBtn.classList.toggle("hidden", !state.waypoint);
     ovBtn.classList.toggle("active", Boolean(pMap.overviewMode));
-    ovBtn.title = pMap.overviewMode ? "Return to 3D Drive View" : "Show Full Route Overview";
+    ovBtn.title = pMap.overviewMode ? "Return to Drive View" : "Show Full Route Overview";
   }
   const compBtn = document.getElementById("pm-rr-compass");
   if (compBtn) {
-    compBtn.classList.toggle("active", !pMap.headingUp && !pMap.overviewMode);
-    compBtn.title = pMap.headingUp ? "Car-Up — tap for North-Up" : "North-Up — tap for Car-Up";
+    compBtn.classList.toggle("active", !pMap.headingUp && !pMap.overviewMode && pMap.follow);
+    compBtn.title = !pMap.follow || pMap.overviewMode
+      ? "Re-center & follow my car"
+      : pMap.headingUp
+      ? "Car-Up — tap for North-Up"
+      : "North-Up — tap for Car-Up";
+  }
+  updateSpeedLimitHud();
+}
+
+const activeMapPointers = new Map();
+let mapPinchPrevDist = 0;
+let mapPinchPrevMid = null;
+let mapTouchHoldTimer = null;
+let mapTouchHoldFired = false;
+
+function clearMapTouchHold() {
+  if (mapTouchHoldTimer !== null) {
+    clearTimeout(mapTouchHoldTimer);
+    mapTouchHoldTimer = null;
   }
 }
 
 function cancelMapDrag() {
+  clearMapTouchHold();
+  activeMapPointers.clear();
+  mapPinchPrevDist = 0;
+  mapPinchPrevMid = null;
+  mapTouchHoldFired = false;
   pMap.dragging = false;
   pMap.panning = false;
   pMap.dragMoved = 0;
 }
 
-mapCanvas.addEventListener("pointerdown", (ev) => {
-  if (ev.button !== 0 && ev.pointerType === "mouse") return;
-  ev.preventDefault();
-  pMap.dragging = true;
-  pMap.panning = false;
-  pMap.dragMoved = 0;
-  pMap.dragStartPt = { x: ev.clientX, y: ev.clientY };
-  pMap.lastPt = { x: ev.clientX, y: ev.clientY };
-  try { mapCanvas.setPointerCapture(ev.pointerId); } catch {}
-});
-mapCanvas.addEventListener("pointermove", (ev) => {
-  if (!pMap.dragging || state.screen !== "maps") return;
-  const totalDist = Math.hypot(ev.clientX - pMap.dragStartPt.x, ev.clientY - pMap.dragStartPt.y);
-  pMap.dragMoved = Math.max(pMap.dragMoved, totalDist);
-  if (!pMap.panning) {
-    if (totalDist < MAP_DRAG_THRESHOLD_PX) return;
-    pMap.panning = true;
-    pMap.lastPt = { x: ev.clientX, y: ev.clientY };
-    if (pMap.follow) {
-      pMap.follow = false;
-      syncFollowBtn();
-    }
-    return;
-  }
-  const dx = ev.clientX - pMap.lastPt.x;
-  const dy = ev.clientY - pMap.lastPt.y;
-  pMap.lastPt = { x: ev.clientX, y: ev.clientY };
-  const h = getMapViewHeading();
-  const rightM = -dx / pMap.pxPerMeter;
-  const fwdM = dy / pMap.pxPerMeter;
-  pMap.camX += rightM * -Math.cos(h) + fwdM * -Math.sin(h);
-  pMap.camZ += rightM * -Math.sin(h) + fwdM * Math.cos(h);
-});
-function endMapDrag(ev) {
-  if (!pMap.dragging) return;
-  const wasPanning = pMap.panning;
-  pMap.dragging = false;
-  pMap.panning = false;
-  try { mapCanvas.releasePointerCapture(ev.pointerId); } catch {}
-  if (ev.type === "pointerup" && !wasPanning && state.screen === "maps") {
-    const pt = eventToCanvasCoords(ev);
-    const hit = findPoiNearScreen(pt.x, pt.y, 22);
-    state.inspectedPoi = hit || null;
-    renderInspectCard();
-  }
-}
-mapCanvas.addEventListener("pointerup", endMapDrag);
-mapCanvas.addEventListener("pointercancel", endMapDrag);
-mapCanvas.addEventListener("lostpointercapture", cancelMapDrag);
-window.addEventListener("blur", cancelMapDrag);
-
-mapCanvas.addEventListener("contextmenu", (ev) => {
-  ev.preventDefault();
-  if (state.screen !== "maps") return;
-  const pt = eventToCanvasCoords(ev);
-  const sx = pt.x;
-  const sy = pt.y;
-
-  // Right-click on active waypoint clears navigation
+function routeAtScreenPoint(sx, sy) {
   if (state.waypoint) {
     const wsp = worldToPhoneScreen(state.waypoint.x, state.waypoint.z);
-    if (Math.hypot(sx - wsp.x, sy - wsp.y) <= 22) {
+    if (Math.hypot(sx - wsp.x, sy - wsp.y) <= 26) {
       clearWaypoint(true);
       return;
     }
   }
-  const hit = findPoiNearScreen(sx, sy, 24);
+  const hit = findPoiNearScreen(sx, sy, 28);
   if (hit) {
     setWaypointFromPoi(hit);
   } else {
@@ -1830,6 +2633,147 @@ mapCanvas.addEventListener("contextmenu", (ev) => {
       radius_m: 30,
     });
   }
+}
+
+mapCanvas.addEventListener("pointerdown", (ev) => {
+  if (ev.button !== 0 && ev.pointerType === "mouse") return;
+  ev.preventDefault();
+  activeMapPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  try { mapCanvas.setPointerCapture(ev.pointerId); } catch {}
+
+  if (activeMapPointers.size >= 2) {
+    clearMapTouchHold();
+    const pts = Array.from(activeMapPointers.values());
+    mapPinchPrevDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    mapPinchPrevMid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+    pMap.dragging = true;
+    pMap.panning = true;
+    pMap.manualPanMs = performance.now();
+    return;
+  }
+
+  mapPinchPrevDist = 0;
+  mapPinchPrevMid = null;
+  mapTouchHoldFired = false;
+  pMap.dragging = true;
+  pMap.panning = false;
+  pMap.dragMoved = 0;
+  pMap.dragStartPt = { x: ev.clientX, y: ev.clientY };
+  pMap.lastPt = { x: ev.clientX, y: ev.clientY };
+
+  if (ev.pointerType === "touch" && state.screen === "maps") {
+    clearMapTouchHold();
+    const holdPt = eventToCanvasCoords(ev);
+    mapTouchHoldTimer = setTimeout(() => {
+      mapTouchHoldTimer = null;
+      if (pMap.dragging && !pMap.panning && activeMapPointers.size === 1 && state.screen === "maps") {
+        mapTouchHoldFired = true;
+        routeAtScreenPoint(holdPt.x, holdPt.y);
+      }
+    }, 550);
+  }
+});
+mapCanvas.addEventListener("pointermove", (ev) => {
+  if (!activeMapPointers.has(ev.pointerId)) return;
+  activeMapPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  if (!pMap.dragging || state.screen !== "maps") return;
+
+  // Two-finger touch pinch-to-zoom + midpoint pan
+  if (activeMapPointers.size >= 2) {
+    clearMapTouchHold();
+    const pts = Array.from(activeMapPointers.values());
+    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+    if (mapPinchPrevDist > 12 && dist > 12) {
+      const ratio = dist / mapPinchPrevDist;
+      pMap.pxPerMeter = Math.max(0.08, Math.min(4.5, pMap.pxPerMeter * ratio));
+      if (!pMap.overviewMode && pMap.pxPerMeter >= 0.25) {
+        pMap.savedDriveZoom = pMap.pxPerMeter;
+      }
+    }
+    if (mapPinchPrevMid) {
+      const dx = mid.x - mapPinchPrevMid.x;
+      const dy = mid.y - mapPinchPrevMid.y;
+      if (Math.hypot(dx, dy) > 0.5) {
+        if (pMap.follow) {
+          pMap.follow = false;
+          syncFollowBtn();
+        }
+        const h = getMapViewHeading();
+        const rightM = -dx / pMap.pxPerMeter;
+        const fwdM = dy / pMap.pxPerMeter;
+        pMap.camX += rightM * -Math.cos(h) + fwdM * -Math.sin(h);
+        pMap.camZ += rightM * -Math.sin(h) + fwdM * Math.cos(h);
+      }
+    }
+    mapPinchPrevDist = dist;
+    mapPinchPrevMid = mid;
+    pMap.manualPanMs = performance.now();
+    return;
+  }
+
+  const totalDist = Math.hypot(ev.clientX - pMap.dragStartPt.x, ev.clientY - pMap.dragStartPt.y);
+  pMap.dragMoved = Math.max(pMap.dragMoved, totalDist);
+  if (!pMap.panning) {
+    if (totalDist < MAP_DRAG_THRESHOLD_PX) return;
+    clearMapTouchHold();
+    pMap.panning = true;
+    pMap.lastPt = { x: ev.clientX, y: ev.clientY };
+    pMap.manualPanMs = performance.now();
+    if (pMap.follow) {
+      pMap.follow = false;
+      syncFollowBtn();
+    }
+    return;
+  }
+  pMap.manualPanMs = performance.now();
+  const dx = ev.clientX - pMap.lastPt.x;
+  const dy = ev.clientY - pMap.lastPt.y;
+  pMap.lastPt = { x: ev.clientX, y: ev.clientY };
+  const h = getMapViewHeading();
+  const rightM = -dx / pMap.pxPerMeter;
+  const fwdM = dy / pMap.pxPerMeter;
+  pMap.camX += rightM * -Math.cos(h) + fwdM * -Math.sin(h);
+  pMap.camZ += rightM * -Math.sin(h) + fwdM * Math.cos(h);
+});
+function endMapDrag(ev) {
+  clearMapTouchHold();
+  activeMapPointers.delete(ev.pointerId);
+  try { mapCanvas.releasePointerCapture(ev.pointerId); } catch {}
+  if (activeMapPointers.size === 1) {
+    // Smoothly transition back to single-finger pan after lifting one pinch finger
+    const rem = Array.from(activeMapPointers.values())[0];
+    mapPinchPrevDist = 0;
+    mapPinchPrevMid = null;
+    pMap.lastPt = { x: rem.x, y: rem.y };
+    pMap.panning = true;
+    return;
+  }
+  if (!pMap.dragging) return;
+  const wasPanning = pMap.panning;
+  const wasHold = mapTouchHoldFired;
+  pMap.dragging = false;
+  pMap.panning = false;
+  mapPinchPrevDist = 0;
+  mapPinchPrevMid = null;
+  mapTouchHoldFired = false;
+  if (ev.type === "pointerup" && !wasPanning && !wasHold && state.screen === "maps") {
+    const pt = eventToCanvasCoords(ev);
+    const hit = findPoiNearScreen(pt.x, pt.y, 26);
+    state.inspectedPoi = hit || null;
+    renderInspectCard();
+  }
+}
+mapCanvas.addEventListener("pointerup", endMapDrag);
+mapCanvas.addEventListener("pointercancel", endMapDrag);
+mapCanvas.addEventListener("lostpointercapture", cancelMapDrag);
+window.addEventListener("blur", cancelMapDrag);
+
+mapCanvas.addEventListener("contextmenu", (ev) => {
+  ev.preventDefault();
+  if (state.screen !== "maps") return;
+  const pt = eventToCanvasCoords(ev);
+  routeAtScreenPoint(pt.x, pt.y);
 });
 
 function screenToPhoneWorld(sx, sy) {
@@ -1842,13 +2786,12 @@ function screenToPhoneWorld(sx, sy) {
   };
 }
 
-function findPoiNearScreen(sx, sy, maxPx = 22) {
+function findPoiNearScreen(sx, sy, maxPx = 24) {
   let best = null;
   let bestD = maxPx;
   for (const poi of state.pois) {
     const sp = worldToPhoneScreen(poi.x, poi.z);
-    // Markers sit slightly above (sp.x, sp.y), centered near (sp.x, sp.y - 10)
-    const d = Math.min(Math.hypot(sx - sp.x, sy - sp.y), Math.hypot(sx - sp.x, sy - (sp.y - 10)));
+    const d = Math.min(Math.hypot(sx - sp.x, sy - sp.y), Math.hypot(sx - sp.x, sy - (sp.y - 12)));
     if (d <= bestD) {
       bestD = d;
       best = poi;
@@ -2028,7 +2971,7 @@ function updateTripDockFreeRoam(nearestText, subText) {
   etaEl.classList.remove("warn", "danger");
   etaEl.classList.add("cruise");
   etaEl.textContent = nearestText || "Eifel Free Roam";
-  metaEl.textContent = subText || "Right-click map to route · Tap pin";
+  metaEl.textContent = subText || (isTouchDevice ? "Pinch zoom · Hold map to route" : "Right-click map to route · Tap pin");
   setTripDockAction("places");
 }
 
@@ -2083,7 +3026,11 @@ function updateMapBottomCard() {
         : `📦 ${state.waypoint.jobStage === "to_dropoff" ? "Deliver" : "Pick up"}: ${state.waypoint.name}`
       : `➤ ${state.waypoint.name}`;
     if (isQuestWp && aq) {
-      const tag = state.routeMode === "road" ? "via road" : "direct bearing";
+      const tag = state.waypoint.trackExitDirect
+        ? "track exit"
+        : state.routeMode === "road"
+        ? "via road"
+        : "direct bearing";
       subEl.textContent = `${formatDist(dist)} · ${tag} · ${aq.title}`;
     } else if (isJobWp && cl?.vehicle_locked) {
       subEl.textContent =
@@ -2103,7 +3050,11 @@ function updateMapBottomCard() {
             : `Stop 1.5s to ${cl.stage === "to_dropoff" ? "deliver" : "load"}`;
       }
     } else {
-      const tag = state.routeMode === "road" ? "via road" : "direct bearing";
+      const tag = state.waypoint.trackExitDirect
+        ? "track exit"
+        : state.routeMode === "road"
+        ? "via road"
+        : "direct bearing";
       const starTxt =
         (isRideWp || isTaxiWp) && state.waypoint.jobStage === "to_dropoff" && cl?.stars != null
           ? ` · ★ ${Number(cl.stars).toFixed(1)}`
@@ -2115,10 +3066,28 @@ function updateMapBottomCard() {
 
   card?.classList.remove("navigating");
   clearBtn?.classList.add("hidden");
+  const rLive = state.rentals?.live;
+  if (rLive?.off_zone_warned) {
+    const cd = Math.max(0, Number(rLive.off_zone_countdown_sec || 0));
+    const etaEl = document.getElementById("pm-td-eta");
+    const metaEl = document.getElementById("pm-td-meta");
+    titleEl.textContent = `⚠ RETURN RENTAL · ${cd}s`;
+    subEl.textContent = "Track-only car · Return to Touristenfahrten Lot";
+    if (etaEl && metaEl) {
+      etaEl.classList.remove("warn", "cruise");
+      etaEl.classList.add("danger");
+      etaEl.textContent = `⚠ RETURN RENTAL · ${cd}s`;
+      metaEl.textContent = "Track-only car · Return to Touristenfahrten Lot";
+      setTripDockAction("places");
+    }
+    updateGpsNavBanner();
+    syncMapNavMode();
+    return;
+  }
   let nearLabel = "Eifel Free Roam";
-  let nearSub = "Right-click map to navigate";
+  let nearSub = isTouchDevice ? "Pinch zoom · Hold map to route" : "Right-click map to navigate";
   if (car) {
-    nearSub = "Right-click map to route · Tap pin";
+    nearSub = isTouchDevice ? "Pinch zoom · Hold map to route" : "Right-click map to route · Tap pin";
     if (state.pois.length) {
       let best = null;
       let bestD = Infinity;
@@ -2141,7 +3110,7 @@ function updateMapBottomCard() {
 async function fetchWaypointRoute(isRecalc = false) {
   const wp = state.waypoint;
   const car = state.telemetry?.connected ? state.telemetry.car : null;
-  if (!wp || !car) return;
+  if (!wp || !car || wp.trackExitDirect) return;
   const reqId = ++state.routeReqId;
   state.lastRouteFetchMs = performance.now();
   if (isRecalc) {
@@ -2199,15 +3168,20 @@ function setWaypoint(wp, notify = true) {
   updateMapBottomCard();
   updateGpsNavBanner();
   if (notify) showNotif("Route Set", wp.name, "➤", 2200);
+  if (wp.trackExitDirect) {
+    evaluateGpsVoice(car, { onRouteFetched: false, isRecalc: false });
+    return;
+  }
   fetchWaypointRoute(false);
 }
 
 function syncJobWaypoint(force = false) {
   const active = state.contracts?.active;
   const activeQuest = state.messages?.active_quest;
+  const car = state.telemetry?.connected ? state.telemetry.car : null;
   if (!active && activeQuest) {
     if (activeQuest.kind === "btg_lap" && (state.nordschleife?.live?.armed || state.nordschleife?.live?.active)) {
-      if (state.waypoint?.jobKey) clearWaypoint(false);
+      if (state.waypoint) clearWaypoint(false);
       return;
     }
     const qKey = `quest:${activeQuest.quest_id}:${activeQuest.current_stop_idx || 0}`;
@@ -2229,21 +3203,30 @@ function syncJobWaypoint(force = false) {
     return;
   }
   if (active?.job_type === "taxi" && active.stage === "on_lap") {
-    const armed = Boolean(state.contractLive?.lap_armed || state.nordschleife?.live?.armed);
-    if (armed) {
-      if (state.waypoint?.jobKey) clearWaypoint(false);
+    const armed = Boolean(state.contractLive?.lap_armed || state.nordschleife?.live?.armed || state.nordschleife?.live?.active);
+    const gateX = 3979.2;
+    const gateZ = 4883.8;
+    const distToGate = car ? Math.hypot(gateX - car.x, gateZ - car.z) : Infinity;
+    const onTrack = Boolean(state.nordschleife?.live?.on_track);
+    if (armed || onTrack || distToGate <= 60) {
+      state.taxiGateClearedJobId = active.id;
+    } else if (force && distToGate > 85) {
+      state.taxiGateClearedJobId = null;
+    }
+    if (armed || state.taxiGateClearedJobId === active.id) {
+      if (state.waypoint) clearWaypoint(false);
       return;
     }
     const gKey = `${active.id}:to_gate`;
     if (!force && state.waypoint?.jobKey === gKey) return;
     setWaypoint(
       {
-        x: 3979.2,
-        z: 4883.8,
+        x: gateX,
+        z: gateZ,
         name: "Touristenfahrten Gate",
         category: "landmark",
         poiId: null,
-        radius_m: 40,
+        radius_m: 60,
         jobKey: gKey,
         jobStage: "to_gate",
         jobType: "taxi",
@@ -2251,6 +3234,9 @@ function syncJobWaypoint(force = false) {
       false
     );
     return;
+  }
+  if (!active || active.id !== state.taxiGateClearedJobId) {
+    state.taxiGateClearedJobId = null;
   }
   if (!active || active.stage === "on_lap") {
     if (state.waypoint?.jobKey) clearWaypoint(false);
@@ -2261,6 +3247,10 @@ function syncJobWaypoint(force = false) {
   if (!stop) return;
   const key = `${active.id}:${stage}`;
   if (!force && state.waypoint?.jobKey === key) return;
+  const isTaxiTrackExit =
+    active.job_type === "taxi" &&
+    stage === "to_dropoff" &&
+    (!car || Math.hypot(stop.x - car.x, stop.z - car.z) <= 1100 || Boolean(state.nordschleife?.live?.on_track));
   setWaypoint(
     {
       x: stop.x,
@@ -2272,22 +3262,10 @@ function syncJobWaypoint(force = false) {
       jobKey: key,
       jobStage: stage,
       jobType: active.job_type === "taxi" ? "taxi" : active.job_type === "passenger" ? "passenger" : "courier",
+      trackExitDirect: isTaxiTrackExit,
     },
     false
   );
-}
-
-function formatLapTime(sec) {
-  const v = Number(sec || 0);
-  if (!Number.isFinite(v) || v <= 0) return "--:--.-";
-  const m = Math.floor(v / 60);
-  const r = v - m * 60;
-  return `${m}:${r < 10 ? "0" : ""}${r.toFixed(1)}`;
-}
-
-function formatCooldownMMSS(sec) {
-  const s = Math.max(0, Math.ceil(Number(sec) || 0));
-  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
 
 function updateRideRefreshButton() {
@@ -2405,13 +3383,6 @@ function mergeNordschleifeSnapshot(snap) {
     ...snap,
     polyline: Array.isArray(snap.polyline) && snap.polyline.length ? snap.polyline : prevPoly,
   };
-}
-
-function formatClockSec(totalSec) {
-  const s = Math.max(0, Math.floor(Number(totalSec) || 0));
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${m}:${String(rem).padStart(2, "0")}`;
 }
 
 function getRideLockReason() {
@@ -2814,7 +3785,17 @@ function renderContractLive() {
   const isTaxi = Boolean(active && active.job_type === "taxi");
   const homeStrip = document.getElementById("home-job-strip");
   if (homeStrip) {
-    if (active) {
+    const rAct = state.rentals?.active;
+    const rLive = state.rentals?.live || {};
+    if (rAct && rLive.off_zone_warned) {
+      const cd = Math.max(0, Number(rLive.off_zone_countdown_sec || 0));
+      homeStrip.dataset.open = "garage";
+      homeStrip.dataset.openTab = "rentals";
+      homeStrip.classList.remove("ride", "taxi", "quest", "rental");
+      homeStrip.classList.add("rental-warn");
+      homeStrip.textContent = `⚠ RETURN RENTAL TO TOURISTENFAHRTEN · ${cd}s`;
+      homeStrip.classList.remove("hidden");
+    } else if (active) {
       const stage = cl?.stage || active.stage;
       const isLap = isTaxi && stage === "on_lap";
       const isDrop = stage === "to_dropoff";
@@ -2824,7 +3805,8 @@ function renderContractLive() {
         ? ` · ★ ${Number(cl?.stars ?? active.stars).toFixed(1)}`
         : "";
       homeStrip.dataset.open = isTaxi ? "taxi" : isRide ? "rides" : "jobs";
-      homeStrip.classList.remove("quest");
+      delete homeStrip.dataset.openTab;
+      homeStrip.classList.remove("quest", "rental", "rental-warn");
       homeStrip.classList.toggle("ride", isRide);
       homeStrip.classList.toggle("taxi", isTaxi);
       const secName = cl?.current_section || state.nordschleife?.live?.current_section || "Nordschleife";
@@ -2843,12 +3825,25 @@ function renderContractLive() {
       const car = state.telemetry?.connected ? state.telemetry.car : null;
       const qDist = car && aq.target_x != null ? ` · ${formatDist(Math.hypot(aq.target_x - car.x, aq.target_z - car.z))}` : "";
       homeStrip.dataset.open = "messages";
-      homeStrip.classList.remove("ride", "taxi");
+      delete homeStrip.dataset.openTab;
+      homeStrip.classList.remove("ride", "taxi", "rental", "rental-warn");
       homeStrip.classList.add("quest");
       homeStrip.textContent = `★ ${aq.title}${qDist}`;
       homeStrip.classList.remove("hidden");
+    } else if (rAct) {
+      const rem = Number(rLive.laps_remaining ?? rAct.laps_remaining ?? 0);
+      homeStrip.dataset.open = "garage";
+      homeStrip.dataset.openTab = "rentals";
+      homeStrip.classList.remove("ride", "taxi", "quest", "rental-warn");
+      homeStrip.classList.add("rental");
+      homeStrip.textContent =
+        rAct.status === "reserved"
+          ? `🔑 Rental Reserved · ${rAct.car_name}`
+          : `🔑 Rental · ${rAct.car_name} (${rem}L left)`;
+      homeStrip.classList.remove("hidden");
     } else {
-      homeStrip.classList.remove("ride", "taxi", "quest");
+      delete homeStrip.dataset.openTab;
+      homeStrip.classList.remove("ride", "taxi", "quest", "rental", "rental-warn");
       homeStrip.classList.add("hidden");
     }
   }
@@ -3309,7 +4304,7 @@ function renderQuestLive() {
   if (aq.no_tickets) addChip(`Tickets: ${Number(aq.tickets_taken || 0)} / 0`, "exp");
   if (aq.max_new_damage != null) addChip(`Dmg: ${Math.round(aq.damage_taken || 0)} / ${Math.round(aq.max_new_damage)}`, "ok");
   if (aq.target_btg_sec) addChip(`Goal < ${formatLapTime(aq.target_btg_sec)}`, "exp");
-  if (aq.min_tier) addChip(`${String(aq.min_tier).toUpperCase()}+`);
+  if (aq.min_tier_label || aq.min_tier) addChip(aq.min_tier_label || String(aq.min_tier).toUpperCase());
 }
 
 function buildQuestOfferCard(q) {
@@ -3345,7 +4340,7 @@ function buildQuestOfferCard(q) {
   }
   if (q.no_tickets) pushChip("No tickets", true);
   if (q.max_new_damage != null && q.kind !== "btg_lap") pushChip(`Max ${Math.round(q.max_new_damage)} dmg`, true);
-  if (q.min_tier_label) pushChip(`${q.min_tier_label}+`, true);
+  if (q.min_tier_label) pushChip(q.min_tier_label, true);
   if (q.require_license) pushChip("NurbTaxi License", true);
 
   const btn = document.createElement("button");
@@ -3500,7 +4495,7 @@ function renderMessages() {
 
       const prev = document.createElement("div");
       prev.className = "msg-row-preview";
-      prev.textContent = c.last_body || "No messages yet.";
+      prev.textContent = String(c.last_body || "No messages yet.").replaceAll("\n", " ");
 
       body.append(top, role, prev);
       row.append(av, body);
@@ -3791,6 +4786,10 @@ function clearWaypoint(notify = false) {
   state.gpsVoiceNextNav = null;
   state.gpsVoiceRouteKey = "";
   pMap.overviewMode = false;
+  pMap.follow = true;
+  if (pMap.pxPerMeter < 0.30) {
+    pMap.pxPerMeter = Math.max(0.45, pMap.savedDriveZoom || 0.62);
+  }
   cancelGpsVoice();
   syncFollowBtn();
   updateMapBottomCard();
@@ -3847,6 +4846,18 @@ function updateNavigationProgress(car) {
   }
   const straight = Math.hypot(wp.x - car.x, wp.z - car.z);
   const arriveR = Math.max(28, Number(wp.radius_m) || 28);
+  if (
+    wp.jobStage === "to_gate" &&
+    (straight <= 60 ||
+      Boolean(state.nordschleife?.live?.on_track) ||
+      Boolean(state.nordschleife?.live?.armed) ||
+      Boolean(state.contractLive?.lap_armed))
+  ) {
+    const act = state.contracts?.active;
+    if (act?.id) state.taxiGateClearedJobId = act.id;
+    clearWaypoint(false);
+    return;
+  }
   if (!wp.jobKey && straight <= arriveR) {
     const destName = wp.name;
     clearWaypoint(false);
@@ -3919,7 +4930,13 @@ function updateNavigationProgress(car) {
     state.routeRemainingM = rem;
   } else {
     state.routeRemainingM = straight;
-    if (straight >= 40 && performance.now() - state.lastRouteFetchMs >= 4500) {
+    if (wp.trackExitDirect) {
+      state.routePoints = [[car.x, car.z], [wp.x, wp.z]];
+      if (straight > 1200 && !state.nordschleife?.live?.on_track) {
+        wp.trackExitDirect = false;
+        fetchWaypointRoute(false);
+      }
+    } else if (straight >= 40 && performance.now() - state.lastRouteFetchMs >= 4500) {
       fetchWaypointRoute(false);
     }
   }
@@ -4015,91 +5032,42 @@ function worldToPhoneScreen(wx, wz) {
   };
 }
 
-function drawPoiVectorGlyph(ctx, category, cx, cy, badgeColor) {
+function drawRouteChevrons(ctx, screenPts) {
+  if (!screenPts || screenPts.length < 2) return;
+  const spacing = 46;
+  let carry = 22;
   ctx.save();
-  ctx.translate(cx, cy);
-  if (category === "fuel") {
-    // Crisp flat white gas pump with screen cutout and hose nozzle
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.roundRect(-4.6, -5.0, 6.6, 9.2, 1.2);
-    ctx.fill();
-    ctx.fillRect(-5.4, 3.8, 8.2, 1.5);
-    ctx.fillStyle = badgeColor;
-    ctx.fillRect(-3.4, -3.7, 4.2, 2.7);
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 1.3;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.beginPath();
-    ctx.moveTo(2.0, -1.6);
-    ctx.lineTo(3.7, -0.5);
-    ctx.lineTo(3.7, 2.4);
-    ctx.arc(4.5, 2.4, 0.8, Math.PI, 0, true);
-    ctx.lineTo(5.3, -2.1);
-    ctx.lineTo(3.9, -3.6);
-    ctx.stroke();
-  } else if (category === "garage") {
-    // Crisp flat white angled workshop wrench
-    ctx.rotate(-Math.PI / 4);
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.roundRect(-1.45, -2.2, 2.9, 7.2, 1.3);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(0, -3.1, 3.0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = badgeColor;
-    ctx.beginPath();
-    ctx.roundRect(-1.25, -6.4, 2.5, 3.6, 0.7);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(0, 3.5, 0.65, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (category === "delivery") {
-    // Crisp flat white courier cube
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.moveTo(0, -5.0);
-    ctx.lineTo(4.7, -2.5);
-    ctx.lineTo(4.7, 2.5);
-    ctx.lineTo(0, 5.0);
-    ctx.lineTo(-4.7, 2.5);
-    ctx.lineTo(-4.7, -2.5);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = badgeColor;
-    ctx.lineWidth = 1.05;
-    ctx.beginPath();
-    ctx.moveTo(-4.7, -2.5);
-    ctx.lineTo(0, 0);
-    ctx.lineTo(4.7, -2.5);
-    ctx.moveTo(0, 0);
-    ctx.lineTo(0, 5.0);
-    ctx.stroke();
-  } else if (category === "landmark") {
-    // Crisp 5-point star
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    for (let i = 0; i < 10; i++) {
-      const r = i % 2 === 0 ? 5.0 : 2.15;
-      const a = -Math.PI / 2 + (i * Math.PI) / 5;
-      if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-      else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.86)";
+  ctx.lineWidth = 1.8;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (let i = 1; i < screenPts.length; i++) {
+    const ax = screenPts[i - 1].x;
+    const ay = screenPts[i - 1].y;
+    const bx = screenPts[i].x;
+    const by = screenPts[i].y;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const segLen = Math.hypot(dx, dy);
+    if (segLen < 2) continue;
+    const ang = Math.atan2(dy, dx);
+    let d = carry;
+    while (d < segLen - 8) {
+      const t = d / segLen;
+      const cx = ax + dx * t;
+      const cy = ay + dy * t;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(ang);
+      ctx.beginPath();
+      ctx.moveTo(-2.5, -2.6);
+      ctx.lineTo(1.7, 0);
+      ctx.lineTo(-2.5, 2.6);
+      ctx.stroke();
+      ctx.restore();
+      d += spacing;
     }
-    ctx.closePath();
-    ctx.fill();
-  } else if (category === "village") {
-    ctx.fillStyle = "#161611";
-    ctx.font = "900 9.5px Segoe UI, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("V", 0, 0.5);
-  } else {
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.arc(0, 0, 2.8, 0, Math.PI * 2);
-    ctx.fill();
+    carry = Math.max(6, d - segLen);
   }
   ctx.restore();
 }
@@ -4118,6 +5086,20 @@ function drawPhoneMap() {
   const car = state.telemetry?.connected ? state.telemetry.car : null;
   const hasLivePos = Boolean(car && (Math.abs(car.x) > 0.01 || Math.abs(car.z) > 0.01));
   if (hasLivePos) {
+    // Smart auto-recenter while driving if the user panned briefly and stopped touching the map
+    if (
+      !pMap.follow &&
+      !pMap.overviewMode &&
+      !pMap.dragging &&
+      !state.inspectedPoi &&
+      !state.placesOpen &&
+      Number(car.speed_kmh || 0) >= 8 &&
+      pMap.manualPanMs > 0 &&
+      nowMs - pMap.manualPanMs >= MAP_AUTO_RECENTER_MS
+    ) {
+      recenterMap();
+    }
+
     const targetH = car.heading || 0;
     if (!pMap.hasCar) {
       pMap.camHeading = targetH;
@@ -4160,10 +5142,12 @@ function drawPhoneMap() {
     drewVec = vectorMap.draw(mapCtx, w, hPx, mapLayer, pMap.camX, pMap.camZ, pMap.pxPerMeter, northAngle);
   }
   if (!drewVec) {
-    mapLayer.draw(mapCtx, w, hPx, pMap.camX, pMap.camZ, pMap.pxPerMeter, pMap.headingUp, viewHeading);
+    mapLayer.draw(mapCtx, w, hPx, pMap.camX, pMap.camZ, pMap.pxPerMeter, pMap.headingUp, viewHeading, {
+      zoomBias: 0.25,
+    });
   }
 
-  // Active GPS Waypoint Route Ribbon
+  // Active GPS Waypoint Route Ribbon + Directional Chevrons
   if (state.waypoint) {
     const wp = state.waypoint;
     const pts = state.routePoints;
@@ -4171,13 +5155,17 @@ function drawPhoneMap() {
     mapCtx.lineCap = "round";
     mapCtx.lineJoin = "round";
     if (state.routeMode === "road" && pts.length >= 2) {
-      mapCtx.beginPath();
+      const routePts = [];
       const first = car ? worldToPhoneScreen(car.x, car.z) : worldToPhoneScreen(pts[0][0], pts[0][1]);
-      mapCtx.moveTo(first.x, first.y);
+      routePts.push(first);
       const startIdx = car && pts.length > 2 ? 1 : 0;
       for (let i = startIdx; i < pts.length; i++) {
-        const sp = worldToPhoneScreen(pts[i][0], pts[i][1]);
-        mapCtx.lineTo(sp.x, sp.y);
+        routePts.push(worldToPhoneScreen(pts[i][0], pts[i][1]));
+      }
+      mapCtx.beginPath();
+      mapCtx.moveTo(routePts[0].x, routePts[0].y);
+      for (let i = 1; i < routePts.length; i++) {
+        mapCtx.lineTo(routePts[i].x, routePts[i].y);
       }
       mapCtx.strokeStyle = "rgba(15, 10, 34, 0.92)";
       mapCtx.lineWidth = 10.5;
@@ -4188,6 +5176,7 @@ function drawPhoneMap() {
       mapCtx.strokeStyle = "rgba(216, 180, 254, 0.52)";
       mapCtx.lineWidth = 2.0;
       mapCtx.stroke();
+      if (!pMap.overviewMode) drawRouteChevrons(mapCtx, routePts);
     } else if (car) {
       const a = worldToPhoneScreen(car.x, car.z);
       const b = worldToPhoneScreen(wp.x, wp.z);
@@ -4245,9 +5234,16 @@ function drawPhoneMap() {
   // Always-upright German yellow Ortsschild town & village labels
   vectorMap.drawVillageLabels(mapCtx, w, hPx, mapLayer, pMap.camX, pMap.camZ, pMap.pxPerMeter, northAngle, false);
 
-  // Pinned & Preset POIs with recognizable icons
+  const carPt = car && pMap.hasCar ? worldToPhoneScreen(car.x, car.z) : null;
   const labelBoxes = [];
+  if (carPt) {
+    labelBoxes.push({ x: carPt.x - 32, y: carPt.y - 28, w: 64, h: 56 });
+  }
   const labelCandidates = [];
+  const mapTextScale = Math.max(0.85, Math.min(1.45, Number(state.overlayCfg.text_scale ?? 1.0) || 1.0));
+  const blitzerScale = Math.min(1.24, mapTextScale);
+
+  // Pinned & Preset POIs with crisp upright icons
   for (const poi of state.pois) {
     const meta = PHONE_POI_META[poi.category] || PHONE_POI_META.custom;
     const isWp = state.waypoint && state.waypoint.poiId === poi.id;
@@ -4271,15 +5267,12 @@ function drawPhoneMap() {
       mapCtx.stroke();
     }
 
-    const mapTextScale = Math.max(0.85, Math.min(1.45, Number(state.overlayCfg.text_scale ?? 1.0) || 1.0));
-    const blitzerScale = Math.min(1.28, mapTextScale);
     if (poi.category === "blitzer") {
-      // Unmistakable red-ringed German speed limit sign
       mapCtx.beginPath();
-      mapCtx.arc(sp.x, sp.y - 10, (isSel || isWp ? 11.5 : 9.5) * blitzerScale, 0, Math.PI * 2);
+      mapCtx.arc(sp.x, sp.y - 10, (isSel || isWp ? 11.2 : 9.4) * blitzerScale, 0, Math.PI * 2);
       mapCtx.fillStyle = "#f8fafc";
       mapCtx.fill();
-      mapCtx.lineWidth = 2.8;
+      mapCtx.lineWidth = 2.7;
       mapCtx.strokeStyle = "#dc2626";
       mapCtx.stroke();
       mapCtx.fillStyle = "#0f172a";
@@ -4295,7 +5288,6 @@ function drawPhoneMap() {
       mapCtx.shadowColor = "rgba(0, 0, 0, 0.48)";
       mapCtx.shadowBlur = 4;
       mapCtx.shadowOffsetY = 1.5;
-      // Ground anchor tail pointing cleanly to exact POI coordinate
       mapCtx.beginPath();
       mapCtx.moveTo(sp.x, sp.y - 0.5);
       mapCtx.lineTo(sp.x - 4.2, topY + sz - 1);
@@ -4328,7 +5320,7 @@ function drawPhoneMap() {
   }
 
   if (labelCandidates.length) {
-    const lblScale = Math.max(0.85, Math.min(1.45, Number(state.overlayCfg.text_scale ?? 1.0) || 1.0));
+    const lblScale = Math.max(0.85, Math.min(1.28, mapTextScale));
     labelCandidates.sort((a, b) => b.prio - a.prio);
     mapCtx.font = `700 ${(8.8 * lblScale).toFixed(1)}px Segoe UI, sans-serif`;
     mapCtx.textAlign = "center";
@@ -4338,12 +5330,12 @@ function drawPhoneMap() {
       const th = Math.round(14 * lblScale);
       const bx = lc.x - tw / 2;
       const by = lc.y - th / 2;
-      if (bx < 4 || bx + tw > w - 4 || by < 72 || by + th > hPx - 58) continue;
+      if (bx < 4 || bx + tw > w - 46 || by < 72 || by + th > hPx - 68) continue;
       if (labelBoxes.some((b) => bx < b.x + b.w + 3 && bx + tw + 3 > b.x && by < b.y + b.h + 2 && by + th + 2 > b.y)) continue;
       labelBoxes.push({ x: bx, y: by, w: tw, h: th });
       mapCtx.beginPath();
       mapCtx.roundRect(bx, by, tw, th, 4);
-      mapCtx.fillStyle = "rgba(8, 12, 20, 0.84)";
+      mapCtx.fillStyle = "rgba(8, 12, 20, 0.86)";
       mapCtx.fill();
       mapCtx.strokeStyle = lc.accent;
       mapCtx.lineWidth = 0.9;
@@ -4353,10 +5345,10 @@ function drawPhoneMap() {
     }
   }
 
-  // Active Waypoint Marker (no floating duplicate arrow while a road ribbon is drawn)
+  // Active Waypoint Marker
   if (state.waypoint) {
     const wsp = worldToPhoneScreen(state.waypoint.x, state.waypoint.z);
-    const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 240);
+    const pulse = 0.5 + 0.5 * Math.sin(nowMs / 240);
     const onScreen = wsp.x >= 16 && wsp.x <= w - 16 && wsp.y >= 74 && wsp.y <= hPx - 62;
     mapCtx.save();
     if (onScreen) {
@@ -4394,7 +5386,6 @@ function drawPhoneMap() {
         mapCtx.fill();
       }
     } else if (state.routeMode !== "road") {
-      // Only show a compact edge distance chip on direct off-road routes (never a car-like chevron)
       const cx = w / 2;
       const topLim = 84;
       const botLim = hPx - 72;
@@ -4428,15 +5419,14 @@ function drawPhoneMap() {
     mapCtx.restore();
   }
 
-  // Player Marker: original EifelOS rear-angled GT coupe avatar in 3D Nav Mode, ACE split chevron in Browse/Overview
-  if (car && pMap.hasCar) {
-    const cp = worldToPhoneScreen(car.x, car.z);
+  // Player Marker: crisp top-down GT coupe avatar in Drive View, ACE split chevron in Route Overview
+  if (carPt) {
     const angle = hdg - viewHeading;
-    if (isNavTiltActive()) {
-      drawNavCarAvatar(mapCtx, cp.x, cp.y, angle);
+    if (!pMap.overviewMode) {
+      drawNavCarAvatar(mapCtx, carPt.x, carPt.y, angle, 0.88);
     } else {
       mapCtx.save();
-      mapCtx.translate(cp.x, cp.y);
+      mapCtx.translate(carPt.x, carPt.y);
       mapCtx.rotate(angle);
       mapCtx.beginPath();
       mapCtx.moveTo(0, -13);
@@ -4452,94 +5442,9 @@ function drawPhoneMap() {
       mapCtx.restore();
     }
   }
+  tickGForceMeter();
 }
 
-function drawNavCarAvatar(ctx, cx, cy, angle) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(angle);
-
-  // Subtle forward directional beam ahead of the car
-  const beam = ctx.createLinearGradient(0, -12, 0, -34);
-  beam.addColorStop(0, "rgba(147, 197, 253, 0.34)");
-  beam.addColorStop(1, "rgba(147, 197, 253, 0)");
-  ctx.fillStyle = beam;
-  ctx.beginPath();
-  ctx.moveTo(-7, -12);
-  ctx.lineTo(-15, -34);
-  ctx.lineTo(15, -34);
-  ctx.lineTo(7, -12);
-  ctx.closePath();
-  ctx.fill();
-
-  // Soft ground shadow
-  ctx.fillStyle = "rgba(0, 0, 0, 0.48)";
-  ctx.beginPath();
-  ctx.ellipse(0, 3.5, 11.5, 16.5, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Sculpted GT coupe body (pearl titanium silver)
-  const bodyGrad = ctx.createLinearGradient(-10, -15, 10, 15);
-  bodyGrad.addColorStop(0, "#f8fafc");
-  bodyGrad.addColorStop(0.5, "#cbd5e1");
-  bodyGrad.addColorStop(1, "#94a3b8");
-  ctx.fillStyle = bodyGrad;
-  ctx.strokeStyle = "#0f172a";
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.moveTo(0, -16);
-  ctx.bezierCurveTo(6.5, -16, 9.2, -11, 9.5, -4);
-  ctx.lineTo(10.2, 8.5);
-  ctx.bezierCurveTo(10.2, 13.5, 7.2, 15, 0, 15);
-  ctx.bezierCurveTo(-7.2, 15, -10.2, 13.5, -10.2, 8.5);
-  ctx.lineTo(-9.5, -4);
-  ctx.bezierCurveTo(-9.2, -11, -6.5, -16, 0, -16);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Hood crease lines
-  ctx.strokeStyle = "rgba(15, 23, 42, 0.22)";
-  ctx.lineWidth = 0.9;
-  ctx.beginPath();
-  ctx.moveTo(-4.2, -13.2);
-  ctx.lineTo(-5.2, -5.2);
-  ctx.moveTo(4.2, -13.2);
-  ctx.lineTo(5.2, -5.2);
-  ctx.stroke();
-
-  // Dark tinted windshield + cockpit roof + rear fastback glass
-  ctx.fillStyle = "#0f172a";
-  ctx.beginPath();
-  ctx.moveTo(-6.2, -5.5);
-  ctx.quadraticCurveTo(0, -8.5, 6.2, -5.5);
-  ctx.lineTo(5.4, 7.8);
-  ctx.quadraticCurveTo(0, 9.6, -5.4, 7.8);
-  ctx.closePath();
-  ctx.fill();
-
-  // Roof highlight panel
-  ctx.fillStyle = "#475569";
-  ctx.beginPath();
-  ctx.roundRect(-4.0, -2.5, 8.0, 5.8, 2.0);
-  ctx.fill();
-
-  // Carbon GT rear wing
-  ctx.fillStyle = "#1e293b";
-  ctx.beginPath();
-  ctx.roundRect(-9.2, 10.6, 18.4, 2.5, 1.0);
-  ctx.fill();
-
-  // Glowing crimson LED taillights
-  ctx.fillStyle = "#ff2e4c";
-  ctx.shadowColor = "rgba(255, 46, 76, 0.85)";
-  ctx.shadowBlur = 5;
-  ctx.fillRect(-8.0, 13.2, 4.6, 1.8);
-  ctx.fillRect(3.4, 13.2, 4.6, 1.8);
-  ctx.shadowBlur = 0;
-
-  ctx.restore();
-}
 requestAnimationFrame(drawPhoneMap);
 
 // --- Screen Switching & D-Pad Focus Management ---
@@ -4555,18 +5460,21 @@ function renderFocus() {
   document.querySelectorAll(".nav-focus").forEach((el) => el.classList.remove("nav-focus"));
 }
 
-function openScreen(name) {
-  const target = document.getElementById(`screen-${name}`);
-  if (!target) return;
-  state.screen = name;
-  state.focusIndex = 0;
-  document.querySelectorAll(".screen").forEach((s) => s.classList.toggle("active", s === target));
-  document.querySelectorAll(".dock-btn").forEach((b) =>
-    b.classList.toggle("active", b.dataset.open === name)
-  );
+function onScreenEnter(name) {
+  if (name !== "garage" && state.selectedCarId) closeCarDetail();
+  if (name !== "bank" && state.selectedBankItem) closeBankDetail();
+  if (name !== "settings") {
+    if (state.keybindTarget) closeKeybindModal();
+    if (state.careerResetStep > 0) closeCareerResetModal();
+    closeLanQrSheet();
+  }
   if (name === "maps") {
+    if (!pMap.follow || pMap.overviewMode) {
+      recenterMap();
+    }
     updateMapBottomCard();
     syncMapNavMode();
+    resizePhoneMap();
     requestAnimationFrame(resizePhoneMap);
   } else if (name === "jobs" && !state.contracts?.active && !(state.contracts?.offers || []).length) {
     apiReq("GET", "/api/contracts")
@@ -4604,6 +5512,14 @@ function openScreen(name) {
       apiReq("GET", "/api/garage")
         .then((res) => {
           if (res.garage) mergeGarageSnapshot(res.garage);
+          renderGarage();
+        })
+        .catch(() => {});
+    }
+    if (!(state.rentals?.fleet || []).length && !state.rentals?.active) {
+      apiReq("GET", "/api/rentals")
+        .then((res) => {
+          if (res.rentals) mergeRentalsSnapshot(res.rentals);
           renderGarage();
         })
         .catch(() => {});
@@ -4646,6 +5562,16 @@ function openScreen(name) {
   renderFocus();
 }
 
+const screenNav = createScreenNavigator({ state, onScreenEnter });
+
+function openScreen(name, opts) {
+  screenNav.openScreen(name, opts);
+}
+
+function goBackScreen() {
+  screenNav.goBack();
+}
+
 function handlePhoneNav(action) {
   if (getActiveServiceOffer()) {
     if (action === "left" || action === "right" || action === "up" || action === "down") {
@@ -4665,6 +5591,10 @@ function handlePhoneNav(action) {
   if (action === "back") {
     if (state.screen === "settings" && state.keybindTarget) {
       closeKeybindModal();
+      return;
+    }
+    if (state.screen === "settings" && !document.getElementById("lan-qr-sheet")?.classList.contains("hidden")) {
+      closeLanQrSheet();
       return;
     }
     if (state.screen === "settings" && state.careerResetStep > 0) {
@@ -4687,7 +5617,7 @@ function handlePhoneNav(action) {
       closeMessageThread();
       return;
     }
-    if (state.screen !== "home") openScreen("home");
+    goBackScreen();
     return;
   }
   if (state.screen === "maps") {
@@ -4715,14 +5645,14 @@ function handlePhoneNav(action) {
 }
 
 function toggleMapOrientation() {
-  if (pMap.overviewMode) {
-    pMap.overviewMode = false;
-    pMap.follow = true;
+  if (pMap.overviewMode || !pMap.follow) {
+    // Tapping Compass while unfollowed or in Overview immediately snaps back to 3D Car-Up following
     pMap.headingUp = true;
-    pMap.pxPerMeter = Math.max(0.42, pMap.savedDriveZoom || 0.62);
-  } else {
-    pMap.headingUp = !pMap.headingUp;
+    document.getElementById("pm-orient").textContent = "Car ↑";
+    recenterMap();
+    return;
   }
+  pMap.headingUp = !pMap.headingUp;
   document.getElementById("pm-orient").textContent = pMap.headingUp ? "Car ↑" : "North ↑";
   if (pMap.follow && state.telemetry?.car) {
     pMap.camHeading = state.telemetry.car.heading || 0;
@@ -4774,13 +5704,14 @@ function toggleRouteOverview() {
 
 function recenterMap() {
   cancelMapDrag();
+  pMap.manualPanMs = 0;
   if (pMap.overviewMode) {
     pMap.overviewMode = false;
     pMap.headingUp = true;
-    pMap.pxPerMeter = Math.max(0.42, pMap.savedDriveZoom || 0.62);
+    pMap.pxPerMeter = Math.max(0.45, pMap.savedDriveZoom || 0.62);
   }
   pMap.follow = true;
-  if (!Number.isFinite(pMap.pxPerMeter) || pMap.pxPerMeter < 0.15) pMap.pxPerMeter = 0.56;
+  if (!Number.isFinite(pMap.pxPerMeter) || pMap.pxPerMeter < 0.15) pMap.pxPerMeter = 0.62;
   const car = state.telemetry?.car;
   if (car && (Math.abs(car.x) > 0.01 || Math.abs(car.z) > 0.01)) {
     pMap.camHeading = car.heading || 0;
@@ -4804,19 +5735,10 @@ function updateModeStrip() {
   }
   document.getElementById("set-hk-phone").textContent = hk.phone;
   document.getElementById("hotkey-help").innerHTML = `
-    <div><strong>${hk.phone}</strong> Pull up / pocket phone</div>
+    <div><strong>${hk.phone}</strong> Show / hide phone</div>
     <div><strong>${hk.mouse}</strong> Toggle Mouse vs Driving mode</div>
     <div><strong>Drag Top Bar</strong> Move phone anywhere on screen</div>`;
   renderFocus();
-}
-
-function anchorLabel(mode) {
-  if (mode === "auto") return "Auto (Bottom-Left)";
-  if (mode === "full_right") return "Bottom-Right";
-  if (mode === "full_left") return "Bottom-Left";
-  if (mode === "custom") return "Custom (Dragged)";
-  if (mode.startsWith("monitor:")) return `Monitor #${Number(mode.split(":")[1]) + 1}`;
-  return mode;
 }
 
 function setActiveMapStyle(styleKey, persist = true) {
@@ -4827,13 +5749,6 @@ function setActiveMapStyle(styleKey, persist = true) {
     apiReq("POST", "/api/config/map", { style: styleKey }).catch(() => {});
   }
 }
-
-const ALERT_SOUND_ORDER = ["radar", "siren", "off"];
-const ALERT_SOUND_LABELS = {
-  radar: "Radar Detector",
-  siren: "Police Siren",
-  off: "Off",
-};
 
 function applyTextScale(rawScale) {
   const ts = Math.max(0.85, Math.min(1.45, Number(rawScale ?? 1.0) || 1.0));
@@ -4884,6 +5799,8 @@ function updateSettingsUI() {
   if (gpsVolVal) gpsVolVal.textContent = `${gpsVolPct}%`;
   const gpsVolSl = document.getElementById("set-gps-voice-vol-slider");
   if (gpsVolSl && document.activeElement !== gpsVolSl) gpsVolSl.value = String(gpsVolPct);
+  const lanValEl = document.getElementById("set-lan-val");
+  if (lanValEl) lanValEl.textContent = c.lan_enabled ? "ON ›" : "OFF ›";
   updateGpsVoiceBtn();
   syncMapNavMode();
   document.querySelectorAll("#pm-style-bar .ms-pill").forEach((btn) => {
@@ -4915,50 +5832,6 @@ function renderStreakStrips() {
   }
 }
 
-const DRIVER_RANKS = [
-  { rank: 1, title: "Eifel Rookie", emblem: "★", reqText: "Starting rank", check: () => true, prog: () => 1 },
-  {
-    rank: 2,
-    title: "Village Courier",
-    emblem: "📦",
-    reqText: "€3,500 earned or 3 missions",
-    check: (s) => s.earned >= 3500 || s.missions >= 3,
-    prog: (s) => Math.max(s.earned / 3500, s.missions / 3),
-  },
-  {
-    rank: 3,
-    title: "Nordschleife Certified",
-    emblem: "🏁",
-    reqText: "Earn NurbTaxi License (3 BTG laps)",
-    check: (s) => s.licensed,
-    prog: (s) => s.validLaps / Math.max(1, s.reqLaps),
-  },
-  {
-    rank: 4,
-    title: "Adenau Regular",
-    emblem: "🛣",
-    reqText: "€15,000 earned & 8 missions",
-    check: (s) => s.earned >= 15000 && s.missions >= 8,
-    prog: (s) => Math.min(s.earned / 15000, s.missions / 8),
-  },
-  {
-    rank: 5,
-    title: "Green Hell Pro",
-    emblem: "🔥",
-    reqText: "€45,000 earned & 20 missions",
-    check: (s) => s.earned >= 45000 && s.missions >= 20,
-    prog: (s) => Math.min(s.earned / 45000, s.missions / 20),
-  },
-  {
-    rank: 6,
-    title: "Eifel Legend",
-    emblem: "👑",
-    reqText: "€100,000 earned & 40 missions",
-    check: (s) => s.earned >= 100000 && s.missions >= 40,
-    prog: (s) => Math.min(s.earned / 100000, s.missions / 40),
-  },
-];
-
 function computeDriverStats() {
   const w = state.economy?.wallet || {};
   const cJobs = Number(state.contracts?.stats?.completed || 0);
@@ -4968,7 +5841,7 @@ function computeDriverStats() {
   const totalQuests = Number(state.messages?.quests_total || 8);
   const lic = state.nordschleife?.license || {};
   const owned = state.garage?.owned || [];
-  const catalogLen = (state.garage?.catalog || []).length || 61;
+  const catalogLen = (state.garage?.catalog || []).length || 77;
   return {
     km: Number(w.clean_km || 0),
     fuelL: Number(w.total_fuel_liters || 0),
@@ -5055,7 +5928,7 @@ function renderDriverProfile() {
   setT("prof-earned", formatEur(s.earned, 0));
   setT("prof-balance", `Bal ${formatEur(s.balance, 0)}`);
   setT("prof-missions", String(s.missions));
-  setT("prof-missions-sub", `${s.jobs} jobs · ${s.rides} rides · ${s.taxi} taxi`);
+  setT("prof-missions-sub", `${s.jobs} courier · ${s.rides} rides\n${s.taxi} taxi · ${s.quests} quests`);
   setT("prof-pb", s.bestLapSec != null ? formatLapTime(s.bestLapSec) : "--:--.-");
   setT(
     "prof-pb-sub",
@@ -5076,6 +5949,23 @@ function renderDriverProfile() {
       ? `${s.points} license pts`
       : "Clean license"
   );
+
+  const streakEl = document.getElementById("hw-streak");
+  if (streakEl) {
+    streakEl.textContent = streak > 0 ? `🔥 ${streak}/5 (+${streakPct}%)` : "✓ Clean";
+    streakEl.classList.toggle("lit-gold", streak > 0);
+  }
+  const licEl = document.getElementById("hw-license");
+  if (licEl) {
+    const licOk = Boolean(state.nordschleife?.license?.unlocked);
+    licEl.textContent = licOk ? "🏁 Licensed" : `🏁 Exam ${Math.min(s.validLaps, s.reqLaps)}/${s.reqLaps}`;
+    licEl.classList.toggle("lit-green", licOk);
+  }
+  const garEl = document.getElementById("hw-garage");
+  if (garEl) {
+    garEl.textContent = `🚗 ${s.ownedCount}/${s.catalogLen}`;
+    garEl.classList.toggle("lit-green", s.ownedCount > 0);
+  }
 
   const ladder = document.getElementById("prof-ladder");
   if (ladder) {
@@ -5106,6 +5996,9 @@ document.addEventListener("click", (ev) => {
   }
   const opener = ev.target.closest("[data-open]");
   if (opener) {
+    if (opener.dataset.openTab) {
+      state.garageTab = opener.dataset.openTab;
+    }
     openScreen(opener.dataset.open);
     return;
   }
@@ -5148,6 +6041,12 @@ document.getElementById("pm-rr-style")?.addEventListener("click", () => {
   setActiveMapStyle(state.mapStyle === "satellite" ? "evo" : "satellite", true);
 });
 document.getElementById("pm-rr-overview")?.addEventListener("click", toggleRouteOverview);
+document.getElementById("pm-speed-sign")?.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  if (state.gMeter.isUnrestricted) return;
+  state.hudGmeterOverride = !state.hudGmeterOverride;
+  updateSpeedLimitHud();
+});
 document.getElementById("mic-go-btn").addEventListener("click", () => {
   if (state.inspectedPoi) setWaypointFromPoi(state.inspectedPoi);
 });
@@ -5174,6 +6073,118 @@ document.getElementById("pm-style-bar").addEventListener("click", (ev) => {
   const pill = ev.target.closest(".ms-pill");
   if (!pill || !pill.dataset.mapStyle) return;
   setActiveMapStyle(pill.dataset.mapStyle, true);
+});
+
+let lanInfoState = null;
+let lanToggleBusy = false;
+
+function renderLanQrSheet() {
+  const sheet = document.getElementById("lan-qr-sheet");
+  if (!sheet || sheet.classList.contains("hidden")) return;
+  const info = lanInfoState;
+  const pill = document.getElementById("lan-status-pill");
+  const qrBox = document.getElementById("lan-qr-box");
+  const qrLock = document.getElementById("lan-qr-lock");
+  const urlEl = document.getElementById("lan-url-txt");
+  const btn = document.getElementById("lan-toggle-btn");
+  if (!info) {
+    if (pill) {
+      pill.textContent = "CHECKING…";
+      pill.classList.remove("live");
+    }
+    if (urlEl) urlEl.textContent = "Detecting local Wi-Fi address…";
+    return;
+  }
+  const on = Boolean(info.lan_enabled);
+  if (pill) {
+    pill.textContent = on ? `WI-FI LIVE · :${info.port}` : "LOCALHOST ONLY";
+    pill.classList.toggle("live", on);
+  }
+  if (qrBox) {
+    qrBox.innerHTML = info.qr_svg || "";
+    qrBox.classList.toggle("dimmed", !on || !info.qr_svg);
+  }
+  if (qrLock) {
+    const showLock = !on || !info.qr_svg;
+    qrLock.classList.toggle("hidden", !showLock);
+    if (showLock) {
+      qrLock.innerHTML = !info.qr_svg
+        ? `<strong>No LAN IP Found</strong><span>${info.qr_error || "Connect PC to your home router."}</span>`
+        : "<strong>Wi-Fi Access is OFF</strong><span>Tap Enable below to open EifelOS to your home Wi-Fi, then scan.</span>";
+    }
+  }
+  if (urlEl) urlEl.textContent = info.phone_url || `http://${info.lan_ip || "127.0.0.1"}:${info.port || 8765}/phone.html`;
+  if (btn) {
+    btn.disabled = lanToggleBusy;
+    btn.className = `gar-act-btn ${on ? "sell" : "free"} lan-toggle-btn`;
+    btn.textContent = lanToggleBusy
+      ? "Switching…"
+      : on
+      ? "Disable Wi-Fi Access (PC Only)"
+      : "Enable Wi-Fi Access & Unlock QR";
+  }
+}
+
+async function openLanQrSheet() {
+  const sheet = document.getElementById("lan-qr-sheet");
+  if (!sheet) return;
+  sheet.classList.remove("hidden");
+  renderLanQrSheet();
+  try {
+    const res = await apiReq("GET", "/api/lan/info");
+    if (res && res.lan) {
+      lanInfoState = res.lan;
+      state.overlayCfg.lan_enabled = Boolean(res.lan.lan_enabled);
+      updateSettingsUI();
+      renderLanQrSheet();
+    }
+  } catch (err) {
+    showNotif("Wi-Fi Info Error", err.message, "!", 2600, "warn");
+  }
+}
+
+function closeLanQrSheet() {
+  document.getElementById("lan-qr-sheet")?.classList.add("hidden");
+}
+
+document.getElementById("set-lan-btn")?.addEventListener("click", openLanQrSheet);
+document.getElementById("lan-close-btn")?.addEventListener("click", closeLanQrSheet);
+document.getElementById("lan-copy-btn")?.addEventListener("click", async () => {
+  const txt = document.getElementById("lan-url-txt")?.textContent || "";
+  if (!txt) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(txt);
+    }
+    showNotif("URL Copied", txt, "⌖", 2200);
+  } catch {
+    showNotif("Copy URL", txt, "⌖", 3000);
+  }
+});
+document.getElementById("lan-toggle-btn")?.addEventListener("click", async () => {
+  if (lanToggleBusy) return;
+  const want = !Boolean(lanInfoState?.lan_enabled ?? state.overlayCfg.lan_enabled);
+  lanToggleBusy = true;
+  renderLanQrSheet();
+  try {
+    const res = await apiReq("POST", "/api/lan/toggle", { enabled: want });
+    if (res && res.lan) {
+      lanInfoState = res.lan;
+      state.overlayCfg.lan_enabled = Boolean(res.lan.lan_enabled);
+      updateSettingsUI();
+      showNotif(
+        want ? "Wi-Fi QR Live" : "Localhost Only",
+        want ? `Scan QR or open ${res.lan.phone_url}` : "Closed LAN access — PC overlay only.",
+        "⌖",
+        3000
+      );
+    }
+  } catch (err) {
+    showNotif("Wi-Fi Toggle Failed", err.message, "!", 3400, "warn");
+  } finally {
+    lanToggleBusy = false;
+    renderLanQrSheet();
+  }
 });
 
 document.getElementById("set-anchor-btn").addEventListener("click", async () => {
@@ -5227,13 +6238,6 @@ document.getElementById("set-opacity-slider").addEventListener("input", (ev) => 
     apiReq("POST", "/api/config/overlay", { opacity: next }).catch(() => {});
   }, 60);
 });
-
-const KEYBIND_CHOICES = [
-  "F9", "F10", "F11", "F12",
-  "F6", "F7", "F8", "PAUSE",
-  "INSERT", "HOME", "END", "PGUP",
-  "PGDN", "ALT+P", "ALT+M", "ALT+O",
-];
 
 function openKeybindModal(target) {
   state.keybindTarget = target === "mouse" ? "mouse" : "phone";
@@ -5328,640 +6332,6 @@ document.getElementById("ob-dismiss-btn").addEventListener("click", async (ev) =
   await apiReq("POST", "/api/config/overlay", { onboarding_dismissed: true }).catch(() => {});
 });
 
-let alertAudioCtx = null;
-let alertPreviewTimer = null;
-
-function getAlertAudioCtx() {
-  const Ctor = window.AudioContext || window.webkitAudioContext;
-  if (!Ctor) return null;
-  if (!alertAudioCtx) {
-    alertAudioCtx = new Ctor();
-  }
-  if (alertAudioCtx.state === "suspended") {
-    alertAudioCtx.resume().catch(() => {});
-  }
-  return alertAudioCtx;
-}
-
-function getAlertGainScale() {
-  const v = Number(state.overlayCfg.alert_volume ?? 0.75);
-  if (!Number.isFinite(v) || v <= 0) return 0;
-  // 75% matches default tuned gain (~1.0x); 100% boosts cleanly to 1.35x without clipping
-  return Math.max(0, Math.min(1, v)) * 1.35;
-}
-
-function scheduleTone(ctx, startAt, freq0, freq1, durSec, peakGain, wave = "sine") {
-  const scaledGain = peakGain * getAlertGainScale();
-  if (scaledGain <= 0.0001) return;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.type = wave;
-  osc.frequency.setValueAtTime(freq0, startAt);
-  if (freq1 !== freq0) {
-    osc.frequency.exponentialRampToValueAtTime(Math.max(40, freq1), startAt + durSec);
-  }
-  const atk = Math.min(0.012, durSec * 0.25);
-  gain.gain.setValueAtTime(0.0001, startAt);
-  gain.gain.linearRampToValueAtTime(scaledGain, startAt + atk);
-  gain.gain.exponentialRampToValueAtTime(0.0001, startAt + durSec);
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start(startAt);
-  osc.stop(startAt + durSec + 0.02);
-}
-
-function scheduleShutterBurst(ctx, startAt, centerHz, durSec, peakGain) {
-  const scaledGain = peakGain * getAlertGainScale();
-  if (scaledGain <= 0.0001) return;
-  const len = Math.max(128, Math.floor(ctx.sampleRate * durSec));
-  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-  const ch = buf.getChannelData(0);
-  for (let i = 0; i < len; i += 1) {
-    const env = Math.pow(1 - i / len, 2.2);
-    ch[i] = (Math.random() * 2 - 1) * env;
-  }
-  const src = ctx.createBufferSource();
-  src.buffer = buf;
-  const flt = ctx.createBiquadFilter();
-  flt.type = "bandpass";
-  flt.frequency.setValueAtTime(centerHz, startAt);
-  flt.Q.setValueAtTime(1.6, startAt);
-  const gain = ctx.createGain();
-  gain.gain.setValueAtTime(scaledGain, startAt);
-  src.connect(flt);
-  flt.connect(gain);
-  gain.connect(ctx.destination);
-  src.start(startAt);
-}
-
-function scheduleSirenSweep(ctx, startAt, points, peakGain, cutoffHz = 2350) {
-  const scaledGain = peakGain * getAlertGainScale();
-  if (scaledGain <= 0.0001) return;
-  const totalDur = points[points.length - 1][0];
-  if (totalDur <= 0) return;
-  const oscMain = ctx.createOscillator();
-  const oscSub = ctx.createOscillator();
-  const flt = ctx.createBiquadFilter();
-  const gain = ctx.createGain();
-  const subGain = ctx.createGain();
-
-  // Filtered sawtooth + triangle blend gives classic American cruiser megaphone/bullhorn timbre
-  oscMain.type = "sawtooth";
-  oscSub.type = "triangle";
-  flt.type = "lowpass";
-  flt.frequency.setValueAtTime(cutoffHz, startAt);
-  flt.Q.setValueAtTime(2.2, startAt);
-
-  const fStart = Math.max(80, points[0][1]);
-  oscMain.frequency.setValueAtTime(fStart, startAt);
-  oscSub.frequency.setValueAtTime(fStart, startAt);
-  for (let i = 1; i < points.length; i += 1) {
-    const dt = points[i][0];
-    const hz = Math.max(80, points[i][1]);
-    oscMain.frequency.exponentialRampToValueAtTime(hz, startAt + dt);
-    oscSub.frequency.exponentialRampToValueAtTime(hz, startAt + dt);
-  }
-
-  const atk = Math.min(0.025, totalDur * 0.15);
-  const rel = Math.min(0.06, totalDur * 0.22);
-  gain.gain.setValueAtTime(0.0001, startAt);
-  gain.gain.linearRampToValueAtTime(scaledGain, startAt + atk);
-  gain.gain.setValueAtTime(scaledGain, startAt + Math.max(atk, totalDur - rel));
-  gain.gain.exponentialRampToValueAtTime(0.0001, startAt + totalDur);
-
-  subGain.gain.setValueAtTime(0.55, startAt);
-  oscMain.connect(flt);
-  oscSub.connect(subGain);
-  subGain.connect(flt);
-  flt.connect(gain);
-  gain.connect(ctx.destination);
-
-  oscMain.start(startAt);
-  oscSub.start(startAt);
-  oscMain.stop(startAt + totalDur + 0.03);
-  oscSub.stop(startAt + totalDur + 0.03);
-}
-
-function playSpeedTrapCue(cue, styleOverride = null, forcePreview = false) {
-  const style = styleOverride || (state.overlayCfg.sound_alerts === false ? "off" : state.overlayCfg.alert_sound || "radar");
-  if (style === "off") return;
-  if (!forcePreview && state.overlayCfg.sound_alerts === false) return;
-  const ctx = getAlertAudioCtx();
-  if (!ctx) return;
-  const t0 = ctx.currentTime + 0.015;
-
-  if (style === "siren") {
-    if (cue === "radar_approach") {
-      // Iconic US cruiser double "whoop-whoop" chirp
-      scheduleSirenSweep(ctx, t0, [[0, 520], [0.15, 1380]], 0.085, 2300);
-      scheduleSirenSweep(ctx, t0 + 0.21, [[0, 540], [0.16, 1440]], 0.09, 2350);
-    } else if (cue === "radar_warn") {
-      // Brisk American cruiser Yelp warning sweeps
-      scheduleSirenSweep(
-        ctx,
-        t0,
-        [
-          [0, 620],
-          [0.16, 1460],
-          [0.32, 650],
-          [0.48, 1480],
-          [0.64, 660],
-          [0.8, 1460],
-          [0.98, 620],
-        ],
-        0.095,
-        2450
-      );
-    } else if (cue === "radar_cleared") {
-      // Soft cruiser radio squelch-confirm
-      scheduleTone(ctx, t0, 660, 520, 0.12, 0.075, "sine");
-      scheduleTone(ctx, t0 + 0.11, 880, 880, 0.14, 0.075, "sine");
-    } else if (cue === "radar_flash") {
-      // Classic US police cruiser wail arc + quick yelp tail
-      scheduleSirenSweep(
-        ctx,
-        t0,
-        [
-          [0, 580],
-          [0.52, 1490],
-          [1.04, 620],
-          [1.22, 1420],
-          [1.42, 660],
-        ],
-        0.105,
-        2500
-      );
-    }
-    return;
-  }
-
-  // Default: "radar" — subtle Waze/Valentine double-pip + crisp mechanical camera shutter
-  if (cue === "radar_approach") {
-    scheduleTone(ctx, t0, 1760, 2093, 0.055, 0.085, "triangle");
-    scheduleTone(ctx, t0 + 0.095, 1760, 2093, 0.055, 0.085, "triangle");
-  } else if (cue === "radar_warn") {
-    scheduleTone(ctx, t0, 1865, 2093, 0.05, 0.095, "triangle");
-    scheduleTone(ctx, t0 + 0.085, 2093, 2349, 0.05, 0.1, "triangle");
-    scheduleTone(ctx, t0 + 0.17, 2217, 2489, 0.06, 0.1, "triangle");
-  } else if (cue === "radar_cleared") {
-    scheduleTone(ctx, t0, 587.33, 587.33, 0.13, 0.085, "sine");
-    scheduleTone(ctx, t0 + 0.11, 880.0, 880.0, 0.22, 0.095, "sine");
-  } else if (cue === "radar_flash") {
-    scheduleShutterBurst(ctx, t0, 2900, 0.032, 0.16);
-    scheduleShutterBurst(ctx, t0 + 0.055, 2100, 0.044, 0.14);
-    scheduleTone(ctx, t0 + 0.01, 190, 92, 0.095, 0.11, "sine");
-  }
-}
-
-document.getElementById("set-alert-sound-btn").addEventListener("click", async () => {
-  const cur = state.overlayCfg.sound_alerts === false ? "off" : String(state.overlayCfg.alert_sound || "radar");
-  const idx = ALERT_SOUND_ORDER.indexOf(cur);
-  const next = ALERT_SOUND_ORDER[(idx + 1) % ALERT_SOUND_ORDER.length];
-  state.overlayCfg.alert_sound = next;
-  state.overlayCfg.sound_alerts = next !== "off";
-  updateSettingsUI();
-  if (alertPreviewTimer !== null) {
-    clearTimeout(alertPreviewTimer);
-    alertPreviewTimer = null;
-  }
-  if (next === "off") {
-    showNotif("Speed-Trap Sound", "Off — speed-trap alerts muted", "🔇", 2000);
-  } else {
-    const firstCue = next === "siren" ? "radar_approach" : "radar_warn";
-    const secondDelay = next === "siren" ? 480 : 560;
-    playSpeedTrapCue(firstCue, next, true);
-    alertPreviewTimer = setTimeout(() => {
-      alertPreviewTimer = null;
-      playSpeedTrapCue("radar_flash", next, true);
-    }, secondDelay);
-    showNotif(
-      "Speed-Trap Sound",
-      next === "siren" ? "Police Siren — previewing chirp & wail" : `${ALERT_SOUND_LABELS[next]} — previewing alert & flash`,
-      "🔊",
-      2200
-    );
-  }
-  await apiReq("POST", "/api/config/overlay", { alert_sound: next }).catch(() => {});
-});
-
-let alertVolSaveTimer = null;
-document.getElementById("set-alert-vol-slider").addEventListener("input", (ev) => {
-  const pct = Math.max(0, Math.min(100, Number(ev.target.value) || 0));
-  const next = Math.round(pct) / 100;
-  state.overlayCfg.alert_volume = next;
-  const valEl = document.getElementById("set-alert-vol-val");
-  if (valEl) valEl.textContent = `${pct}%`;
-  if (alertVolSaveTimer !== null) clearTimeout(alertVolSaveTimer);
-  alertVolSaveTimer = setTimeout(() => {
-    alertVolSaveTimer = null;
-    apiReq("POST", "/api/config/overlay", { alert_volume: next }).catch(() => {});
-  }, 150);
-});
-document.getElementById("set-alert-vol-slider").addEventListener("change", (ev) => {
-  const pct = Math.max(0, Math.min(100, Number(ev.target.value) || 0));
-  const next = Math.round(pct) / 100;
-  state.overlayCfg.alert_volume = next;
-  if (alertVolSaveTimer !== null) {
-    clearTimeout(alertVolSaveTimer);
-    alertVolSaveTimer = null;
-  }
-  apiReq("POST", "/api/config/overlay", { alert_volume: next }).catch(() => {});
-  if (pct > 0 && state.overlayCfg.alert_sound !== "off" && state.overlayCfg.sound_alerts !== false) {
-    playSpeedTrapCue("radar_approach", state.overlayCfg.alert_sound || "radar", true);
-  }
-});
-
-// --- Turn-by-Turn GPS Voice Guidance Engine (Offline Neural OGG Packs + Radio Ducking) ---
-const GPS_VOICE_CHOICES = ["female", "male"];
-const GPS_VOICE_LABELS = {
-  female: "Female",
-  male: "Male",
-};
-
-function normalizeGpsVoiceChoice(raw) {
-  const s = String(raw || "").trim().toLowerCase();
-  return s === "male" || s === "system_male" ? "male" : "female";
-}
-
-function loadGpsVoices() {
-  if (typeof window === "undefined" || !window.speechSynthesis) {
-    state.gpsVoiceAvailable = [];
-    return;
-  }
-  const all = window.speechSynthesis.getVoices() || [];
-  if (all.length) state.gpsVoiceAvailable = all;
-}
-
-if (typeof window !== "undefined" && window.speechSynthesis) {
-  loadGpsVoices();
-  if (typeof window.speechSynthesis.addEventListener === "function") {
-    window.speechSynthesis.addEventListener("voiceschanged", loadGpsVoices);
-  }
-}
-
-function pickSystemGpsVoice(wantFemale) {
-  if (!state.gpsVoiceAvailable.length) loadGpsVoices();
-  const list = state.gpsVoiceAvailable;
-  if (!list.length) return null;
-  const femaleHints = ["zira", "hazel", "aria", "jenny", "sonia", "susan", "eva", "katja", "female"];
-  const maleHints = ["david", "mark", "george", "guy", "ryan", "christopher", "stefan", "male"];
-  const hints = wantFemale ? femaleHints : maleHints;
-  const eng = list.filter((v) => String(v.lang || "").toLowerCase().startsWith("en"));
-  const pool = eng.length ? eng : list;
-  for (const h of hints) {
-    const hit = pool.find((v) => String(v.name || "").toLowerCase().includes(h));
-    if (hit) return hit;
-  }
-  return pool[0];
-}
-
-function getGpsVoiceStyleLabel() {
-  const key = normalizeGpsVoiceChoice(state.overlayCfg.gps_voice_name);
-  return GPS_VOICE_LABELS[key] || GPS_VOICE_LABELS.female;
-}
-
-function setCarPlayVoiceDuck(ducked) {
-  const next = Boolean(ducked);
-  if (state.gpsVoiceDuckTimer !== null) {
-    clearTimeout(state.gpsVoiceDuckTimer);
-    state.gpsVoiceDuckTimer = null;
-  }
-  if (state.gpsVoiceDucking !== next) {
-    state.gpsVoiceDucking = next;
-    applyCarPlayVolume();
-  }
-}
-
-function stopNeuralGpsSources() {
-  for (const src of state.gpsVoiceSources) {
-    try {
-      src.onended = null;
-      src.stop();
-      src.disconnect();
-    } catch {
-      // ignore already-stopped nodes
-    }
-  }
-  state.gpsVoiceSources = [];
-}
-
-function cancelGpsVoice() {
-  state.gpsVoicePlayGen += 1;
-  stopNeuralGpsSources();
-  state.gpsVoiceActiveUtterance = null;
-  setCarPlayVoiceDuck(false);
-  try {
-    if (typeof window !== "undefined" && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
-  } catch {
-    // ignore speechSynthesis errors on unsupported hosts
-  }
-}
-
-function isOnActiveNordschleifeLap() {
-  if (state.nordschleife?.live?.in_lap) return true;
-  const act = state.contracts?.active;
-  if (act?.job_type === "taxi" && act.stage === "on_lap") {
-    return Boolean(state.contractLive?.lap_armed || state.nordschleife?.live?.armed);
-  }
-  return false;
-}
-
-async function fetchDecodedGpsClip(ctx, pack, clipKey) {
-  const cacheKey = `${pack}/${clipKey}`;
-  if (state.gpsClipCache.has(cacheKey)) {
-    return state.gpsClipCache.get(cacheKey);
-  }
-  const resp = await fetch(`/audio/gps/${pack}/${clipKey}.ogg`);
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-  const arr = await resp.arrayBuffer();
-  const decoded = await ctx.decodeAudioData(arr);
-  state.gpsClipCache.set(cacheKey, decoded);
-  return decoded;
-}
-
-function speakGpsSystem(msg, vol, wantFemale, gen) {
-  if (typeof window === "undefined" || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") {
-    return;
-  }
-  try {
-    window.speechSynthesis.cancel();
-    const utt = new SpeechSynthesisUtterance(msg);
-    const voice = pickSystemGpsVoice(wantFemale);
-    if (voice) {
-      utt.voice = voice;
-      utt.lang = voice.lang || "en-US";
-    } else {
-      utt.lang = "en-US";
-    }
-    utt.volume = vol;
-    utt.rate = 1.04;
-    utt.pitch = 1.0;
-
-    state.gpsVoiceActiveUtterance = utt;
-    setCarPlayVoiceDuck(true);
-    const safetyMs = Math.max(4200, Math.min(12000, msg.length * 105 + 2200));
-    state.gpsVoiceDuckTimer = setTimeout(() => {
-      state.gpsVoiceDuckTimer = null;
-      if (state.gpsVoicePlayGen === gen) {
-        state.gpsVoiceActiveUtterance = null;
-        setCarPlayVoiceDuck(false);
-      }
-    }, safetyMs);
-
-    const finish = () => {
-      if (state.gpsVoiceActiveUtterance === utt) {
-        state.gpsVoiceActiveUtterance = null;
-        setCarPlayVoiceDuck(false);
-      }
-    };
-    utt.onend = finish;
-    utt.onerror = finish;
-    window.speechSynthesis.speak(utt);
-  } catch {
-    setCarPlayVoiceDuck(false);
-  }
-}
-
-async function playGpsNeuralClips(pack, clipKeys, fallbackText, vol, gen) {
-  const ctx = getAlertAudioCtx();
-  if (!ctx) {
-    speakGpsSystem(fallbackText, vol, pack !== "male", gen);
-    return;
-  }
-  try {
-    if (ctx.state === "suspended") await ctx.resume();
-    const buffers = await Promise.all(clipKeys.map((k) => fetchDecodedGpsClip(ctx, pack, k)));
-    if (gen !== state.gpsVoicePlayGen) return;
-
-    stopNeuralGpsSources();
-    const gain = ctx.createGain();
-    gain.gain.value = Math.max(0, Math.min(1.15, vol * 1.12));
-    gain.connect(ctx.destination);
-
-    let t = ctx.currentTime + 0.025;
-    const sources = [];
-    for (let i = 0; i < buffers.length; i++) {
-      const buf = buffers[i];
-      const key = clipKeys[i];
-      const nextKey = clipKeys[i + 1] || "";
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      src.connect(gain);
-      src.start(t);
-      sources.push(src);
-      let gap = 0.04;
-      if (key.startsWith("d_")) gap = 0.03;
-      else if (key === "c_then") gap = 0.022;
-      else if (nextKey === "c_then") gap = 0.075;
-      t += buf.duration + gap;
-    }
-    state.gpsVoiceSources = sources;
-    setCarPlayVoiceDuck(true);
-
-    const totalMs = Math.max(800, Math.round((t - ctx.currentTime) * 1000) + 350);
-    state.gpsVoiceDuckTimer = setTimeout(() => {
-      state.gpsVoiceDuckTimer = null;
-      if (state.gpsVoicePlayGen === gen) {
-        stopNeuralGpsSources();
-        setCarPlayVoiceDuck(false);
-      }
-    }, totalMs);
-
-    const lastSrc = sources[sources.length - 1];
-    if (lastSrc) {
-      lastSrc.onended = () => {
-        if (state.gpsVoicePlayGen === gen) {
-          state.gpsVoiceSources = [];
-          setCarPlayVoiceDuck(false);
-        }
-      };
-    }
-  } catch {
-    if (gen === state.gpsVoicePlayGen) {
-      speakGpsSystem(fallbackText, vol, pack !== "male", gen);
-    }
-  }
-}
-
-function speakGps(text, opts = {}) {
-  const msg = String(text || "").trim();
-  const clips = Array.isArray(opts.clips) ? opts.clips.filter(Boolean) : [];
-  if (!msg && !clips.length) return;
-
-  const forcePreview = Boolean(opts.forcePreview);
-  if (!forcePreview) {
-    if (state.overlayCfg.gps_voice === false) return;
-    if (isShell && state.overlayGameActive === false) return;
-    if (isOnActiveNordschleifeLap()) return;
-    const stCode = Number(state.telemetry?.status_code ?? 2);
-    if (state.telemetry?.connected && stCode !== 2 && stCode !== 3) return;
-  }
-  const vol = Math.max(0, Math.min(1, Number(state.overlayCfg.gps_voice_volume ?? 0.85)));
-  if (vol <= 0.01) return;
-
-  const nowMs = performance.now();
-  if (!forcePreview && !opts.urgent && nowMs - state.gpsVoiceLastSpeakMs < 1400) return;
-  state.gpsVoiceLastSpeakMs = nowMs;
-
-  const choice = normalizeGpsVoiceChoice(opts.voiceNameOverride || state.overlayCfg.gps_voice_name);
-  const gen = ++state.gpsVoicePlayGen;
-  stopNeuralGpsSources();
-  state.gpsVoiceActiveUtterance = null;
-  try {
-    window.speechSynthesis?.cancel?.();
-  } catch {
-    // ignore
-  }
-
-  if ((choice === "female" || choice === "male") && clips.length) {
-    playGpsNeuralClips(choice, clips, msg, vol, gen);
-  } else {
-    speakGpsSystem(msg, vol, choice !== "system_male" && choice !== "male", gen);
-  }
-}
-
-function pickDistanceClip(meters) {
-  const m = Math.max(0, Number(meters) || 0);
-  if (m >= 2500) return "d_3km";
-  if (m >= 1750) return "d_2km";
-  if (m >= 1250) return "d_1_5km";
-  if (m >= 900) return "d_1km";
-  if (m >= 750) return "d_800m";
-  if (m >= 650) return "d_700m";
-  if (m >= 550) return "d_600m";
-  if (m >= 450) return "d_500m";
-  if (m >= 375) return "d_400m";
-  if (m >= 325) return "d_350m";
-  if (m >= 275) return "d_300m";
-  if (m >= 225) return "d_250m";
-  if (m >= 175) return "d_200m";
-  if (m >= 125) return "d_150m";
-  return "d_100m";
-}
-
-function maneuverTailClip(m) {
-  if (!m) return null;
-  if (m.type === "roundabout") {
-    const n = Math.max(1, Math.min(6, Number(m.exit_num) || 1));
-    return `rb_${n}`;
-  }
-  const map = {
-    turn_right: "m_turn_right",
-    turn_left: "m_turn_left",
-    keep_right: "m_keep_right",
-    keep_left: "m_keep_left",
-    sharp_right: "m_sharp_right",
-    sharp_left: "m_sharp_left",
-    uturn: "m_uturn",
-  };
-  return map[m.type] || null;
-}
-
-function maneuverNearClip(m, distM) {
-  if (!m) return null;
-  if (m.type === "roundabout") {
-    const n = Math.max(1, Math.min(6, Number(m.exit_num) || 1));
-    return `rb_${n}`;
-  }
-  const immediate = Number(distM) <= 45;
-  if (m.type === "turn_right") return immediate ? "n_turn_right" : "n_turn_right_ahead";
-  if (m.type === "turn_left") return immediate ? "n_turn_left" : "n_turn_left_ahead";
-  if (m.type === "keep_right") return "n_keep_right_ahead";
-  if (m.type === "keep_left") return "n_keep_left_ahead";
-  if (m.type === "sharp_right") return "n_sharp_right_ahead";
-  if (m.type === "sharp_left") return "n_sharp_left_ahead";
-  if (m.type === "uturn") return "n_uturn_ahead";
-  return null;
-}
-
-function resetGpsVoiceForRoute(wp) {
-  const key = wp
-    ? `${wp.jobKey || "wp"}:${Math.round(Number(wp.x || 0) / 10)}:${Math.round(Number(wp.z || 0) / 10)}`
-    : "";
-  state.gpsVoiceRouteKey = key;
-  state.gpsVoiceSpokenFar = new Set();
-  state.gpsVoiceSpokenNear = new Set();
-  state.gpsVoiceStartAnnounced = false;
-  state.gpsVoiceApproachAnnounced = false;
-  state.gpsVoiceLastUturnMs = 0;
-  state.gpsVoiceNextNav = null;
-}
-
-function maneuverSpatialKey(m) {
-  return `${Math.round(Number(m.x || 0) / 40)}_${Math.round(Number(m.z || 0) / 40)}_${m.type || "turn"}`;
-}
-
-function formatSpokenDist(meters) {
-  const m = Math.max(0, Number(meters) || 0);
-  if (m >= 1000) {
-    const km = Math.round(m / 100) / 10;
-    if (km === 1) return "1 kilometer";
-    return Number.isInteger(km) ? `${km} kilometers` : `${km.toFixed(1)} kilometers`;
-  }
-  if (m >= 225) {
-    const r = Math.round(m / 50) * 50;
-    return `${r} meters`;
-  }
-  if (m >= 125) return "150 meters";
-  return "100 meters";
-}
-
-function capitalizeSpeech(phrase) {
-  const s = String(phrase || "").trim();
-  return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
-}
-
-function getNavTurnSvg(type, exitNum = null) {
-  const t = String(type || "straight");
-  if (t === "turn_right") {
-    return '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 23V13a4 4 0 0 1 4-4h8"/><polyline points="16 4 21 9 16 14"/></svg>';
-  }
-  if (t === "turn_left") {
-    return '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 23V13a4 4 0 0 0-4-4H7"/><polyline points="12 4 7 9 12 14"/></svg>';
-  }
-  if (t === "keep_right") {
-    return '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11 23V14l-4-6" opacity="0.35"/><path d="M11 23V15l8-8"/><polyline points="13 7 19 7 19 13"/></svg>';
-  }
-  if (t === "keep_left") {
-    return '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17 23V14l4-6" opacity="0.35"/><path d="M17 23V15L9 7"/><polyline points="15 7 9 7 9 13"/></svg>';
-  }
-  if (t === "sharp_right") {
-    return '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 23V10l12 9"/><polyline points="20 13 20 19 14 19"/></svg>';
-  }
-  if (t === "sharp_left") {
-    return '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 23V10L8 19"/><polyline points="8 13 8 19 14 19"/></svg>';
-  }
-  if (t === "uturn") {
-    return '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"><path d="M19 23V11a5 5 0 0 0-10 0v9"/><polyline points="5 16 9 20 13 16"/></svg>';
-  }
-  if (t === "roundabout") {
-    const n = Number(exitNum) || "";
-    const txt = n
-      ? `<text x="14" y="16.2" text-anchor="middle" fill="currentColor" stroke="none" font-size="9" font-weight="800" font-family="Segoe UI, sans-serif">${n}</text>`
-      : "";
-    return `<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="14" cy="13" r="6.2" opacity="0.4"/><path d="M14 24v-4.8"/><path d="M19.8 10.6A6.2 6.2 0 1 0 14 19.2"/><polyline points="16.5 5.5 21 5.5 21 10"/>${txt}</svg>`;
-  }
-  if (t === "arrive") {
-    return '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 23s6.5-6.2 6.5-11.2a6.5 6.5 0 1 0-13 0C7.5 16.8 14 23 14 23z"/><circle cx="14" cy="11.8" r="2.3" fill="currentColor"/></svg>';
-  }
-  if (t === "flag") {
-    return '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 23V5"/><path d="M6 6h15l-3.2 4.8L21 15.6H6"/></svg>';
-  }
-  return '<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><line x1="14" y1="23" x2="14" y2="6"/><polyline points="8 12 14 6 20 12"/></svg>';
-}
-
-function updateGpsVoiceBtn() {
-  const btn = document.getElementById("pm-voice-btn");
-  if (!btn) return;
-  const on = state.overlayCfg.gps_voice !== false;
-  document.getElementById("pm-voice-svg-on")?.classList.toggle("hidden", !on);
-  document.getElementById("pm-voice-svg-off")?.classList.toggle("hidden", on);
-  btn.classList.toggle("muted", !on);
-  btn.title = on ? "GPS Voice ON — tap to mute" : "GPS Voice Muted — tap to enable";
-}
-
 function updateGpsNavBanner() {
   const hdr = document.getElementById("pm-nav-header");
   const banner = document.getElementById("pm-nav-banner");
@@ -6048,6 +6418,21 @@ function evaluateGpsVoice(car, opts = {}) {
   const remainingM = Math.max(0, Number(state.routeRemainingM) || Math.hypot(wp.x - car.x, wp.z - car.z));
   const speedMs = Math.max(0, Number(car.speed_kmh || 0)) / 3.6;
   const nowMs = performance.now();
+
+  if (wp.trackExitDirect) {
+    state.gpsVoiceNextNav = {
+      type: "flag",
+      exitNum: null,
+      distText: formatDist(remainingM),
+      primary: "Pull into Devil's Diner",
+      secondary: "Exit track · Drop off guest",
+      thenType: null,
+      thenExitNum: null,
+      thenText: "",
+    };
+    updateGpsNavBanner();
+    return;
+  }
 
   if (state.routeMode !== "road" || !Array.isArray(pts) || pts.length < 2) {
     state.gpsVoiceNextNav = {
@@ -6270,81 +6655,6 @@ function evaluateGpsVoice(car, opts = {}) {
   }
 }
 
-async function toggleGpsVoiceSetting(fromMapBanner = false) {
-  const next = state.overlayCfg.gps_voice === false;
-  state.overlayCfg.gps_voice = next;
-  updateSettingsUI();
-  if (!next) {
-    cancelGpsVoice();
-    showNotif("GPS Voice", "Muted", "🔇", 1700);
-  } else {
-    speakGps("GPS voice guidance enabled.", { forcePreview: true, clips: ["s_enabled"] });
-    if (fromMapBanner) showNotif("GPS Voice", "Voice guidance ON", "🔊", 1700);
-  }
-  await apiReq("POST", "/api/config/overlay", { gps_voice: next }).catch(() => {});
-}
-
-document.getElementById("pm-voice-btn")?.addEventListener("click", (ev) => {
-  ev.stopPropagation();
-  toggleGpsVoiceSetting(true);
-});
-
-document.getElementById("set-gps-voice-btn")?.addEventListener("click", () => {
-  toggleGpsVoiceSetting(false);
-});
-
-document.getElementById("set-gps-voice-style-btn")?.addEventListener("click", async () => {
-  const cur = normalizeGpsVoiceChoice(state.overlayCfg.gps_voice_name);
-  const idx = GPS_VOICE_CHOICES.indexOf(cur);
-  const next = GPS_VOICE_CHOICES[(idx + 1) % GPS_VOICE_CHOICES.length];
-  state.overlayCfg.gps_voice_name = next;
-  updateSettingsUI();
-  speakGps("In 200 meters, turn right.", {
-    forcePreview: true,
-    voiceNameOverride: next,
-    clips: ["s_preview"],
-  });
-  showNotif("GPS Voice", getGpsVoiceStyleLabel(), "🔊", 2000);
-  await apiReq("POST", "/api/config/overlay", { gps_voice_name: next }).catch(() => {});
-});
-
-let gpsVolSaveTimer = null;
-document.getElementById("set-gps-voice-vol-slider")?.addEventListener("input", (ev) => {
-  const pct = Math.max(0, Math.min(100, Number(ev.target.value) || 0));
-  const next = Math.round(pct) / 100;
-  state.overlayCfg.gps_voice_volume = next;
-  const valEl = document.getElementById("set-gps-voice-vol-val");
-  if (valEl) valEl.textContent = `${pct}%`;
-  if (gpsVolSaveTimer !== null) clearTimeout(gpsVolSaveTimer);
-  gpsVolSaveTimer = setTimeout(() => {
-    gpsVolSaveTimer = null;
-    apiReq("POST", "/api/config/overlay", { gps_voice_volume: next }).catch(() => {});
-  }, 150);
-});
-document.getElementById("set-gps-voice-vol-slider")?.addEventListener("change", (ev) => {
-  const pct = Math.max(0, Math.min(100, Number(ev.target.value) || 0));
-  const next = Math.round(pct) / 100;
-  state.overlayCfg.gps_voice_volume = next;
-  if (gpsVolSaveTimer !== null) {
-    clearTimeout(gpsVolSaveTimer);
-    gpsVolSaveTimer = null;
-  }
-  apiReq("POST", "/api/config/overlay", { gps_voice_volume: next }).catch(() => {});
-  if (pct > 0) {
-    speakGps("In 200 meters, turn right.", { forcePreview: true, clips: ["s_preview"] });
-  }
-});
-
-document.getElementById("set-peek-btn").addEventListener("click", async () => {
-  showNotif("EifelOS Test Alert", "Pocket peek notification works!", "★", 3000);
-  await apiReq("POST", "/api/phone/peek", {
-    title: "Hans · Meuspath Garage",
-    message: "Test alert — phone peek overlay works!",
-    icon: "✉",
-    force_pocket_demo: true,
-  }).catch(() => {});
-});
-
 document.getElementById("set-seed-pois-btn").addEventListener("click", async () => {
   try {
     const res = await apiReq("POST", "/api/pois/seed-defaults");
@@ -6421,6 +6731,11 @@ async function performFullCareerReset() {
     closeCarDetail();
     renderGarage();
   }
+  if (res.rentals) {
+    mergeRentalsSnapshot(res.rentals);
+    state.rentalDismissedReceiptKey = null;
+    renderGarage();
+  }
   if (res.messages) {
     state.messages = res.messages;
     state.selectedContactId = null;
@@ -6485,6 +6800,9 @@ document.querySelectorAll(".btab[data-garage-tab]").forEach((btn) => {
   btn.addEventListener("click", () => {
     clearGarageArm();
     state.garageTab = btn.dataset.garageTab;
+    if (state.garageTab === "rentals" && state.garageTier === "starter") {
+      state.garageTier = "all";
+    }
     renderGarage();
   });
 });
@@ -6532,25 +6850,6 @@ document.getElementById("gd-pi-input").addEventListener("keydown", (ev) => {
 document.getElementById("gar-current").addEventListener("click", () => {
   const cid = state.garage?.current?.catalog_id;
   if (cid) openCarDetail(cid);
-});
-
-document.getElementById("gar-lock-btn").addEventListener("click", async () => {
-  const cur = state.garage?.config?.enforce_garage !== false;
-  try {
-    const res = await apiReq("POST", "/api/garage/config", { enforce_garage: !cur });
-    if (res.garage) mergeGarageSnapshot(res.garage);
-    renderGarage();
-    renderContracts();
-    updateMapBottomCard();
-    showNotif(
-      !cur ? "Garage Lock ON" : "Garage Lock OFF",
-      !cur ? "Jobs require driving an owned vehicle." : "Free choice enabled — any ACE car can take jobs.",
-      !cur ? "🔒" : "🔓",
-      2600
-    );
-  } catch (err) {
-    showNotif("Garage Setting Error", err.message, "!");
-  }
 });
 
 document.getElementById("job-refresh-btn").addEventListener("click", async () => {
@@ -6826,10 +7125,6 @@ if (!isShell) {
 }
 
 // --- Telemetry & POI Rendering ---
-function formatDist(m) {
-  return m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${Math.round(m)} m`;
-}
-
 function renderNearestPoiList() {
   if (state.placesOpen) renderPlacesList();
 }
@@ -6847,6 +7142,13 @@ function updateDynamicIsland() {
     island.classList.remove("warn-amber", "fuel-hold", "repair-hold", "job-hold");
     island.classList.add("warn-red");
     diText.textContent = `⚠ ${pb.speed_limit_kmh} · ${Number(pb.remaining_sec || 0).toFixed(1)}s`;
+    return;
+  }
+  const rLive = state.rentals?.live;
+  if (rLive?.off_zone_warned) {
+    island.classList.remove("warn-amber", "fuel-hold", "repair-hold", "job-hold");
+    island.classList.add("warn-red");
+    diText.textContent = `⚠ RETURN RENTAL · ${Math.max(0, Number(rLive.off_zone_countdown_sec || 0))}s`;
     return;
   }
   const cl = state.contractLive;
@@ -6905,7 +7207,181 @@ function updateDynamicIsland() {
   island.classList.remove("warn-amber", "warn-red", "fuel-hold", "repair-hold", "job-hold");
   const spd = Math.round(t.car.speed_kmh || 0);
   const isLive = t.status === "LIVE";
-  diText.textContent = state.screen === "home" ? (isLive ? "ACE 0.10" : "PAUSED") : `${spd} km/h · ${t.car.gear_label}`;
+  diText.textContent = state.screen === "home" ? (isLive ? "AC EVO" : "PAUSED") : `${spd} km/h · ${t.car.gear_label}`;
+}
+
+function stripCameraPrefix(name) {
+  const txt = String(name || "").trim();
+  if (txt.toLowerCase().startsWith("blitzer ")) {
+    return txt.slice(8).trim() || "Speed Camera";
+  }
+  return txt || "Speed Camera";
+}
+
+function resetGForcePeaks(notify = false) {
+  state.gMeter.peaks = { brake: 0, accel: 0, left: 0, right: 0 };
+  state.gMeter.trail = [];
+  if (notify) {
+    showNotif("G-Force Meter", "Peak G values cleared for this run.", "⌖", 1800);
+  }
+}
+
+function tickGForceMeter() {
+  const gm = state.gMeter;
+  if (!gm || !gm.active) return;
+  const cvs = document.getElementById("pm-gmeter-canvas");
+  if (!cvs || cvs.classList.contains("hidden")) return;
+
+  // Fluid damped IMU smoothing from 20 Hz ACE physics up to 60 fps canvas frames
+  const alpha = 0.13;
+  gm.lat += (gm.targetLat - gm.lat) * alpha;
+  gm.lon += (gm.targetLon - gm.lon) * alpha;
+  if (Math.abs(gm.lat) < 0.004 && Math.abs(gm.targetLat) < 0.004) gm.lat = 0;
+  if (Math.abs(gm.lon) < 0.004 && Math.abs(gm.targetLon) < 0.004) gm.lon = 0;
+  const curMag = Math.hypot(gm.lat, gm.lon);
+  gm.displayMag = (gm.displayMag || 0) + (curMag - (gm.displayMag || 0)) * 0.15;
+  if (gm.displayMag < 0.02 && curMag < 0.02) gm.displayMag = 0;
+
+  const last = gm.trail[gm.trail.length - 1];
+  if (!last || Math.hypot(gm.lat - last[0], gm.lon - last[1]) > 0.015) {
+    gm.trail.push([gm.lat, gm.lon]);
+    if (gm.trail.length > 9) gm.trail.shift();
+  } else if (gm.trail.length > 1 && Math.hypot(gm.lat, gm.lon) < 0.03) {
+    gm.trail.shift();
+  }
+
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cssSize = Math.max(70, Math.round(cvs.clientWidth || 86));
+  const targetPx = Math.round(cssSize * dpr);
+  if (cvs.width !== targetPx || cvs.height !== targetPx) {
+    cvs.width = targetPx;
+    cvs.height = targetPx;
+  }
+  const gCtx = cvs.getContext("2d");
+  if (!gCtx) return;
+  gCtx.save();
+  gCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawGForceMeterCanvas(gCtx, cssSize, gm);
+  gCtx.restore();
+}
+
+function updateSpeedLimitHud() {
+  const hud = document.getElementById("pm-speed-hud");
+  if (!hud) return;
+
+  const t = state.telemetry;
+  const st = state.economyStatus || {};
+  const pb = st.pending_blitzer;
+  const nb = st.nearby_blitzer;
+  const rl = st.road_limit;
+  const camActive = Boolean(pb || (nb && !nb.on_cooldown));
+  const show =
+    isNavModeActive() &&
+    !state.placesOpen &&
+    Boolean(state.wsConnected && t && t.connected && t.car) &&
+    Boolean(rl || camActive);
+
+  hud.classList.toggle("hidden", !show);
+  if (elPmAttrib) {
+    elPmAttrib.classList.toggle("cam-active", show && camActive);
+  }
+  if (!show) {
+    state.gMeter.active = false;
+    return;
+  }
+
+  const recenterShown = !(pMap.follow && !pMap.overviewMode);
+  const inspectShown = Boolean(state.inspectedPoi);
+  hud.classList.toggle("above-recenter", recenterShown);
+  hud.classList.toggle("above-inspect", inspectShown);
+
+  const rawSpd = Math.max(0, Number(t.car.speed_kmh || 0));
+  const dispSpd = Math.round(rawSpd);
+  const isUnrestricted = !pb && !(nb && !nb.on_cooldown) && Boolean(rl?.unrestricted);
+  const showGmeter = isUnrestricted || state.hudGmeterOverride;
+  state.gMeter.active = showGmeter;
+  state.gMeter.isUnrestricted = isUnrestricted;
+
+  const limitKmh = pb
+    ? Number(pb.speed_limit_kmh)
+    : nb && !nb.on_cooldown
+    ? Number(nb.speed_limit_kmh)
+    : rl?.limit_kmh != null
+    ? Number(rl.limit_kmh)
+    : null;
+
+  const tol = rawSpd < 100 ? 3 : Math.ceil(rawSpd * 0.03);
+  const effSpd = Math.max(0, rawSpd - tol);
+  const isOver = !isUnrestricted && limitKmh != null && Math.floor(effSpd - limitKmh) >= 1;
+
+  const signEl = document.getElementById("pm-speed-sign");
+  const valEl = document.getElementById("pm-sl-val");
+  const unrestEl = document.getElementById("pm-sl-unrest");
+  const gmEl = document.getElementById("pm-gmeter-canvas");
+  const spdBox = document.getElementById("pm-sl-speed");
+  const curEl = document.getElementById("pm-sl-cur");
+
+  if (signEl) {
+    signEl.classList.toggle("unrestricted", isUnrestricted);
+    signEl.classList.toggle("gmeter", showGmeter);
+    signEl.classList.toggle("over-limit", isOver && !showGmeter);
+    signEl.classList.toggle("cam-danger", !showGmeter && Boolean(pb || (nb && !nb.on_cooldown && (isOver || nb.over_limit))));
+    signEl.title = isUnrestricted
+      ? "Live Nordschleife G-Force Meter"
+      : showGmeter
+      ? "Tap to switch back to Speed Limit sign"
+      : "Tap to swap to live G-Force Meter";
+  }
+  if (valEl) {
+    valEl.classList.toggle("hidden", showGmeter || isUnrestricted);
+    if (!showGmeter && !isUnrestricted && limitKmh != null) {
+      const txt = String(Math.round(limitKmh));
+      valEl.textContent = txt;
+      valEl.classList.toggle("three-digit", txt.length >= 3);
+    }
+  }
+  if (unrestEl) {
+    unrestEl.classList.add("hidden");
+  }
+  if (gmEl) {
+    gmEl.classList.toggle("hidden", !showGmeter);
+  }
+  if (showGmeter) tickGForceMeter();
+  if (curEl) curEl.textContent = String(dispSpd);
+  if (spdBox) {
+    spdBox.classList.toggle("over-limit", isOver);
+    spdBox.classList.toggle("unrestricted", isUnrestricted);
+  }
+
+  const alertEl = document.getElementById("pm-cam-alert");
+  const headEl = document.getElementById("pm-cam-head");
+  const subEl = document.getElementById("pm-cam-sub");
+  const barEl = document.getElementById("pm-cam-bar");
+  const fillEl = document.getElementById("pm-cam-bar-fill");
+  if (!alertEl) return;
+
+  if (pb) {
+    alertEl.classList.remove("hidden");
+    alertEl.classList.add("danger");
+    const rem = Math.max(0, Number(pb.remaining_sec || 0));
+    const tot = Math.max(0.1, Number(pb.total_sec || 4));
+    if (headEl) headEl.textContent = `BRAKE TO ${pb.speed_limit_kmh} · ${rem.toFixed(1)}s`;
+    if (subEl) subEl.textContent = pb.clean_name || stripCameraPrefix(pb.camera_name);
+    if (barEl) barEl.classList.remove("hidden");
+    if (fillEl) fillEl.style.width = `${Math.max(0, Math.min(100, (rem / tot) * 100)).toFixed(1)}%`;
+  } else if (nb && !nb.on_cooldown) {
+    const danger = Boolean(isOver || nb.over_limit);
+    alertEl.classList.remove("hidden");
+    alertEl.classList.toggle("danger", danger);
+    const dm = Math.max(0, Math.round(Number(nb.distance_m || 0)));
+    if (headEl) headEl.textContent = `${danger ? "SLOW DOWN" : "CAMERA"} · ${dm} m`;
+    if (subEl) subEl.textContent = nb.clean_name || stripCameraPrefix(nb.name);
+    if (barEl) barEl.classList.add("hidden");
+  } else {
+    alertEl.classList.add("hidden");
+    alertEl.classList.remove("danger");
+    if (barEl) barEl.classList.add("hidden");
+  }
 }
 
 function applyTelemetry(t) {
@@ -6918,7 +7394,8 @@ function applyTelemetry(t) {
     dot.classList.add("off");
     document.getElementById("dynamic-island")?.classList.remove("warn-amber", "warn-red");
     diText.textContent = state.wsConnected ? "Waiting" : "Offline";
-    document.getElementById("hero-sub").textContent = "EIFEL · WAITING FOR ACE 0.10";
+    document.getElementById("hero-sub").textContent = "EIFEL · WAITING FOR AC EVO";
+    updateSpeedLimitHud();
     return;
   }
 
@@ -6926,8 +7403,36 @@ function applyTelemetry(t) {
   const isLive = t.status === "LIVE";
   dot.classList.add(isLive ? "live" : "pause");
 
+  // Feed live 20 Hz G-forces (lateral X, longitudinal Z) into the circular G-Force Meter
+  const modelKey = String(t.driver?.car_model || "");
+  if (modelKey && state.gMeter.lastCar && modelKey !== state.gMeter.lastCar) {
+    resetGForcePeaks(false);
+  }
+  if (modelKey) state.gMeter.lastCar = modelKey;
+  const accG = Array.isArray(car.acc_g) ? car.acc_g : null;
+  if (isLive && t.physics_valid !== false && accG && accG.length >= 3) {
+    const rawLat = Number(accG[0]) || 0;
+    const rawLon = Number(accG[2]) || 0;
+    const gLat = Math.max(-3.6, Math.min(3.6, rawLat));
+    const gLon = Math.max(-3.6, Math.min(3.6, rawLon));
+    state.gMeter.targetLat = gLat;
+    state.gMeter.targetLon = gLon;
+    // Record genuine driving Peak G only when moving (>= 8 km/h) and ignoring wall-impact spikes
+    if (Number(car.speed_kmh || 0) >= 8 && Math.hypot(rawLat, rawLon) <= 3.8) {
+      const pk = state.gMeter.peaks;
+      if (-gLon > pk.brake) pk.brake = -gLon;
+      if (gLon > pk.accel) pk.accel = gLon;
+      if (-gLat > pk.left) pk.left = -gLat;
+      if (gLat > pk.right) pk.right = gLat;
+    }
+  } else {
+    state.gMeter.targetLat = 0;
+    state.gMeter.targetLon = 0;
+  }
+
   const spd = Math.round(car.speed_kmh || 0);
   updateDynamicIsland();
+  updateSpeedLimitHud();
 
   const hhmm = t.clock?.formatted ? t.clock.formatted.slice(0, 5) : "--:--";
   document.getElementById("sb-clock").textContent = hhmm;
@@ -6994,48 +7499,118 @@ async function fetchVectors() {
   } catch {}
 }
 
+let httpFallbackTimer = null;
+let httpFallbackActive = false;
+let wsSocketOpen = false;
+let initSnapshotLoaded = false;
+
+function applyInitSnapshot(msg) {
+  if (!msg || typeof msg !== "object") return;
+  initSnapshotLoaded = true;
+  state.pois = msg.pois || [];
+  if (msg.config?.pin_key) state.hotkeys.pin = msg.config.pin_key;
+  if (msg.config?.map) {
+    const norm = normalizeStyle(msg.config.map.style);
+    mapLayer.setConfig({ ...msg.config.map, style: norm });
+    state.mapStyle = norm;
+  }
+  if (msg.config?.overlay) {
+    state.overlayCfg = { ...state.overlayCfg, ...msg.config.overlay };
+    if (msg.config.overlay.phone_key) state.hotkeys.phone = msg.config.overlay.phone_key;
+    if (msg.config.overlay.mouse_key) state.hotkeys.mouse = msg.config.overlay.mouse_key;
+  }
+  if (msg.economy) state.economy = msg.economy;
+  if (msg.economy_status) state.economyStatus = msg.economy_status;
+  if (msg.contracts) state.contracts = msg.contracts;
+  state.contractLive = msg.contract_live || null;
+  if (msg.nordschleife) mergeNordschleifeSnapshot(msg.nordschleife);
+  if (msg.garage) mergeGarageSnapshot(msg.garage);
+  if (msg.rentals) mergeRentalsSnapshot(msg.rentals);
+  if (msg.messages) state.messages = msg.messages;
+  if (msg.carplay) applyCarPlaySnapshot(msg.carplay);
+  renderNearestPoiList();
+  renderEconomy();
+  renderGarage();
+  renderContracts();
+  renderMessages();
+  renderCarPlay();
+  renderDriverProfile();
+  renderServiceModal();
+  updateSettingsUI();
+  applyTelemetry(msg.telemetry);
+  syncJobWaypoint(false);
+}
+
+function stopHttpFallback() {
+  httpFallbackActive = false;
+  if (httpFallbackTimer !== null) {
+    clearInterval(httpFallbackTimer);
+    httpFallbackTimer = null;
+  }
+}
+
+async function pollHttpTelemetryOnce() {
+  if (wsSocketOpen && initSnapshotLoaded) {
+    stopHttpFallback();
+    return;
+  }
+  try {
+    if (!initSnapshotLoaded) {
+      const snap = await apiReq("GET", "/api/phone/sync");
+      if (snap && snap.type === "init") {
+        state.wsConnected = true;
+        applyInitSnapshot(snap);
+        return;
+      }
+    }
+    const t = await apiReq("GET", "/api/telemetry");
+    if (t && typeof t === "object") {
+      if (t.economy_status) state.economyStatus = t.economy_status;
+      if (t.contract_live !== undefined) state.contractLive = t.contract_live;
+      if (t.nordschleife_live) state.nordschleife.live = t.nordschleife_live;
+      if (t.rental_live) {
+        state.rentals.live = { ...state.rentals.live, ...t.rental_live };
+        updateRentalLiveDom();
+        renderContractLive();
+      }
+      state.wsConnected = true;
+      applyTelemetry(t);
+    }
+  } catch {
+    if (!wsSocketOpen) {
+      state.wsConnected = false;
+      applyTelemetry(null);
+    }
+  }
+}
+
+function startHttpFallback() {
+  if (httpFallbackActive) return;
+  httpFallbackActive = true;
+  pollHttpTelemetryOnce();
+  httpFallbackTimer = setInterval(pollHttpTelemetryOnce, 350);
+}
+
 function connectWS() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  const ws = new WebSocket(`${proto}//${location.host}/ws?client=phone${isShell ? "&shell=1" : ""}`);
+  let opened = false;
+  const fallbackGuard = setTimeout(() => {
+    if (!opened && !initSnapshotLoaded) startHttpFallback();
+  }, 1800);
   ws.addEventListener("open", () => {
+    opened = true;
+    wsSocketOpen = true;
+    clearTimeout(fallbackGuard);
     state.wsConnected = true;
+    stopHttpFallback();
   });
   ws.addEventListener("message", (ev) => {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
     switch (msg.type) {
       case "init":
-        state.pois = msg.pois || [];
-        if (msg.config?.pin_key) state.hotkeys.pin = msg.config.pin_key;
-        if (msg.config?.map) {
-          const norm = normalizeStyle(msg.config.map.style);
-          mapLayer.setConfig({ ...msg.config.map, style: norm });
-          state.mapStyle = norm;
-        }
-        if (msg.config?.overlay) {
-          state.overlayCfg = { ...state.overlayCfg, ...msg.config.overlay };
-          if (msg.config.overlay.phone_key) state.hotkeys.phone = msg.config.overlay.phone_key;
-          if (msg.config.overlay.mouse_key) state.hotkeys.mouse = msg.config.overlay.mouse_key;
-        }
-        if (msg.economy) state.economy = msg.economy;
-        if (msg.economy_status) state.economyStatus = msg.economy_status;
-        if (msg.contracts) state.contracts = msg.contracts;
-        state.contractLive = msg.contract_live || null;
-        if (msg.nordschleife) mergeNordschleifeSnapshot(msg.nordschleife);
-        if (msg.garage) mergeGarageSnapshot(msg.garage);
-        if (msg.messages) state.messages = msg.messages;
-        if (msg.carplay) applyCarPlaySnapshot(msg.carplay);
-        renderNearestPoiList();
-        renderEconomy();
-        renderGarage();
-        renderContracts();
-        renderMessages();
-        renderCarPlay();
-        renderDriverProfile();
-        renderServiceModal();
-        updateSettingsUI();
-        applyTelemetry(msg.telemetry);
-        syncJobWaypoint(false);
+        applyInitSnapshot(msg);
         break;
       case "telemetry":
         applyTelemetry(msg.telemetry);
@@ -7083,6 +7658,7 @@ function connectWS() {
           state.economyStatus = msg.economy_status;
           renderEconomyContext();
           updateDynamicIsland();
+          updateSpeedLimitHud();
         }
         break;
       case "contracts_updated":
@@ -7131,6 +7707,9 @@ function connectWS() {
           renderEconomy();
         }
         if (msg.nordschleife) mergeNordschleifeSnapshot(msg.nordschleife);
+        if ((msg.event?.kind === "exam_started" || msg.event?.kind === "lap_started") && state.waypoint && !state.waypoint.trackExitDirect) {
+          clearWaypoint(false);
+        }
         renderTaxi();
         renderDriverProfile();
         renderServiceModal();
@@ -7212,6 +7791,37 @@ function connectWS() {
           updateDynamicIsland();
         }
         break;
+      case "rentals_updated":
+        if (msg.economy) {
+          state.economy = msg.economy;
+          renderEconomy();
+        }
+        if (msg.rentals) {
+          mergeRentalsSnapshot(msg.rentals);
+          renderGarage();
+          renderContractLive();
+          updateMapBottomCard();
+          updateDynamicIsland();
+        }
+        if (msg.event) {
+          showNotif(
+            msg.event.title || "EifelRentals",
+            msg.event.message || "",
+            msg.event.icon || "🔑",
+            msg.event.variant === "blitzer" ? 4500 : 3400,
+            msg.event.variant === "blitzer" ? "blitzer" : "default"
+          );
+        }
+        break;
+      case "rental_live":
+        if (msg.live) {
+          state.rentals.live = { ...state.rentals.live, ...msg.live };
+          updateRentalLiveDom();
+          renderContractLive();
+          updateMapBottomCard();
+          updateDynamicIsland();
+        }
+        break;
       case "map_config_updated":
         if (msg.map) {
           const norm = normalizeStyle(msg.map.style);
@@ -7241,6 +7851,17 @@ function connectWS() {
           applyCarPlaySnapshot(msg.carplay);
           renderCarPlay();
         }
+        break;
+      case "carplay_control":
+        if (isShell) handleRemoteCarPlayControl(msg);
+        break;
+      case "carplay_playback":
+        if (!isShell && msg.playback) applyRemoteCarPlayPlayback(msg.playback);
+        break;
+      case "audio_host_state":
+        state.remoteAudioHost = Boolean(msg.has_shell);
+        if (!isShell && state.remoteAudioHost) stopLocalAudioSilent();
+        renderCarPlay();
         break;
       case "phone_nav":
         if (msg.action) handlePhoneNav(msg.action);
@@ -7320,670 +7941,19 @@ function connectWS() {
     }
   });
   ws.addEventListener("close", () => {
+    clearTimeout(fallbackGuard);
+    wsSocketOpen = false;
     state.wsConnected = false;
+    startHttpFallback();
     setTimeout(connectWS, 1500);
   });
   ws.addEventListener("error", () => ws.close());
 }
 
-// --- EifelOS FM Radio & GPS Local Station Discovery ---
-const carplayAudio = document.getElementById("carplay-audio");
-let carplayStallTimer = null;
-let carplayVolSaveTimer = null;
-
-function clearCarPlayStallTimer() {
-  if (carplayStallTimer !== null) {
-    clearTimeout(carplayStallTimer);
-    carplayStallTimer = null;
-  }
-}
-
-function getAllKnownCarPlayStations() {
-  const cp = state.carplay;
-  return [
-    ...(cp.presets || []),
-    ...(cp.favorites || []),
-    ...(cp.nearby || []),
-    ...(cp.searchResults || []),
-  ];
-}
-
-function findCarPlayStationById(id) {
-  if (!id) return null;
-  return getAllKnownCarPlayStations().find((s) => s && s.id === id) || null;
-}
-
-function isCarPlayFavorite(st) {
-  if (!st) return false;
-  const favs = state.carplay.favorites || [];
-  const u = String(st.stream_url || "").toLowerCase();
-  return favs.some((f) => f.id === st.id || (u && String(f.stream_url || "").toLowerCase() === u));
-}
-
-function getActiveCarPlayList() {
-  const cp = state.carplay;
-  if (cp.tab === "nearby") return cp.nearby || [];
-  if (cp.tab === "search") return cp.searchResults || [];
-  if (cp.tab === "saved") return cp.favorites || [];
-  return cp.presets || [];
-}
-
-function applyCarPlayVolume() {
-  if (!carplayAudio) return;
-  const cp = state.carplay;
-  const vol = cp.muted ? 0 : Math.max(0, Math.min(1, Number(cp.config?.volume ?? 0.55)));
-  const duck = state.gpsVoiceDucking ? 0.25 : 1.0;
-  carplayAudio.volume = vol * duck;
-}
-
-function applyCarPlaySnapshot(snap) {
-  if (!snap || typeof snap !== "object") return;
-  const cp = state.carplay;
-  if (Array.isArray(snap.presets)) cp.presets = snap.presets;
-  if (Array.isArray(snap.favorites)) cp.favorites = snap.favorites;
-  if (snap.config && typeof snap.config === "object") {
-    cp.config = { ...cp.config, ...snap.config };
-  }
-  if (snap.gps && typeof snap.gps === "object") {
-    cp.gps = { ...cp.gps, ...snap.gps };
-  }
-  if (!cp.current) {
-    const saved = findCarPlayStationById(cp.config?.last_station_id);
-    cp.current = saved || (cp.favorites && cp.favorites[0]) || (cp.presets && cp.presets[0]) || null;
-  }
-  applyCarPlayVolume();
-  syncCarPlayGameFocus();
-}
-
-function stopCarPlayAudio(markPausedByGame) {
-  clearCarPlayStallTimer();
-  const cp = state.carplay;
-  if (carplayAudio) {
-    try {
-      carplayAudio.pause();
-      carplayAudio.removeAttribute("src");
-      carplayAudio.load();
-    } catch {}
-  }
-  if (markPausedByGame) {
-    cp.pausedByGameFocus = true;
-    cp.status = "auto_paused";
-    cp.statusNote = "Paused while away from Eifel Free Roam";
-  } else {
-    cp.pausedByGameFocus = false;
-    cp.userWantsPlay = false;
-    cp.status = "paused";
-    cp.statusNote = "";
-  }
-  renderCarPlay();
-}
-
-function startCarPlayStream(url, isFallback) {
-  const cp = state.carplay;
-  if (!carplayAudio || !url) return;
-  clearCarPlayStallTimer();
-  cp.status = "buffering";
-  cp.statusNote = isFallback ? "Trying backup stream…" : "Tuning stream…";
-  applyCarPlayVolume();
-  try {
-    carplayAudio.src = url;
-    carplayAudio.load();
-  } catch {
-    cp.status = "error";
-    cp.statusNote = "Invalid stream URL";
-    cp.userWantsPlay = false;
-    renderCarPlay();
-    return;
-  }
-  renderCarPlay();
-
-  carplayStallTimer = setTimeout(() => {
-    carplayStallTimer = null;
-    if (cp.status !== "buffering" || !cp.userWantsPlay || cp.pausedByGameFocus) return;
-    if (!cp.triedFallback && cp.current?.fallback_url) {
-      cp.triedFallback = true;
-      startCarPlayStream(cp.current.fallback_url, true);
-    } else {
-      cp.status = "error";
-      cp.statusNote = "Stream timed out — tap Play to retry";
-      cp.userWantsPlay = false;
-      renderCarPlay();
-    }
-  }, 8500);
-
-  const playPromise = carplayAudio.play();
-  if (playPromise && typeof playPromise.catch === "function") {
-    playPromise.catch((err) => {
-      if (!cp.userWantsPlay || cp.pausedByGameFocus) return;
-      if (err && err.name === "NotAllowedError") {
-        clearCarPlayStallTimer();
-        cp.status = "paused";
-        cp.userWantsPlay = false;
-        cp.statusNote = `Press ${state.hotkeys.mouse} and tap Play once to unlock audio`;
-        showNotif("FM Radio Audio", `Press ${state.hotkeys.mouse} and tap Play once to enable audio.`, "♫", 3400);
-        renderCarPlay();
-      } else if (!cp.triedFallback && cp.current?.fallback_url) {
-        cp.triedFallback = true;
-        startCarPlayStream(cp.current.fallback_url, true);
-      } else {
-        clearCarPlayStallTimer();
-        cp.status = "error";
-        cp.statusNote = "Unable to connect — try another station";
-        cp.userWantsPlay = false;
-        renderCarPlay();
-      }
-    });
-  }
-}
-
-function tuneCarPlayStation(station, autoPlay = true) {
-  if (!station || !station.stream_url) return;
-  const cp = state.carplay;
-  cp.current = { ...station };
-  cp.triedFallback = false;
-  cp.statusNote = "";
-  cp.config.last_station_id = station.id;
-  apiReq("POST", "/api/carplay/config", { last_station_id: station.id }).catch(() => {});
-
-  if (autoPlay) {
-    cp.userWantsPlay = true;
-    cp.pausedByGameFocus = false;
-    const gameOk = !isShell || state.overlayGameActive !== false;
-    if (cp.config.auto_pause_outside_game && !gameOk) {
-      stopCarPlayAudio(true);
-      return;
-    }
-    startCarPlayStream(station.stream_url, false);
-  } else {
-    renderCarPlay();
-  }
-}
-
-function toggleCarPlayPlayback() {
-  const cp = state.carplay;
-  if (cp.status === "playing" || cp.status === "buffering") {
-    stopCarPlayAudio(false);
-    return;
-  }
-  const target = cp.current || (cp.favorites && cp.favorites[0]) || (cp.presets && cp.presets[0]);
-  if (!target) {
-    showNotif("FM Radio", "No stations loaded yet.", "♫", 2400);
-    return;
-  }
-  tuneCarPlayStation(target, true);
-}
-
-function stepCarPlayStation(delta) {
-  const cp = state.carplay;
-  let list = getActiveCarPlayList();
-  if (!list.length) list = cp.presets || [];
-  if (!list.length) return;
-  const curId = cp.current?.id;
-  let idx = list.findIndex((s) => s.id === curId);
-  if (idx < 0) idx = delta > 0 ? 0 : list.length - 1;
-  else idx = (idx + delta + list.length) % list.length;
-  tuneCarPlayStation(list[idx], true);
-}
-
-function syncCarPlayGameFocus() {
-  const cp = state.carplay;
-  if (!isShell) return;
-  const gameOk = state.overlayGameActive !== false;
-  if (!gameOk) cancelGpsVoice();
-  if (cp.config?.auto_pause_outside_game && !gameOk) {
-    if (cp.userWantsPlay && !cp.pausedByGameFocus) {
-      stopCarPlayAudio(true);
-    }
-  } else if (cp.pausedByGameFocus && cp.userWantsPlay && cp.current) {
-    cp.pausedByGameFocus = false;
-    startCarPlayStream(cp.current.stream_url, false);
-  }
-}
-
-async function syncCarPlayNearby() {
-  const cp = state.carplay;
-  if (cp.nearbyLoading) return;
-  cp.nearbyLoading = true;
-  renderCarPlay();
-  try {
-    const res = await apiReq("GET", "/api/carplay/nearby?radius_km=65");
-    cp.nearby = Array.isArray(res.stations) ? res.stations : [];
-    cp.nearbyLoaded = true;
-    const rad = Math.round(Number(res.radius_km || 65));
-    const tag = res.live_gps ? "Near Car GPS" : "Near Nürburg";
-    cp.nearbyMeta = res.error
-      ? `Offline — ${cp.nearby.length} Eifel FM presets`
-      : `${tag} (${rad} km) · ${cp.nearby.length} stations`;
-    if (typeof res.lat === "number" && typeof res.lon === "number") {
-      cp.gps = { lat: res.lat, lon: res.lon, live: Boolean(res.live_gps) };
-    }
-  } catch (err) {
-    cp.nearbyMeta = err.message || "Nearby sync failed";
-  } finally {
-    cp.nearbyLoading = false;
-    renderCarPlay();
-  }
-}
-
-async function runCarPlaySearch(rawQuery) {
-  const cp = state.carplay;
-  const q = String(rawQuery || "").trim();
-  cp.searchQuery = q;
-  if (!q) {
-    cp.searchResults = [];
-    cp.searchPlace = null;
-    cp.searchError = "";
-    renderCarPlay();
-    return;
-  }
-  cp.searchLoading = true;
-  cp.searchError = "";
-  renderCarPlay();
-  try {
-    const res = await apiReq("GET", `/api/carplay/search?q=${encodeURIComponent(q)}&geocode=1`);
-    cp.searchResults = Array.isArray(res.stations) ? res.stations : [];
-    cp.searchPlace = res.place || null;
-    cp.searchError = res.error || "";
-  } catch (err) {
-    cp.searchResults = [];
-    cp.searchPlace = null;
-    cp.searchError = err.message || "Search failed";
-  } finally {
-    cp.searchLoading = false;
-    renderCarPlay();
-  }
-}
-
-async function toggleCarPlayFavorite(station) {
-  if (!station || !station.stream_url) return;
-  const fav = isCarPlayFavorite(station);
-  try {
-    if (fav) {
-      const existing = (state.carplay.favorites || []).find(
-        (f) => f.id === station.id || String(f.stream_url || "").toLowerCase() === String(station.stream_url || "").toLowerCase()
-      );
-      const delId = existing ? existing.id : station.id;
-      const res = await apiReq("DELETE", `/api/carplay/favorites/${encodeURIComponent(delId)}`);
-      if (res.carplay) applyCarPlaySnapshot(res.carplay);
-      showNotif("FM Radio", `Removed ${station.name}`, "☆", 2200);
-    } else {
-      const res = await apiReq("POST", "/api/carplay/favorites", station);
-      if (res.carplay) applyCarPlaySnapshot(res.carplay);
-      showNotif("FM Radio Saved", `${station.name} added to Saved`, "★", 2200);
-    }
-    renderCarPlay();
-  } catch (err) {
-    showNotif("FM Radio", err.message || "Could not update favorite", "!", 2600, "warn");
-  }
-}
-
-async function saveCustomCarPlayStation() {
-  const nameIn = document.getElementById("cp-custom-name");
-  const urlIn = document.getElementById("cp-custom-url");
-  const name = String(nameIn?.value || "").trim();
-  const url = String(urlIn?.value || "").trim();
-  if (!name || (!url.startsWith("https://") && !url.startsWith("http://"))) {
-    showNotif("Custom Stream", "Enter a station name and https:// stream URL.", "!", 2800, "warn");
-    return;
-  }
-  try {
-    const res = await apiReq("POST", "/api/carplay/favorites", {
-      name,
-      stream_url: url,
-      freq: "WEB",
-      city: "Custom",
-      genre: "Custom Stream",
-      accent: "#a855f7",
-      source: "custom",
-    });
-    if (res.carplay) applyCarPlaySnapshot(res.carplay);
-    if (nameIn) nameIn.value = "";
-    if (urlIn) urlIn.value = "";
-    state.carplay.customOpen = false;
-    state.carplay.tab = "saved";
-    if (res.station) tuneCarPlayStation(res.station, true);
-    else renderCarPlay();
-  } catch (err) {
-    showNotif("Custom Stream", err.message || "Could not save stream", "!", 2800, "warn");
-  }
-}
-
-function syncCarPlayVolumeControls() {
-  const cp = state.carplay;
-  const volPct = Math.round((cp.muted ? 0 : Number(cp.config?.volume ?? 0.55)) * 100);
-  const icon = cp.muted || volPct === 0 ? "🔇" : volPct < 45 ? "🔉" : "🔊";
-  for (const sid of ["cp-vol-slider", "cpm-vol-slider"]) {
-    const sl = document.getElementById(sid);
-    if (sl && document.activeElement !== sl) sl.value = String(volPct);
-  }
-  for (const pid of ["cp-vol-pct", "cpm-vol-pct"]) {
-    const el = document.getElementById(pid);
-    if (el) el.textContent = `${volPct}%`;
-  }
-  for (const mid of ["cp-mute-btn", "cpm-mute-btn"]) {
-    const btn = document.getElementById(mid);
-    if (btn) btn.textContent = icon;
-  }
-}
-
-function setCarPlayVolumeFromPct(rawPct) {
-  const pct = Math.max(0, Math.min(100, Number(rawPct) || 0));
-  const vol = Math.round(pct) / 100;
-  state.carplay.muted = pct === 0;
-  state.carplay.config.volume = vol;
-  applyCarPlayVolume();
-  syncCarPlayVolumeControls();
-  if (carplayVolSaveTimer !== null) clearTimeout(carplayVolSaveTimer);
-  carplayVolSaveTimer = setTimeout(() => {
-    carplayVolSaveTimer = null;
-    apiReq("POST", "/api/carplay/config", { volume: vol }).catch(() => {});
-  }, 260);
-}
-
-function toggleCarPlayMute() {
-  state.carplay.muted = !state.carplay.muted;
-  if (!state.carplay.muted && Number(state.carplay.config?.volume ?? 0) <= 0) {
-    state.carplay.config.volume = 0.5;
-    apiReq("POST", "/api/carplay/config", { volume: 0.5 }).catch(() => {});
-  }
-  applyCarPlayVolume();
-  syncCarPlayVolumeControls();
-}
-
-function renderCarPlay() {
-  const cp = state.carplay;
-  const st = cp.current || (cp.presets && cp.presets[0]) || null;
-  const isPlaying = cp.status === "playing";
-  const isBuf = cp.status === "buffering";
-  const isAutoPaused = cp.status === "auto_paused";
-  const isErr = cp.status === "error";
-
-  // 1. Home Screen Mini Player Bar
-  const miniBar = document.getElementById("home-carplay-bar");
-  const cpmTitle = document.getElementById("cpm-title");
-  const cpmSub = document.getElementById("cpm-sub");
-  const cpmPlay = document.getElementById("cpm-play-btn");
-  if (miniBar) miniBar.classList.toggle("playing", isPlaying);
-  if (cpmTitle) cpmTitle.textContent = st ? st.name : "FM Radio";
-  if (cpmSub) {
-    if (isPlaying) {
-      const freqPart = st?.freq ? `${st.freq} · ` : "";
-      cpmSub.textContent = `${freqPart}${st?.city || st?.genre || "LIVE"}`;
-    } else if (isBuf) {
-      cpmSub.textContent = "Tuning live stream…";
-    } else if (isAutoPaused) {
-      cpmSub.textContent = "Auto-paused off-game";
-    } else if (isErr) {
-      cpmSub.textContent = cp.statusNote || "Signal lost · Tap to retry";
-    } else {
-      cpmSub.textContent = st ? `${st.freq || "FM"} · Tap ▶ to listen` : "Eifel FM · Local GPS Sync";
-    }
-  }
-  if (cpmPlay) cpmPlay.textContent = isPlaying || isBuf ? "⏸" : "▶";
-
-  // 2. CarPlay Screen Header & Now Playing Card
-  const pill = document.getElementById("cp-status-pill");
-  if (pill) {
-    pill.classList.remove("live", "buffering", "error");
-    if (isPlaying) {
-      pill.textContent = "ON AIR";
-      pill.classList.add("live");
-    } else if (isBuf) {
-      pill.textContent = "TUNING";
-      pill.classList.add("buffering");
-    } else if (isAutoPaused) {
-      pill.textContent = "AUTO-PAUSE";
-      pill.classList.add("buffering");
-    } else if (isErr) {
-      pill.textContent = "NO SIGNAL";
-      pill.classList.add("error");
-    } else {
-      pill.textContent = cp.status === "paused" ? "PAUSED" : "STANDBY";
-    }
-  }
-
-  const nowCard = document.getElementById("cp-now-card");
-  if (nowCard) {
-    nowCard.classList.toggle("playing", isPlaying);
-    const accent = st?.accent || "#0ea5e9";
-    nowCard.style.setProperty("--cp-glow", `${accent}44`);
-  }
-  const freqEl = document.getElementById("cp-freq-badge");
-  const locEl = document.getElementById("cp-loc-badge");
-  const favBtn = document.getElementById("cp-fav-btn");
-  const nameEl = document.getElementById("cp-now-name");
-  const subEl = document.getElementById("cp-now-sub");
-  const playBtn = document.getElementById("cp-play-btn");
-  if (freqEl) freqEl.textContent = st?.freq || "FM";
-  if (locEl) {
-    const locParts = [];
-    if (st?.city) locParts.push(st.city);
-    if (typeof st?.distance_km === "number") locParts.push(`${st.distance_km.toFixed(0)} km`);
-    locEl.textContent = locParts.join(" · ") || "Eifel";
-  }
-  if (favBtn) {
-    const saved = isCarPlayFavorite(st);
-    favBtn.textContent = saved ? "★" : "☆";
-    favBtn.classList.toggle("saved", saved);
-  }
-  if (nameEl) nameEl.textContent = st ? st.name : "Select a Station";
-  if (subEl) {
-    subEl.textContent = cp.statusNote
-      ? cp.statusNote
-      : st
-      ? `${st.genre || "Live Radio"}${isPlaying ? " · Streaming live" : " · Ready to tune"}`
-      : "Pick Eifel FM, Nearby GPS, or Search";
-  }
-  if (playBtn) playBtn.textContent = isPlaying || isBuf ? "⏸" : "▶";
-
-  syncCarPlayVolumeControls();
-
-  const apBtn = document.getElementById("cp-autopause-btn");
-  if (apBtn) {
-    const on = Boolean(cp.config?.auto_pause_outside_game);
-    apBtn.textContent = `Auto-Pause: ${on ? "ON" : "OFF"}`;
-    apBtn.classList.toggle("on", on);
-  }
-  const gpsChip = document.getElementById("cp-gps-chip");
-  if (gpsChip) {
-    gpsChip.textContent = cp.gps?.live
-      ? `GPS · ${Number(cp.gps.lat).toFixed(3)}N, ${Number(cp.gps.lon).toFixed(3)}E`
-      : "GPS · Nürburg (Eifel)";
-  }
-
-  // 3. Tabs & Contextual Sub-Bars
-  document.querySelectorAll(".cp-tab").forEach((b) => {
-    b.classList.toggle("active", b.dataset.cpTab === cp.tab);
-  });
-  const nearBar = document.getElementById("cp-nearby-bar");
-  const nearInfo = document.getElementById("cp-nearby-info");
-  const nearBtn = document.getElementById("cp-nearby-sync-btn");
-  if (nearBar) nearBar.classList.toggle("hidden", cp.tab !== "nearby");
-  if (nearInfo) nearInfo.textContent = cp.nearbyLoading ? "Scanning nearby transmitters…" : cp.nearbyMeta || "Tap Sync GPS for local stations";
-  if (nearBtn) nearBtn.disabled = cp.nearbyLoading;
-
-  const searchBar = document.getElementById("cp-search-bar");
-  const searchHint = document.getElementById("cp-search-hint");
-  const customForm = document.getElementById("cp-custom-form");
-  if (searchBar) searchBar.classList.toggle("hidden", cp.tab !== "search");
-  if (customForm) customForm.classList.toggle("hidden", !cp.customOpen);
-  if (searchHint) {
-    if (cp.searchLoading) searchHint.textContent = `Searching "${cp.searchQuery}"…`;
-    else if (cp.searchError) searchHint.textContent = cp.searchError;
-    else if (cp.searchPlace) searchHint.textContent = `Local GPS match: ${cp.searchPlace.label}${cp.searchPlace.country_code ? `, ${cp.searchPlace.country_code}` : ""}`;
-    else searchHint.textContent = "Try your city, ZIP, or a genre (e.g. Austin, Köln, Rock)";
-  }
-
-  // 4. Station List
-  const listEl = document.getElementById("cp-station-list");
-  if (!listEl) return;
-  listEl.innerHTML = "";
-  const items = getActiveCarPlayList();
-  if (!items.length) {
-    const empty = document.createElement("div");
-    empty.className = "mini-empty";
-    if (cp.tab === "nearby") {
-      empty.textContent = cp.nearbyLoading ? "Scanning live radio towers near your car…" : "Tap Sync GPS to discover stations around your position.";
-    } else if (cp.tab === "search") {
-      empty.textContent = cp.searchLoading
-        ? "Searching global & local stations…"
-        : cp.searchQuery
-        ? `No playable HTTPS streams matched "${cp.searchQuery}". Try another city or genre.`
-        : "Enter your city, ZIP code, station name, or genre above.";
-    } else if (cp.tab === "saved") {
-      empty.textContent = "Tap ☆ on any station to save it here for quick tuning.";
-    } else {
-      empty.textContent = "Loading Eifel FM stations…";
-    }
-    listEl.appendChild(empty);
-    return;
-  }
-
-  for (const item of items) {
-    const active = Boolean(cp.current && cp.current.id === item.id);
-    const saved = isCarPlayFavorite(item);
-    const row = document.createElement("div");
-    row.className = `cp-st-row${active ? " active" : ""}`;
-
-    const mainBtn = document.createElement("button");
-    mainBtn.className = "cp-st-main nav-item";
-    const freq = document.createElement("span");
-    freq.className = "cp-st-freq";
-    freq.style.setProperty("--st-accent", item.accent || "#38bdf8");
-    freq.textContent = item.freq || "FM";
-
-    const body = document.createElement("div");
-    body.className = "cp-st-body";
-    const nm = document.createElement("div");
-    nm.className = "cp-st-name";
-    nm.textContent = active && isPlaying ? `♫ ${item.name}` : item.name;
-    const sub = document.createElement("div");
-    sub.className = "cp-st-sub";
-    const meta = [];
-    if (typeof item.distance_km === "number") meta.push(`${item.distance_km.toFixed(0)} km`);
-    if (item.city) meta.push(item.city);
-    if (item.genre) meta.push(item.genre);
-    sub.textContent = meta.join(" · ") || "Live Stream";
-    body.append(nm, sub);
-
-    mainBtn.append(freq, body);
-    mainBtn.addEventListener("click", () => {
-      if (active && (isPlaying || isBuf)) stopCarPlayAudio(false);
-      else tuneCarPlayStation(item, true);
-    });
-
-    const fBtn = document.createElement("button");
-    fBtn.className = `cp-st-fav${saved ? " saved" : ""}`;
-    fBtn.title = saved ? "Remove from Saved" : "Save Station";
-    fBtn.textContent = saved ? "★" : "☆";
-    fBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      toggleCarPlayFavorite(item);
-    });
-
-    row.append(mainBtn, fBtn);
-    listEl.appendChild(row);
-  }
-  if (state.screen === "carplay") renderFocus();
-}
-
-function bindCarPlayEvents() {
-  if (carplayAudio) {
-    carplayAudio.addEventListener("playing", () => {
-      clearCarPlayStallTimer();
-      const cp = state.carplay;
-      if (!cp.userWantsPlay || cp.pausedByGameFocus) return;
-      cp.status = "playing";
-      cp.statusNote = "";
-      renderCarPlay();
-    });
-    carplayAudio.addEventListener("waiting", () => {
-      const cp = state.carplay;
-      if (!cp.userWantsPlay || cp.pausedByGameFocus) return;
-      cp.status = "buffering";
-      cp.statusNote = "Buffering…";
-      renderCarPlay();
-    });
-    carplayAudio.addEventListener("error", () => {
-      const cp = state.carplay;
-      if (!cp.userWantsPlay || cp.pausedByGameFocus) return;
-      if (!cp.triedFallback && cp.current?.fallback_url) {
-        cp.triedFallback = true;
-        startCarPlayStream(cp.current.fallback_url, true);
-        return;
-      }
-      clearCarPlayStallTimer();
-      cp.status = "error";
-      cp.statusNote = "Stream unavailable — try another station";
-      cp.userWantsPlay = false;
-      renderCarPlay();
-    });
-  }
-
-  document.getElementById("cpm-play-btn")?.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    toggleCarPlayPlayback();
-  });
-  document.getElementById("cpm-next-btn")?.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    stepCarPlayStation(1);
-  });
-  document.getElementById("cp-play-btn")?.addEventListener("click", toggleCarPlayPlayback);
-  document.getElementById("cp-prev-btn")?.addEventListener("click", () => stepCarPlayStation(-1));
-  document.getElementById("cp-next-btn")?.addEventListener("click", () => stepCarPlayStation(1));
-  document.getElementById("cp-fav-btn")?.addEventListener("click", () => {
-    if (state.carplay.current) toggleCarPlayFavorite(state.carplay.current);
-  });
-  document.getElementById("cp-mute-btn")?.addEventListener("click", toggleCarPlayMute);
-  document.getElementById("cpm-mute-btn")?.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    toggleCarPlayMute();
-  });
-  document.getElementById("cp-vol-slider")?.addEventListener("input", (ev) => {
-    setCarPlayVolumeFromPct(ev.target.value);
-  });
-  document.getElementById("cpm-vol-slider")?.addEventListener("input", (ev) => {
-    ev.stopPropagation();
-    setCarPlayVolumeFromPct(ev.target.value);
-  });
-  document.getElementById("cp-autopause-btn")?.addEventListener("click", () => {
-    const nextVal = !Boolean(state.carplay.config?.auto_pause_outside_game);
-    state.carplay.config.auto_pause_outside_game = nextVal;
-    apiReq("POST", "/api/carplay/config", { auto_pause_outside_game: nextVal }).catch(() => {});
-    syncCarPlayGameFocus();
-    renderCarPlay();
-  });
-  document.querySelectorAll(".cp-tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const tab = btn.dataset.cpTab || "eifel";
-      state.carplay.tab = tab;
-      state.focusIndex = 0;
-      renderCarPlay();
-      if (tab === "nearby" && !state.carplay.nearbyLoaded && !state.carplay.nearbyLoading) {
-        syncCarPlayNearby();
-      }
-    });
-  });
-  document.getElementById("cp-nearby-sync-btn")?.addEventListener("click", syncCarPlayNearby);
-  document.getElementById("cp-search-go-btn")?.addEventListener("click", () => {
-    const inp = document.getElementById("cp-search-input");
-    runCarPlaySearch(inp?.value || "");
-  });
-  document.getElementById("cp-search-input")?.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") {
-      ev.preventDefault();
-      runCarPlaySearch(ev.target.value || "");
-    }
-  });
-  document.getElementById("cp-custom-toggle-btn")?.addEventListener("click", () => {
-    state.carplay.customOpen = !state.carplay.customOpen;
-    renderCarPlay();
-  });
-  document.getElementById("cp-custom-save-btn")?.addEventListener("click", saveCustomCarPlayStation);
-}
-
+bindSpeedTrapControls();
+bindGpsVoiceControls();
 bindCarPlayEvents();
-openScreen("home");
+openScreen("home", { instant: true });
 renderEconomy();
 renderGarage();
 renderContracts();

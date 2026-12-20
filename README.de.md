@@ -4,7 +4,7 @@
 
 Eine Karriere für den Eifel Free Roam in **Assetto Corsa EVO**: ein Smartphone auf deinem Bildschirm mit Kurieraufträgen, Fahrgästen, Garage, Bankkonto und Navi. Diese Ausgabe ergänzt Stammgäste, eine Autoversicherung und eine deutsche Fassung.
 
-> **Inoffizielle erweiterte Version von [EifelRP](https://github.com/stralec/EifelRP) von stralec**, auf Basis von v0.2.0. Das meiste hier stammt von dort. Probleme mit dieser Ausgabe bitte [hier melden](https://github.com/wurstkuchl-dev/EifelRP/issues), nicht beim Autor des Originals.
+> **Inoffizielle erweiterte Version von [EifelRP](https://github.com/stralec/EifelRP) von stralec**, auf Basis von v0.3.0. Das meiste hier stammt von dort. Probleme mit dieser Ausgabe bitte [hier melden](https://github.com/wurstkuchl-dev/EifelRP/issues), nicht beim Autor des Originals.
 
 ![Das Handy: Startseite, Karte, EifelBank mit Versicherung und Einstellungen](docs/phone-de.png)
 
@@ -21,7 +21,7 @@ Eine Karriere für den Eifel Free Roam in **Assetto Corsa EVO**: ein Smartphone 
 | **Nur einmal starten** | Startet nicht, solange schon ein EifelRP läuft, auch nicht neben dem Original. |
 | **VR (experimentell)** | Karte und Handy im Headset über OpenKneeboard. Noch nicht im Headset getestet. [Einrichtung](INSTALL.de.md#vr-mit-openkneeboard-experimentell) |
 
-**Behoben gegenüber v0.2.0:** Sonderaufträge, die für Autos der Klassen 4 und 5 gesperrt waren, und das abgeschnittene Handy bei einer Windows-Skalierung über 100 %.
+**Behoben gegenüber v0.3.0:** das abgeschnittene Handy bei einer Windows-Skalierung über 100 %.
 
 Stammgäste und Versicherung lassen sich unter **Einstellungen** einzeln ausschalten.
 

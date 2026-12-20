@@ -14,6 +14,7 @@ import asyncio
 import base64
 from dataclasses import dataclass
 import errno
+import gzip
 import hashlib
 import json
 import mimetypes
@@ -53,9 +54,18 @@ RouteHandler = Callable[[HttpRequest, dict[str, str]], Awaitable[tuple[int, Any]
 
 
 class WebSocketClient:
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        *,
+        query: dict[str, list[str]] | None = None,
+        peer: Any = None,
+    ) -> None:
         self.reader = reader
         self.writer = writer
+        self.query: dict[str, list[str]] = query or {}
+        self.peer = peer
         self.closed = False
         self._send_lock = asyncio.Lock()
 
@@ -69,8 +79,8 @@ class WebSocketClient:
                 return
             try:
                 self.writer.write(frame)
-                await self.writer.drain()
-            except (ConnectionError, OSError):
+                await asyncio.wait_for(self.writer.drain(), timeout=3.0)
+            except (asyncio.TimeoutError, ConnectionError, OSError):
                 self.closed = True
 
     async def send_json(self, obj: Any) -> None:
@@ -170,6 +180,7 @@ class LocalAppServer:
         self.clients: set[WebSocketClient] = set()
         self._routes: list[tuple[str, list[str], RouteHandler]] = []
         self._server: asyncio.AbstractServer | None = None
+        self._rebind_lock: asyncio.Lock | None = None
 
     def add_route(self, method: str, pattern: str, handler: RouteHandler) -> None:
         """Register a route such as ('PUT', '/api/pois/{id}', handler)."""
@@ -219,14 +230,79 @@ class LocalAppServer:
         assert last_exc is not None
         raise last_exc
 
+    async def _bind_with_retry(self, host: str, port: int) -> asyncio.AbstractServer:
+        """Bind a listening TCP socket, briefly retrying while Windows IOCP releases a closed listener."""
+        delays = (0.02, 0.04, 0.06, 0.08, 0.12, 0.16)
+        last_exc: OSError | None = None
+        for attempt in range(len(delays) + 1):
+            try:
+                return await asyncio.start_server(self._handle_client, host, port)
+            except OSError as exc:
+                last_exc = exc
+                winerr = getattr(exc, "winerror", None)
+                retryable = exc.errno in (errno.EADDRINUSE, errno.EACCES) or winerr in (10048, 10013)
+                if not retryable or attempt >= len(delays):
+                    raise
+                await asyncio.sleep(delays[attempt])
+        assert last_exc is not None
+        raise last_exc
+
+    async def rebind_host(self, new_host: str) -> tuple[str, int]:
+        """Switch listening interface live (e.g. 127.0.0.1 <-> 0.0.0.0) without dropping active clients.
+
+        Important (Python 3.12+): `Server.wait_closed()` blocks until EVERY active client
+        socket closes — which would self-deadlock when called from inside an HTTP route
+        (POST /api/lan/toggle) or while live /ws overlay clients remain connected. Calling
+        `close()` alone releases the listening socket immediately while letting the current
+        HTTP response and live WebSocket streams keep running uninterrupted.
+        """
+        if self._rebind_lock is None:
+            self._rebind_lock = asyncio.Lock()
+        async with self._rebind_lock:
+            target = str(new_host or "127.0.0.1").strip()
+            if target == self.host and self._server is not None:
+                return self.host, self.port
+            prev_host = self.host
+            prev_server = self._server
+            if prev_server is not None:
+                prev_server.close()
+                self._server = None
+                # Yield to let Windows ProactorEventLoop finish cancelling pending AcceptEx
+                await asyncio.sleep(0.02)
+            try:
+                self._server = await self._bind_with_retry(target, self.port)
+                sock = self._server.sockets[0] if self._server.sockets else None
+                if sock is not None:
+                    self.port = int(sock.getsockname()[1])
+                self.host = target
+                return self.host, self.port
+            except OSError:
+                # Roll back cleanly onto the previous host so EifelRP never loses its listener
+                try:
+                    self._server = await self._bind_with_retry(prev_host, self.port)
+                    self.host = prev_host
+                except OSError:
+                    pass
+                raise
+
     async def stop(self) -> None:
         for client in list(self.clients):
             await client.close()
         self.clients.clear()
         if self._server is not None:
             self._server.close()
-            await self._server.wait_closed()
+            try:
+                await asyncio.wait_for(self._server.wait_closed(), timeout=1.5)
+            except (asyncio.TimeoutError, OSError):
+                pass
             self._server = None
+
+    def has_shell_client(self) -> bool:
+        """Return True when a desktop PC overlay shell (?shell=1) is connected over WebSocket."""
+        return any(
+            not c.closed and "1" in (c.query.get("shell") or [])
+            for c in list(self.clients)
+        )
 
     async def broadcast_json(self, obj: Any) -> None:
         if not self.clients:
@@ -276,10 +352,10 @@ class LocalAppServer:
         if (
             method == "GET"
             and path == "/ws"
-            and headers.get("upgrade", "").lower() == "websocket"
+            and "websocket" in headers.get("upgrade", "").lower()
             and "sec-websocket-key" in headers
         ):
-            await self._handle_websocket(reader, writer, headers["sec-websocket-key"])
+            await self._handle_websocket(reader, writer, headers["sec-websocket-key"], query=query)
             return
 
         # Read HTTP request body if present
@@ -299,18 +375,36 @@ class LocalAppServer:
             await self._send_response(writer, 204, b"", "text/plain")
             return
 
+        accept_gzip = "gzip" in headers.get("accept-encoding", "").lower()
+
         # Dynamic API route
         match = self._match_route(method, path)
         if match is not None:
             handler, params = match
             try:
                 status, payload = await handler(req, params)
+                if isinstance(payload, tuple) and len(payload) == 2 and payload[0] == "__gzip__":
+                    raw_gz = bytes(payload[1])
+                    await self._send_response(
+                        writer,
+                        status,
+                        raw_gz,
+                        "application/json; charset=utf-8",
+                        content_encoding="gzip",
+                    )
+                    return
                 body_bytes = (
                     payload
                     if isinstance(payload, (bytes, bytearray))
                     else json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 )
-                await self._send_response(writer, status, bytes(body_bytes), "application/json; charset=utf-8")
+                await self._send_response(
+                    writer,
+                    status,
+                    bytes(body_bytes),
+                    "application/json; charset=utf-8",
+                    allow_gzip=accept_gzip,
+                )
             except ValueError as exc:
                 err_bytes = json.dumps({"error": str(exc)}).encode("utf-8")
                 await self._send_response(writer, 400, err_bytes, "application/json; charset=utf-8")
@@ -321,7 +415,7 @@ class LocalAppServer:
 
         # Static frontend asset serving
         if method in ("GET", "HEAD"):
-            await self._serve_static(writer, path, head_only=(method == "HEAD"))
+            await self._serve_static(writer, path, head_only=(method == "HEAD"), allow_gzip=accept_gzip)
             return
 
         await self._send_response(
@@ -329,7 +423,12 @@ class LocalAppServer:
         )
 
     async def _handle_websocket(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, ws_key: str
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        ws_key: str,
+        *,
+        query: dict[str, list[str]] | None = None,
     ) -> None:
         accept_raw = hashlib.sha1((ws_key + WS_GUID).encode("ascii")).digest()
         accept_b64 = base64.b64encode(accept_raw).decode("ascii")
@@ -342,11 +441,20 @@ class LocalAppServer:
         writer.write(handshake.encode("ascii"))
         await writer.drain()
 
-        client = WebSocketClient(reader, writer)
-        self.clients.add(client)
+        peer = writer.get_extra_info("peername")
+        peer_ip = str(peer[0]) if isinstance(peer, (tuple, list)) and peer else ""
+        is_remote = bool(peer_ip and peer_ip not in ("127.0.0.1", "::1"))
+        is_shell_ws = "1" in ((query or {}).get("shell") or [])
+        client = WebSocketClient(reader, writer, query=query, peer=peer)
         try:
+            if is_remote:
+                print(f"[LAN] Phone WebSocket connected from {peer_ip}", flush=True)
             if self.on_ws_connect is not None:
                 await self.on_ws_connect(client)
+            if not client.closed:
+                self.clients.add(client)
+                if is_shell_ws:
+                    await self.broadcast_json({"type": "audio_host_state", "has_shell": True})
 
             while not client.closed:
                 frame = await _read_ws_frame(reader)
@@ -364,12 +472,25 @@ class LocalAppServer:
                             await self.on_ws_message(client, msg)
                     except (UnicodeDecodeError, json.JSONDecodeError):
                         pass
+        except Exception as exc:
+            if is_remote:
+                print(f"[LAN] Phone WebSocket error ({peer_ip}): {exc}", flush=True)
         finally:
             self.clients.discard(client)
             await client.close()
+            if is_shell_ws and self.clients:
+                await self.broadcast_json(
+                    {"type": "audio_host_state", "has_shell": self.has_shell_client()}
+                )
+            if is_remote:
+                print(f"[LAN] Phone WebSocket disconnected ({peer_ip})", flush=True)
 
     async def _serve_static(
-        self, writer: asyncio.StreamWriter, url_path: str, head_only: bool = False
+        self,
+        writer: asyncio.StreamWriter,
+        url_path: str,
+        head_only: bool = False,
+        allow_gzip: bool = False,
     ) -> None:
         rel = "index.html" if url_path in ("/", "") else url_path.lstrip("/")
         target = (self.static_dir / rel).resolve()
@@ -378,15 +499,28 @@ class LocalAppServer:
             return
 
         ctype, _ = mimetypes.guess_type(str(target))
-        if target.suffix.lower() == ".ogg":
+        ext = target.suffix.lower()
+        if ext == ".ogg":
             ctype = "audio/ogg"
+        elif ext in (".js", ".mjs"):
+            ctype = "application/javascript"
+        elif ext == ".css":
+            ctype = "text/css"
         if not ctype:
             ctype = "application/octet-stream"
         if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
             ctype += "; charset=utf-8"
 
         data = target.read_bytes()
-        await self._send_response(writer, 200, b"" if head_only else data, ctype, content_length=len(data))
+        compressible = ext in (".html", ".css", ".js", ".mjs", ".json", ".svg")
+        await self._send_response(
+            writer,
+            200,
+            b"" if head_only else data,
+            ctype,
+            content_length=len(data),
+            allow_gzip=(allow_gzip and compressible and not head_only),
+        )
 
     async def _send_response(
         self,
@@ -395,12 +529,22 @@ class LocalAppServer:
         body: bytes,
         content_type: str,
         content_length: int | None = None,
+        allow_gzip: bool = False,
+        content_encoding: str | None = None,
     ) -> None:
         reason = STATUS_TEXT.get(status, "OK")
-        clen = len(body) if content_length is None else content_length
+        enc = content_encoding
+        out_body = body
+        if enc is None and allow_gzip and len(body) >= 16384:
+            out_body = gzip.compress(body, compresslevel=5)
+            enc = "gzip"
+            content_length = len(out_body)
+        clen = len(out_body) if content_length is None else content_length
+        enc_line = f"Content-Encoding: {enc}\r\n" if enc else ""
         header = (
             f"HTTP/1.1 {status} {reason}\r\n"
             f"Content-Type: {content_type}\r\n"
+            f"{enc_line}"
             f"Content-Length: {clen}\r\n"
             "Cache-Control: no-store\r\n"
             "Access-Control-Allow-Origin: *\r\n"
@@ -409,13 +553,13 @@ class LocalAppServer:
             "Connection: close\r\n\r\n"
         )
         try:
-            writer.write(header.encode("ascii") + body)
-            await writer.drain()
-        except (ConnectionError, OSError):
+            writer.write(header.encode("ascii") + out_body)
+            await asyncio.wait_for(writer.drain(), timeout=12.0)
+        except (asyncio.TimeoutError, ConnectionError, OSError):
             pass
         finally:
             try:
                 writer.close()
-                await writer.wait_closed()
-            except (ConnectionError, OSError):
+                await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
+            except (asyncio.TimeoutError, ConnectionError, OSError):
                 pass

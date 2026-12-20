@@ -27,6 +27,7 @@ from pathlib import Path
 import threading
 from typing import Any
 
+from backend.eifel_vectors import BUILTIN_PLACES
 from backend.seed_pois import latlon_to_ace_xz
 
 # Realistic paved-road cost multipliers (balanced so long routes prefer B/L
@@ -38,6 +39,7 @@ ROAD_CLASSES: list[tuple[str, float]] = [
 ]
 MIN_ROAD_FACTOR = 0.78
 ONEWAY_REVERSE_MULT = 4.8
+ONEWAY_SLIP_RAMP_MULT = 1.15
 ROUNDABOUT_REVERSE_MULT = 50.0
 UNPAVED_MULT = 2.6
 PRIVATE_ACCESS_MULT = 4.0
@@ -77,6 +79,9 @@ class EifelRoadRouter:
         self._edge_class: dict[tuple[int, int], int] = {}
         self._oneway_fwd: set[tuple[int, int]] = set()
         self._roundabout_nodes: set[int] = set()
+        self._node_rb_comp: dict[int, int] = {}
+        self._rb_comps: list[dict[str, Any]] = []
+        self._places_xz: list[tuple[str, float, float, float]] = []  # (name, x, z, radius_m)
         self._seg_cell = 60.0
         self.bridge_tunnel_edges: int = 0
         self.abutment_links: int = 0
@@ -351,6 +356,19 @@ class EifelRoadRouter:
                 elif (sv, su) in cw_pairs:
                     segments[s_idx] = (su, sv, ff, max(rf, 1.0) * ROUNDABOUT_REVERSE_MULT, slay)
 
+        # Penalize non-roundabout one-way highway slip ramps slightly (1.15x) so A* stays on the
+        # main two-way Bundesstraße overpass instead of exiting down a slip ramp & re-entering to
+        # shave a few meters off a highway curve, while keeping ramps far faster than local detours.
+        for u_ow in range(len(adj)):
+            row = adj[u_ow]
+            for idx_e, (nbr, old_w, old_d) in enumerate(row):
+                if (u_ow, nbr) not in oneway_fwd or (nbr, u_ow) in oneway_fwd:
+                    continue
+                if u_ow in rb_nodes and nbr in rb_nodes:
+                    continue
+                if edge_class.get((u_ow, nbr), 9) in (0, 1):
+                    row[idx_e] = (nbr, old_w * ONEWAY_SLIP_RAMP_MULT, old_d)
+
         # Stitch the unmapped Nordschleife Touristenfahrten / Devil's Diner parking lot
         # driveway spine onto the south roundabout entrance stub (3961.2, 4817.8) so cars
         # exiting anywhere in the parking lot enter the roundabout legally CCW instead of
@@ -399,6 +417,25 @@ class EifelRoadRouter:
             ):
                 _add_lot_edge(a_id, b_id)
 
+        # Also stitch the unmapped North exit of the Devil's Diner / Touristenfahrten roundabout
+        # (access driveway to Ticketverkauf Touristenfahrten & North overflow lot, present in
+        # real life & ACE 0.10 but omitted from OpenFreeMap road vectors) so CCW roundabout exit
+        # counts match the real 4-arm roundabout (ENE=1st, Ticketverkauf=2nd, SW Nürburg=3rd).
+        tf_north_rb: int | None = None
+        tf_north_d = 8.0
+        for idx_n in rb_nodes:
+            d_nr = math.hypot(nodes_x[idx_n] - 3954.8, nodes_z[idx_n] - 4789.9)
+            if d_nr < tf_north_d:
+                tf_north_d = d_nr
+                tf_north_rb = idx_n
+        if tf_north_rb is not None:
+            n_ticket_1 = get_node(3956.0, 4771.0, 0)
+            n_ticket_2 = get_node(3974.0, 4752.0, 0)
+            for a_id, b_id in ((tf_north_rb, n_ticket_1), (n_ticket_1, n_ticket_2)):
+                d_ab = math.hypot(nodes_x[b_id] - nodes_x[a_id], nodes_z[b_id] - nodes_z[a_id])
+                if d_ab > 0.1:
+                    add_road_seg(a_id, b_id, d_ab, 1.65, 1.65, cls_rank=2)
+
         self._nodes_x = nodes_x
         self._nodes_z = nodes_z
         self._nodes_layer = nodes_layer
@@ -408,8 +445,251 @@ class EifelRoadRouter:
         self._edge_class = edge_class
         self._oneway_fwd = oneway_fwd
         self._roundabout_nodes = rb_nodes
+        self._node_rb_comp, self._rb_comps = self._build_roundabout_exits(
+            nodes_x, nodes_z, adj, oneway_fwd, rb_nodes
+        )
+        self._places_xz = self._build_places_index(data.get("places") or [])
         self.bridge_tunnel_edges = bt_edges
         self.abutment_links = abutment_links
+
+    @staticmethod
+    def _build_roundabout_exits(
+        nodes_x: list[float],
+        nodes_z: list[float],
+        adj: list[list[tuple[int, float, float]]],
+        oneway_fwd: set[tuple[int, int]],
+        rb_nodes: set[int],
+    ) -> tuple[dict[int, int], list[dict[str, Any]]]:
+        """Group roundabout ring nodes into components and cluster their physical exits.
+
+        Evaluating exits against the whole roundabout component (in strict CCW angular order)
+        prevents off-by-one counts when A* traverses a ring chord that bypasses an interior-
+        stitched exit node (e.g. Historisches Fahrerlager B258 / Meuspath), avoids collapsing
+        distinct arms on compact roundabouts (<14 m apart), and filters stitched one-way
+        entry ramps and micro dead-end stubs.
+        """
+        seen: set[int] = set()
+        node_to_comp: dict[int, int] = {}
+        comps: list[dict[str, Any]] = []
+
+        for start in sorted(rb_nodes):
+            if start in seen:
+                continue
+            comp: set[int] = set()
+            stack = [start]
+            seen.add(start)
+            while stack:
+                u = stack.pop()
+                comp.add(u)
+                for v, _w, _d in adj[u]:
+                    if v in rb_nodes and v not in seen:
+                        seen.add(v)
+                        stack.append(v)
+
+            cid = len(comps)
+            for u in comp:
+                node_to_comp[u] = cid
+            cx = sum(nodes_x[u] for u in comp) / len(comp)
+            cz = sum(nodes_z[u] for u in comp) / len(comp)
+
+            cands: list[tuple[float, int, int, int, tuple[float, float]]] = []
+            for u in sorted(comp):
+                for v, _w, d in adj[u]:
+                    if v in comp:
+                        continue
+                    # Skip directly incoming one-way entry ramps
+                    if (v, u) in oneway_fwd and (u, v) not in oneway_fwd:
+                        continue
+                    # Inspect external continuations from `v` to reject micro dead-end stubs (<8 m)
+                    # and strictly-incoming one-way entry ramps stitched onto the ring via Pass A.
+                    ext_nbrs = [w for w, _xw, _xd in adj[v] if w not in comp]
+                    if not ext_nbrs and d < 8.0:
+                        continue
+                    if ext_nbrs and not any(
+                        not ((w, v) in oneway_fwd and (v, w) not in oneway_fwd)
+                        for w in ext_nbrs
+                    ):
+                        continue
+                    # Walk up to 2 legal hops away from the ring for a stable continuation tip & heading
+                    cur, prev = v, u
+                    for _ in range(2):
+                        legal_nxts = [
+                            w
+                            for w, _xw, _xd in adj[cur]
+                            if w != prev
+                            and w not in comp
+                            and not ((w, cur) in oneway_fwd and (cur, w) not in oneway_fwd)
+                        ]
+                        if len(legal_nxts) != 1:
+                            break
+                        prev, cur = cur, legal_nxts[0]
+                    vec = (
+                        _unit_vec(nodes_x[cur] - nodes_x[u], nodes_z[cur] - nodes_z[u])
+                        or _unit_vec(nodes_x[v] - nodes_x[u], nodes_z[v] - nodes_z[u])
+                        or (1.0, 0.0)
+                    )
+                    rad_deg = math.degrees(math.atan2(nodes_z[u] - cz, nodes_x[u] - cx))
+                    cands.append((rad_deg, u, v, cur, vec))
+
+            clusters: list[dict[str, Any]] = []
+            for rad_deg, u, v, tip, vec in cands:
+                merged = False
+                for cl in clusters:
+                    if v in cl["arm_nodes"] or tip in cl["tips"]:
+                        cl["items"].append((rad_deg, u, v, tip, vec))
+                        cl["ring_nodes"].add(u)
+                        cl["arm_nodes"].add(v)
+                        cl["tips"].add(tip)
+                        merged = True
+                        break
+                    for c_rad, _cu, _cv, _ctip, c_vec in cl["items"]:
+                        ang_diff = abs((rad_deg - c_rad + 180.0) % 360.0 - 180.0)
+                        if ang_diff < 25.0 and (vec[0] * c_vec[0] + vec[1] * c_vec[1]) > 0.58:
+                            cl["items"].append((rad_deg, u, v, tip, vec))
+                            cl["ring_nodes"].add(u)
+                            cl["arm_nodes"].add(v)
+                            cl["tips"].add(tip)
+                            merged = True
+                            break
+                    if merged:
+                        break
+                if not merged:
+                    clusters.append(
+                        {
+                            "items": [(rad_deg, u, v, tip, vec)],
+                            "ring_nodes": {u},
+                            "arm_nodes": {v},
+                            "tips": {tip},
+                        }
+                    )
+
+            exits: list[dict[str, Any]] = []
+            for cl in clusters:
+                sx_r = sum(math.cos(math.radians(it[0])) for it in cl["items"])
+                sz_r = sum(math.sin(math.radians(it[0])) for it in cl["items"])
+                mean_rad = math.degrees(math.atan2(sz_r, sx_r))
+                vx = sum(it[4][0] for it in cl["items"])
+                vz = sum(it[4][1] for it in cl["items"])
+                mvec = _unit_vec(vx, vz) or cl["items"][0][4]
+                rep_u = cl["items"][0][1]
+                exits.append(
+                    {
+                        "rad_deg": mean_rad,
+                        "out_vec": mvec,
+                        "ring_nodes": cl["ring_nodes"],
+                        "arm_nodes": cl["arm_nodes"],
+                        "pos": (nodes_x[rep_u], nodes_z[rep_u]),
+                    }
+                )
+            # Order CCW around center (decreasing atan2 in ACE +X East, +Z South)
+            exits.sort(key=lambda e: -e["rad_deg"])
+            comps.append({"cx": cx, "cz": cz, "nodes": comp, "exits": exits})
+
+        return node_to_comp, comps
+
+    @staticmethod
+    def _build_places_index(raw_places: list[dict[str, Any]]) -> list[tuple[str, float, float, float]]:
+        """Build deduplicated (name, x, z, radius_m) list for built-up Eifel villages/towns."""
+        radius_by_kind = {"town": 580.0, "village": 400.0}
+        seen: set[str] = set()
+        out: list[tuple[str, float, float, float]] = []
+        for src in (BUILTIN_PLACES, raw_places):
+            for p in src:
+                name = str(p.get("name") or "").strip()
+                if not name:
+                    continue
+                key = name.lower()
+                if key in seen:
+                    continue
+                kind = str(p.get("kind") or "village").lower()
+                if kind not in radius_by_kind:
+                    continue
+                try:
+                    lat = float(p["lat"])
+                    lon = float(p["lon"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                px, pz = latlon_to_ace_xz(lat, lon)
+                seen.add(key)
+                out.append((name, px, pz, radius_by_kind[kind]))
+        return out
+
+    def get_road_speed_limit(self, x: float, z: float) -> dict[str, Any]:
+        """Return realistic German StVO road speed limit at ACE world (x, z).
+
+        - Built-up towns/villages/hamlets (Innerorts): 50 km/h
+        - Local residential / industrial side streets: 50 km/h
+        - Open country roads (Bundesstraße / Landstraße, Außerorts): 100 km/h
+        """
+        if not self._ensure_loaded():
+            return {
+                "limit_kmh": 100,
+                "unrestricted": False,
+                "source": "highway",
+                "zone_name": "Eifel Road",
+            }
+
+        best_place: tuple[str, float] | None = None
+        for pname, px, pz, pradius in self._places_xz:
+            d = math.hypot(x - px, z - pz)
+            if d <= pradius and (best_place is None or d < best_place[1]):
+                best_place = (pname, d)
+        if best_place is not None:
+            return {
+                "limit_kmh": 50,
+                "unrestricted": False,
+                "source": "village",
+                "zone_name": best_place[0],
+            }
+
+        cx = int(math.floor(x / self._seg_cell))
+        cz = int(math.floor(z / self._seg_cell))
+        best_d = 45.0
+        best_cls = -1
+        nx, nz = self._nodes_x, self._nodes_z
+        segs = self._segments
+        grid = self._seg_grid
+        ecls = self._edge_class
+        for dx in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                for idx in grid.get((cx + dx, cz + dz), ()):
+                    u, v, _, _, _ = segs[idx]
+                    ux, uz, vx, vz = nx[u], nz[u], nx[v], nz[v]
+                    abx, abz = vx - ux, vz - uz
+                    ab2 = abx * abx + abz * abz
+                    t = max(0.0, min(1.0, ((x - ux) * abx + (z - uz) * abz) / ab2)) if ab2 > 1e-6 else 0.0
+                    d = math.hypot(x - (ux + t * abx), z - (uz + t * abz))
+                    if d < best_d:
+                        best_d = d
+                        best_cls = ecls.get((u, v), ecls.get((v, u), -1))
+
+        if best_cls == 2 and best_d <= 45.0:
+            return {
+                "limit_kmh": 50,
+                "unrestricted": False,
+                "source": "local",
+                "zone_name": "Local Road",
+            }
+        if best_cls == 0:
+            return {
+                "limit_kmh": 100,
+                "unrestricted": False,
+                "source": "highway",
+                "zone_name": "Bundesstraße",
+            }
+        if best_cls == 1:
+            return {
+                "limit_kmh": 100,
+                "unrestricted": False,
+                "source": "highway",
+                "zone_name": "Landstraße",
+            }
+        return {
+            "limit_kmh": 100,
+            "unrestricted": False,
+            "source": "highway",
+            "zone_name": "Eifel Road",
+        }
 
     @staticmethod
     def _detect_roundabout_nodes(
@@ -881,8 +1161,17 @@ class EifelRoadRouter:
             # Verified ACE world axes (+X East, +Z South): positive angle = RIGHT, negative = LEFT
             return math.degrees(math.atan2(v1[0] * v2[1] - v1[1] * v2[0], v1[0] * v2[0] + v1[1] * v2[1]))
 
-        def _classify_turn(ang: float, has_fork_alt: bool, cls_changed: bool = False) -> tuple[str, str, str, str] | None:
+        def _classify_turn(
+            ang: float,
+            has_fork_alt: bool,
+            cls_changed: bool = False,
+            is_ramp_exit: bool = False,
+        ) -> tuple[str, str, str, str] | None:
             a = abs(ang)
+            if is_ramp_exit and a < 34.0:
+                if ang >= 0:
+                    return ("keep_right", "↗", "Keep right", "keep right")
+                return ("keep_left", "↖", "Keep left", "keep left")
             if a < 22.0:
                 return None
             if a < 34.0:
@@ -922,54 +1211,112 @@ class EifelRoadRouter:
                 while j + 1 < n_len and nids[j + 1] in rb_nodes:
                     j += 1
                 if j > i:
+                    u_in = nids[i]
+                    u_out = nids[j]
                     prev_arm = nids[i - 1] if i > 0 else -1
                     next_arm = nids[j + 1] if j + 1 < n_len else -1
-                    counted_exits: list[tuple[float, float]] = []
-                    last_exit_k = -1
-                    last_exit_vec: tuple[float, float] | None = None
-                    for k in range(i, j + 1):
-                        rk = nids[k]
-                        for nbr, _w, _d in adj[rk]:
-                            if nbr in rb_nodes or nbr == prev_arm:
-                                continue
-                            # Skip strictly incoming one-way slip roads entering the roundabout
-                            if (nbr, rk) in ow_fwd and (rk, nbr) not in ow_fwd:
-                                continue
-                            # If the route starts directly on the ring (no prior arm), skip
-                            # an entrance spoke right behind the car's starting position.
-                            if i == 0 and k == i:
-                                to_car = _unit_vec(sx - nx[rk], sz - nz[rk])
-                                to_nbr = _unit_vec(nx[nbr] - nx[rk], nz[nbr] - nz[rk])
-                                if to_car is not None and to_nbr is not None and (
-                                    to_car[0] * to_nbr[0] + to_car[1] * to_nbr[1]
-                                ) >= 0.35:
-                                    continue
-                            ex_x, ex_z = nx[rk], nz[rk]
-                            if any(math.hypot(ex_x - px, ex_z - pz) < 14.0 for px, pz in counted_exits):
-                                continue
-                            counted_exits.append((ex_x, ex_z))
-                            last_exit_k = k
-                            last_exit_vec = _unit_vec(nx[nbr] - ex_x, nz[nbr] - ex_z)
-                            if k == j and nbr == next_arm:
-                                break
-                    # If the route exits the roundabout directly into an off-road lot/POI
-                    # (so the chain terminates on the ring itself), count that exit too —
-                    # unless the destination lies right along the exit spoke we just counted.
-                    if j == n_len - 1 and (not counted_exits or last_exit_k < j):
-                        ex_x, ex_z = nx[nids[j]], nz[nids[j]]
-                        if not counted_exits:
-                            counted_exits.append((ex_x, ex_z))
+                    cid = self._node_rb_comp.get(u_in)
+                    comp = self._rb_comps[cid] if (cid is not None and cid < len(self._rb_comps)) else None
+
+                    if comp is not None and comp["exits"]:
+                        cx_rb = comp["cx"]
+                        cz_rb = comp["cz"]
+                        exits_rb = comp["exits"]
+                        ang_in = math.degrees(math.atan2(nz[u_in] - cz_rb, nx[u_in] - cx_rb))
+
+                        # Identify entry arm cluster if entering on a two-way arm (or starting
+                        # directly on the ring right in front of an entrance spoke).
+                        entry_idx: int | None = None
+                        if prev_arm != -1:
+                            for idx_e, ex in enumerate(exits_rb):
+                                if prev_arm in ex["arm_nodes"]:
+                                    entry_idx = idx_e
+                                    break
+                        elif i == 0:
+                            to_car = _unit_vec(sx - nx[u_in], sz - nz[u_in])
+                            if to_car is not None:
+                                for idx_e, ex in enumerate(exits_rb):
+                                    if u_in in ex["ring_nodes"] and (
+                                        to_car[0] * ex["out_vec"][0] + to_car[1] * ex["out_vec"][1]
+                                    ) >= 0.35:
+                                        entry_idx = idx_e
+                                        break
+
+                        if next_arm != -1:
+                            exit_idx: int | None = None
+                            for idx_e, ex in enumerate(exits_rb):
+                                if next_arm in ex["arm_nodes"] and u_out in ex["ring_nodes"]:
+                                    exit_idx = idx_e
+                                    break
+                            if exit_idx is None:
+                                for idx_e, ex in enumerate(exits_rb):
+                                    if next_arm in ex["arm_nodes"]:
+                                        exit_idx = idx_e
+                                        break
+
+                            if exit_idx is not None:
+                                if entry_idx is not None and exit_idx == entry_idx:
+                                    # Full 360-degree U-turn back out the entry arm
+                                    raw_exit_num = len(exits_rb)
+                                else:
+                                    sweep_out = (ang_in - exits_rb[exit_idx]["rad_deg"]) % 360.0
+                                    if sweep_out > 350.0 and u_in in exits_rb[exit_idx]["ring_nodes"]:
+                                        sweep_out = 0.0
+                                    raw_exit_num = 1 + sum(
+                                        1
+                                        for idx_e, ex in enumerate(exits_rb)
+                                        if idx_e != exit_idx
+                                        and idx_e != entry_idx
+                                        and ((ang_in - ex["rad_deg"]) % 360.0) < sweep_out
+                                    )
+                            else:
+                                ang_out = math.degrees(math.atan2(nz[u_out] - cz_rb, nx[u_out] - cx_rb))
+                                sweep_out = (ang_in - ang_out) % 360.0
+                                raw_exit_num = 1 + sum(
+                                    1
+                                    for idx_e, ex in enumerate(exits_rb)
+                                    if idx_e != entry_idx
+                                    and ((ang_in - ex["rad_deg"]) % 360.0) < sweep_out
+                                )
                         else:
-                            lx, lz = counted_exits[-1]
-                            dest_v = _unit_vec(tx - lx, tz - lz)
-                            same_spoke = (
-                                last_exit_vec is not None
-                                and dest_v is not None
-                                and (last_exit_vec[0] * dest_v[0] + last_exit_vec[1] * dest_v[1]) >= 0.32
+                            # Route terminates directly on the roundabout ring (off-road POI/lot)
+                            ang_out = math.degrees(math.atan2(nz[u_out] - cz_rb, nx[u_out] - cx_rb))
+                            sweep_out = (ang_in - ang_out) % 360.0
+                            passed = sorted(
+                                (
+                                    ((ang_in - ex["rad_deg"]) % 360.0, ex)
+                                    for idx_e, ex in enumerate(exits_rb)
+                                    if idx_e != entry_idx
+                                    and ((ang_in - ex["rad_deg"]) % 360.0) <= sweep_out + 8.0
+                                ),
+                                key=lambda pair: pair[0],
                             )
-                            if not same_spoke and math.hypot(tx - lx, tz - lz) >= 14.0:
-                                counted_exits.append((ex_x, ex_z))
-                    exit_num = max(1, min(6, len(counted_exits) if counted_exits else 1))
+                            raw_exit_num = len(passed)
+                            if not passed:
+                                raw_exit_num = 1
+                            else:
+                                last_sw, last_ex = passed[-1]
+                                lx, lz = last_ex["pos"]
+                                dest_v = _unit_vec(tx - lx, tz - lz)
+                                same_spoke = (
+                                    dest_v is not None
+                                    and (
+                                        last_ex["out_vec"][0] * dest_v[0]
+                                        + last_ex["out_vec"][1] * dest_v[1]
+                                    )
+                                    >= 0.32
+                                )
+                                if (
+                                    u_out not in last_ex["ring_nodes"]
+                                    and (sweep_out - last_sw) >= 22.0
+                                    and not same_spoke
+                                    and math.hypot(tx - lx, tz - lz) >= 14.0
+                                ):
+                                    raw_exit_num += 1
+                    else:
+                        raw_exit_num = 1
+
+                    exit_num = max(1, min(6, raw_exit_num))
                     in_v = _dir_before(i, span_m=26.0) if i > 0 else None
                     out_v = _dir_after(j, span_m=26.0) if j < n_len - 1 else None
                     net_ang = _signed_deg(in_v, out_v) if (in_v is not None and out_v is not None) else 0.0
@@ -1026,19 +1373,42 @@ class EifelRoadRouter:
                 )
 
                 if is_junction or is_backtrack or is_sharp_local_corner:
-                    # Check whether a gentle fork (22..34 deg) has a real competing forward branch
+                    # Check whether a gentle fork (22..34 deg) has a real competing forward branch,
+                    # OR whether the route leaves a two-way highway onto a shallow one-way exit ramp.
                     has_fork_alt = False
-                    if deg >= 3 and 22.0 <= abs(ang) < 34.0:
+                    is_ramp_exit = False
+                    ramp_sep_ang = ang
+                    in_ow = (nids[i - 1], u) in ow_fwd and (u, nids[i - 1]) not in ow_fwd
+                    out_ow = (u, nids[i + 1]) in ow_fwd and (nids[i + 1], u) not in ow_fwd
+                    cand_ramp = (
+                        deg >= 3
+                        and (not in_ow)
+                        and out_ow
+                        and (u not in rb_nodes)
+                        and (nids[i + 1] not in rb_nodes)
+                        and out_short is not None
+                    )
+                    if deg >= 3 and (22.0 <= abs(ang) < 34.0 or cand_ramp):
                         for nbr, _w, _d in adj[u]:
                             if nbr == nids[i - 1] or nbr == nids[i + 1]:
                                 continue
                             if (nbr, u) in ow_fwd and (u, nbr) not in ow_fwd:
                                 continue
                             alt_v = _unit_vec(nx[nbr] - nx[u], nz[nbr] - nz[u])
-                            if alt_v is not None and (in_med[0] * alt_v[0] + in_med[1] * alt_v[1]) >= 0.45:
+                            if alt_v is None:
+                                continue
+                            fwd_dot = in_med[0] * alt_v[0] + in_med[1] * alt_v[1]
+                            if 22.0 <= abs(ang) < 34.0 and fwd_dot >= 0.45:
                                 has_fork_alt = True
-                                break
-                    if abs(ang) >= 22.0 and (abs(ang) >= 34.0 or has_fork_alt or cls_changed or is_sharp_local_corner):
+                            if cand_ramp and fwd_dot >= 0.60 and (u, nbr) not in ow_fwd:
+                                sep = _signed_deg(alt_v, out_short)
+                                if abs(sep) >= 9.0:
+                                    is_ramp_exit = True
+                                    has_fork_alt = True
+                                    ramp_sep_ang = sep
+                    if is_ramp_exit or (
+                        abs(ang) >= 22.0 and (abs(ang) >= 34.0 or has_fork_alt or cls_changed or is_sharp_local_corner)
+                    ):
                         # Guard against calling a wide smooth bend a U-turn unless truly reversing
                         if abs(ang) >= 152.0 and not is_backtrack and abs(ang_short) < 115.0:
                             ang = math.copysign(130.0, ang)
@@ -1050,10 +1420,11 @@ class EifelRoadRouter:
                                 "z": round(nz[u], 1),
                                 "dist_m": cum_d[i],
                                 "kind": "turn",
-                                "angle": ang,
+                                "angle": ramp_sep_ang if (is_ramp_exit and abs(ang) < 34.0) else ang,
                                 "exit_num": None,
                                 "has_fork_alt": has_fork_alt,
                                 "cls_changed": cls_changed,
+                                "is_ramp_exit": is_ramp_exit,
                             }
                         )
             i += 1
@@ -1072,6 +1443,7 @@ class EifelRoadRouter:
                 merged[-1]["idx_end"] = ev["idx_end"]
                 merged[-1]["has_fork_alt"] = merged[-1]["has_fork_alt"] or ev["has_fork_alt"]
                 merged[-1]["cls_changed"] = merged[-1].get("cls_changed", False) or ev.get("cls_changed", False)
+                merged[-1]["is_ramp_exit"] = merged[-1].get("is_ramp_exit", False) or ev.get("is_ramp_exit", False)
                 iv = _dir_before(merged[-1]["idx_start"], span_m=24.0)
                 ov = _dir_after(merged[-1]["idx_end"], span_m=24.0)
                 if iv is not None and ov is not None:
@@ -1128,6 +1500,7 @@ class EifelRoadRouter:
                     float(ev["angle"]),
                     bool(ev["has_fork_alt"]),
                     bool(ev.get("cls_changed", False)),
+                    bool(ev.get("is_ramp_exit", False)),
                 )
                 if cls is None:
                     continue

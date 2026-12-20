@@ -121,17 +121,41 @@ export class EvoVectorMap {
     this.fetching = false;
   }
 
-  draw(ctx, width, height, mapLayer, camX, camZ, pxPerMeter, mapNorthAngle) {
+  draw(ctx, width, height, mapLayer, camX, camZ, pxPerMeter, mapNorthAngle, opts = {}) {
     if (!this.ready) return false;
+
+    const centerX = Number.isFinite(opts.centerX) ? opts.centerX : width / 2;
+    const centerY = Number.isFinite(opts.centerY) ? opts.centerY : height / 2;
 
     const mpm = mapLayer._mercPerMeter();
     const pxPerMerc = pxPerMeter / mpm;
     const { mx: camMx, my: camMy } = mapLayer.aceToMerc(camX, camZ);
-    const halfDiag = (Math.hypot(width, height) * 0.56) / pxPerMerc;
-    const vMinMx = camMx - halfDiag;
-    const vMaxMx = camMx + halfDiag;
-    const vMinMy = camMy - halfDiag;
-    const vMaxMy = camMy + halfDiag;
+
+    // Exact rotated 4-corner Mercator viewport bounds for fast culling on tall 3D canvases
+    const cosA = Math.cos(mapNorthAngle);
+    const sinA = Math.sin(mapNorthAngle);
+    let vMinMx = Infinity;
+    let vMaxMx = -Infinity;
+    let vMinMy = Infinity;
+    let vMaxMy = -Infinity;
+    const corners = [
+      [0, 0],
+      [width, 0],
+      [width, height],
+      [0, height],
+    ];
+    for (let i = 0; i < 4; i++) {
+      const rx = corners[i][0] - centerX;
+      const ry = corners[i][1] - centerY;
+      const dxPx = rx * cosA + ry * sinA;
+      const dyPx = -rx * sinA + ry * cosA;
+      const mx = camMx + dxPx / pxPerMerc;
+      const my = camMy - dyPx / pxPerMerc;
+      if (mx < vMinMx) vMinMx = mx;
+      if (mx > vMaxMx) vMaxMx = mx;
+      if (my < vMinMy) vMinMy = my;
+      if (my > vMaxMy) vMaxMy = my;
+    }
 
     ctx.save();
     ctx.globalAlpha = mapLayer.config.opacity ?? 1.0;
@@ -139,7 +163,7 @@ export class EvoVectorMap {
     ctx.fillStyle = "#143320";
     ctx.fillRect(0, 0, width, height);
 
-    ctx.translate(width / 2, height / 2);
+    ctx.translate(centerX, centerY);
     ctx.rotate(mapNorthAngle);
 
     for (const ls of LAND_STYLES) {

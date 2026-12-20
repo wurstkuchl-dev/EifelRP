@@ -1374,6 +1374,8 @@ class ContractEngine:
                     {
                         "kind": "contract_failed",
                         "job_type": "taxi",
+                        "ride_style": str(active.get("ride_style") or "tourist"),
+                        "passenger_name": p_name,
                         "title": "NurbTaxi Aborted",
                         "message": f"{p_name} ended the run — {reason}",
                         "icon": "✕",
@@ -1917,6 +1919,7 @@ class ContractEngine:
                             done_msg += f" · Streak +{streak_pct}%"
 
                     completed_style = str(active.get("ride_style") or "")
+                    completed_guest = str(active.get("passenger_name") or "")
                     self.active = None
                     self.latest_live = None
                     self._last_live_ts = None
@@ -1927,7 +1930,16 @@ class ContractEngine:
                             "kind": "contract_completed",
                             "job_type": job_type,
                             "ride_style": completed_style,
+                            "passenger_name": completed_guest,
                             "amount": total_eur,
+                            "base_eur": base_eur,
+                            "clean_bonus_eur": clean_bonus,
+                            "time_bonus_eur": time_bonus,
+                            "clean": clean,
+                            "on_time": on_time,
+                            "stars": stars if (is_taxi or is_ride) else None,
+                            "btg_sec": btg if is_taxi else None,
+                            "car_model": car_model,
                             "title": done_title,
                             "message": done_msg,
                             "icon": "🏁" if is_taxi else ("★" if is_ride else "✓"),

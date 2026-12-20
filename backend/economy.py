@@ -4,8 +4,9 @@ EifelRP — Phase 2 Real-Time Economy Engine
 Consumes normalized read-only ACE 0.10 telemetry frames (at ~20 Hz) alongside
 the active POI cache and triggers:
   - Automated village/highway Blitzer speeding tickets using German radar
-    Toleranzabzug, tiered Bußgeldkatalog fines up to +70 km/h, and progressive
-    uncapped extreme-speed scaling (so 4x the limit is penalized far harder than 2x).
+    Toleranzabzug, balanced tiered fines (-15% vs innerorts Bußgeldkatalog:
+    €25–€595 up to +70 km/h), and progressive scaling above +70 km/h capped
+    at €750 max.
   - Station-scoped live fuel pump metering: while stopped inside a mapped `fuel`
     POI, watches ACE's real fuel increments triggered by the player's in-game
     INTERACT refill (e.g. +0.8 L per tap or continuous hold), displays a live
@@ -13,7 +14,7 @@ the active POI cache and triggers:
     charges and rejects instant single-tick > 5 L car-reset jumps).
   - Garage & Car Reset repair sync: tracks live car_damage[4] (past the 2.5 s
     spawn/car-swap grace window, ignoring ACE's pause/garage-menu zero frames)
-    and bills a fair capped fee (€2.50/pt, €50 min, €1,200 cap) whenever damage
+    and bills a fair capped fee (€2.13/pt, €42.50 min, €1,020 cap) whenever damage
     drops by >= 3.0 pts for 0.8 s — covering both REPAIR VEHICLE inside any
     garage POI and Esc -> Car Reset anywhere on the map.
   - Clean distance driven tracking and parked-in-zone detection (fuel/garage).
@@ -27,9 +28,11 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any
+from typing import Any, Callable
 
 from backend.database import EifelDatabase
+from backend.eifel_vectors import BUILTIN_PLACES
+from backend.seed_pois import latlon_to_ace_xz
 from backend.telemetry import is_eifel_free_roam
 
 SPAWN_GRACE_SEC = 2.5
@@ -53,32 +56,55 @@ HEAVY_WRECK_SPIKE_PTS = 40.0  # Single-incident damage spike that breaks a clean
 BLITZER_WARN_RADIUS_M = 320.0
 BLITZER_APPROACH_CHIRP_COOLDOWN_SEC = 18.0
 DEFAULT_BLITZER_GRACE_SEC = 4.0
+ROAD_LIMIT_HOLD_SEC = 1.1
 PARKED_SPEED_KMH = 2.5
+
+_BUILTIN_VILLAGE_ZONES: list[tuple[str, float, float, float]] = [
+    (
+        str(p["name"]),
+        *latlon_to_ace_xz(float(p["lat"]), float(p["lon"])),
+        580.0 if str(p.get("kind")) == "town" else 400.0,
+    )
+    for p in BUILTIN_PLACES
+]
+
+
+def _fallback_road_limit(x: float, z: float) -> dict[str, Any]:
+    """Offline fallback German StVO speed limit when no road graph is attached."""
+    best: tuple[str, float] | None = None
+    for name, px, pz, rad in _BUILTIN_VILLAGE_ZONES:
+        d = math.hypot(x - px, z - pz)
+        if d <= rad and (best is None or d < best[1]):
+            best = (name, d)
+    if best is not None:
+        return {"limit_kmh": 50, "unrestricted": False, "source": "village", "zone_name": best[0]}
+    return {"limit_kmh": 100, "unrestricted": False, "source": "highway", "zone_name": "Eifel Road"}
 CLEAN_KM_FLUSH = 0.25
 MAX_FLENSBURG_POINTS_PER_TICKET = 8
 
-# German innerorts Bußgeldkatalog tiers: (max_over_kmh, fine_eur, flensburg_points)
+# Balanced German innerorts Bußgeldkatalog tiers (-15%, rounded to €5):
+# (max_over_kmh, fine_eur, flensburg_points)
 GERMAN_FINE_TIERS: list[tuple[int, float, int]] = [
-    (10, 30.0, 0),
-    (15, 50.0, 0),
-    (20, 70.0, 0),
-    (25, 115.0, 1),
-    (30, 180.0, 1),
-    (40, 260.0, 2),
-    (50, 400.0, 2),
-    (60, 560.0, 2),
-    (70, 700.0, 2),
+    (10, 25.0, 0),
+    (15, 45.0, 0),
+    (20, 60.0, 0),
+    (25, 100.0, 1),
+    (30, 155.0, 1),
+    (40, 220.0, 2),
+    (50, 340.0, 2),
+    (60, 475.0, 2),
+    (70, 595.0, 2),
 ]
-MAX_TIER_FINE_EUR = 800.0
+EXTREME_BASE_FINE_EUR = 620.0
+MAX_BLITZER_FINE_EUR = 750.0
 MAX_TIER_POINTS = 2
 
 
 def compute_blitzer_penalty(speed_kmh: float, limit_kmh: int) -> dict[str, Any] | None:
     """Apply German Toleranzabzug and return progressive penalty details if over limit.
 
-    Matches the innerorts Bußgeldkatalog through +70 km/h (€30–€700), then escalates
-    quadratically above +70 km/h with no flat cap so 3x–4x+ the limit hurts far more
-    than 2x the limit.
+    Uses -15% balanced innerorts Bußgeldkatalog tiers through +70 km/h (€25–€595),
+    then climbs smoothly above +70 km/h up to a hard €750 maximum cap.
     """
     speed = max(0.0, float(speed_kmh))
     limit = max(10, int(limit_kmh))
@@ -100,8 +126,8 @@ def compute_blitzer_penalty(speed_kmh: float, limit_kmh: int) -> dict[str, Any] 
 
     if fine is None:
         extra = over_int - 70
-        raw_fine = MAX_TIER_FINE_EUR + (12.0 * extra) + (0.12 * extra * extra)
-        fine = float(round(raw_fine / 10.0) * 10.0)
+        raw_fine = EXTREME_BASE_FINE_EUR + (4.0 * extra)
+        fine = min(MAX_BLITZER_FINE_EUR, float(round(raw_fine / 5.0) * 5.0))
         points = max(MAX_TIER_POINTS, min(MAX_FLENSBURG_POINTS_PER_TICKET, int(math.floor(ratio))))
 
     return {
@@ -121,9 +147,9 @@ def compute_repair_cost(damage_pts: float, cfg: dict[str, Any]) -> float:
     dmg = max(0.0, float(damage_pts))
     if dmg < MIN_DAMAGE_REPAIR_PTS:
         return 0.0
-    rate = float(cfg.get("repair_cost_per_pct", 2.5))
-    min_eur = float(cfg.get("repair_min_eur", 50.0))
-    max_eur = float(cfg.get("repair_max_eur", 1200.0))
+    rate = float(cfg.get("repair_cost_per_pct", 2.13))
+    min_eur = float(cfg.get("repair_min_eur", 42.5))
+    max_eur = float(cfg.get("repair_max_eur", 1020.0))
     raw = round(dmg * rate, 0)
     return round(max(min_eur, min(max_eur, raw)), 2)
 
@@ -154,6 +180,7 @@ def _empty_live_status() -> dict[str, Any]:
     return {
         "nearby_blitzer": None,
         "pending_blitzer": None,
+        "road_limit": None,
         "active_zone": None,
         "fuel_pump": None,
         "est_repair_cost": 0.0,
@@ -193,6 +220,9 @@ class EconomyEngine:
         self._blitzer_chirp_cooldowns: dict[int, float] = {}
         self._pending_blitzer: dict[str, Any] | None = None
         self._pending_blitzer_last_ts: float | None = None
+        self._road_limit_cur: dict[str, Any] | None = None
+        self._road_limit_cand: dict[str, Any] | None = None
+        self._road_limit_cand_since: float = 0.0
         self.latest_status: dict[str, Any] = _empty_live_status()
 
     def _clear_repair_pending(self) -> None:
@@ -284,6 +314,9 @@ class EconomyEngine:
         self._clear_repair_pending()
         self._last_xyz = None
         self._pending_clean_m = 0.0
+        self._road_limit_cur = None
+        self._road_limit_cand = None
+        self._road_limit_cand_since = 0.0
         if clear_cooldowns:
             self._blitzer_cooldowns.clear()
         self.latest_status = _empty_live_status()
@@ -303,6 +336,9 @@ class EconomyEngine:
         self._clear_repair_pending()
         self._last_xyz = (x, z) if (abs(x) > 1e-2 or abs(z) > 1e-2) else None
         self._pending_clean_m = 0.0
+        self._road_limit_cur = None
+        self._road_limit_cand = None
+        self._road_limit_cand_since = 0.0
 
     @staticmethod
     def _nearest_poi(
@@ -323,6 +359,7 @@ class EconomyEngine:
         pois: list[dict[str, Any]],
         *,
         suppress_blitzer: bool = False,
+        road_limit_lookup: Callable[[float, float], dict[str, Any]] | None = None,
         now: float | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         ts = time.monotonic() if now is None else float(now)
@@ -404,6 +441,7 @@ class EconomyEngine:
         # --- Proximity scans: nearest Blitzer warning & parked service zone ---
         nearby_blitzer: dict[str, Any] | None = None
         best_cam_dist = BLITZER_WARN_RADIUS_M + 1.0
+        village_poi_limit: tuple[int, str, float] | None = None
         active_zone: dict[str, Any] | None = None
         best_zone_dist = 1e9
         inside_fuel_poi: dict[str, Any] | None = None
@@ -439,6 +477,7 @@ class EconomyEngine:
                     nearby_blitzer = {
                         "id": poi_id,
                         "name": str(poi["name"]),
+                        "clean_name": _clean_camera_name(str(poi["name"])),
                         "distance_m": int(round(dist)),
                         "speed_limit_kmh": limit,
                         "over_limit": speed_kmh > limit,
@@ -501,6 +540,12 @@ class EconomyEngine:
                                         "remaining_sec": grace_sec,
                                     }
                                 )
+
+            elif cat == "village":
+                raw_vlim = poi.get("speed_limit_kmh")
+                if raw_vlim is not None and dist <= radius:
+                    if village_poi_limit is None or dist < village_poi_limit[2]:
+                        village_poi_limit = (int(raw_vlim), str(poi["name"]), dist)
 
             elif cat in ("fuel", "garage"):
                 eff_r = max(radius, FUEL_PUMP_MIN_RADIUS_M) if cat == "fuel" else radius
@@ -569,6 +614,7 @@ class EconomyEngine:
                 pending_blitzer_out = {
                     "poi_id": int(pb["poi_id"]),
                     "camera_name": str(pb["camera_name"]),
+                    "clean_name": _clean_camera_name(str(pb["camera_name"])),
                     "speed_limit_kmh": limit,
                     "remaining_sec": round(float(pb["remaining_sec"]), 1),
                     "total_sec": float(pb["total_sec"]),
@@ -720,15 +766,101 @@ class EconomyEngine:
                         self._pending_clean_m = 0.0
             self._last_xyz = (x, z)
 
+        # Resolve live German StVO road speed limit (instant for cameras/track/POI zones;
+        # 1.1 s anti-flicker hold for ambient village <-> highway boundary crossings).
+        road_limit_out = self._resolve_road_limit(
+            x=x,
+            z=z,
+            ts=ts,
+            suppress_blitzer=suppress_blitzer,
+            pending_blitzer=pending_blitzer_out,
+            nearby_blitzer=nearby_blitzer,
+            village_poi_limit=village_poi_limit,
+            road_limit_lookup=road_limit_lookup,
+        )
+
         self.latest_status = {
             "nearby_blitzer": nearby_blitzer,
             "pending_blitzer": pending_blitzer_out,
+            "road_limit": road_limit_out,
             "active_zone": active_zone,
             "fuel_pump": fuel_pump,
             "est_repair_cost": compute_repair_cost(damage, cfg),
             "total_damage": round(damage, 1),
         }
         return events, dict(self.latest_status)
+
+    def _resolve_road_limit(
+        self,
+        *,
+        x: float,
+        z: float,
+        ts: float,
+        suppress_blitzer: bool,
+        pending_blitzer: dict[str, Any] | None,
+        nearby_blitzer: dict[str, Any] | None,
+        village_poi_limit: tuple[int, str, float] | None,
+        road_limit_lookup: Callable[[float, float], dict[str, Any]] | None,
+    ) -> dict[str, Any]:
+        instant: dict[str, Any] | None = None
+        if pending_blitzer is not None:
+            instant = {
+                "limit_kmh": int(pending_blitzer["speed_limit_kmh"]),
+                "unrestricted": False,
+                "source": "camera_grace",
+                "zone_name": str(pending_blitzer.get("clean_name") or _clean_camera_name(pending_blitzer["camera_name"])),
+            }
+        elif suppress_blitzer:
+            instant = {
+                "limit_kmh": None,
+                "unrestricted": True,
+                "source": "track",
+                "zone_name": "Nordschleife",
+            }
+        elif nearby_blitzer is not None:
+            instant = {
+                "limit_kmh": int(nearby_blitzer["speed_limit_kmh"]),
+                "unrestricted": False,
+                "source": "camera",
+                "zone_name": str(nearby_blitzer.get("clean_name") or _clean_camera_name(nearby_blitzer["name"])),
+            }
+        elif village_poi_limit is not None:
+            instant = {
+                "limit_kmh": int(village_poi_limit[0]),
+                "unrestricted": False,
+                "source": "village_poi",
+                "zone_name": str(village_poi_limit[1]),
+            }
+
+        if instant is not None:
+            self._road_limit_cur = instant
+            self._road_limit_cand = None
+            return dict(instant)
+
+        raw = road_limit_lookup(x, z) if callable(road_limit_lookup) else _fallback_road_limit(x, z)
+        cur = self._road_limit_cur
+        if cur is None or cur.get("source") in ("camera_grace", "track", "camera", "village_poi"):
+            self._road_limit_cur = dict(raw)
+            self._road_limit_cand = None
+            return dict(raw)
+
+        if cur.get("limit_kmh") == raw.get("limit_kmh") and cur.get("unrestricted") == raw.get("unrestricted"):
+            self._road_limit_cur = dict(raw)
+            self._road_limit_cand = None
+            return dict(raw)
+
+        cand = self._road_limit_cand
+        if cand is None or cand.get("limit_kmh") != raw.get("limit_kmh"):
+            self._road_limit_cand = dict(raw)
+            self._road_limit_cand_since = ts
+            return dict(cur)
+
+        if (ts - self._road_limit_cand_since) >= ROAD_LIMIT_HOLD_SEC:
+            self._road_limit_cur = dict(raw)
+            self._road_limit_cand = None
+            return dict(raw)
+
+        return dict(cur)
 
     def _issue_blitzer_ticket(
         self,

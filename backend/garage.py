@@ -3,9 +3,9 @@ EifelRP — Phase 4A Zero-to-Hero Virtual Garage & Dealership Engine
 ====================================================================
 Strictly external and read-only: tracks virtual car ownership in SQLite,
 matches live `driver.car_model` against owned entries (with 1-tap alias
-linking and custom-car purchasing for any ACE 0.10 variant not in the 64-car
-catalog), flushes per-car mileage & completed job counts, and enforces
-optional career ownership gating + tier payout multipliers on courier jobs.
+linking and custom-car purchasing for any future/modded ACE variant outside
+the 77-car catalog), flushes per-car mileage & completed job counts, and
+enforces Zero-to-Hero ownership gating + tier payout multipliers on jobs.
 """
 
 from __future__ import annotations
@@ -30,6 +30,9 @@ from backend.database import EifelDatabase
 from backend.telemetry import is_eifel_free_roam
 
 ODO_FLUSH_KM = 0.25
+TOP_SPEED_MAX_PLAUSIBLE_KMH = 520.0
+TOP_SPEED_FLUSH_STEP_KMH = 3.0
+CLEAN_KM_DAMAGE_SPIKE = 5.0
 
 
 def _enrich_owned(row: dict[str, Any], pi_overrides: dict[str, int] | None = None) -> dict[str, Any]:
@@ -65,14 +68,18 @@ def _extract_clock(telemetry: dict[str, Any] | None) -> str:
 class GarageEngine:
     """Manages owned vehicles, buy/sell/starter claims, and odometer tracking."""
 
-    def __init__(self, db: EifelDatabase) -> None:
+    def __init__(self, db: EifelDatabase, *, rental_lookup: Any = None) -> None:
         self.db = db
+        self._rental_lookup = rental_lookup
         self._cfg: dict[str, Any] = db.get_garage_config()
         self._pi_overrides: dict[str, int] = db.get_car_pi_overrides()
         self._owned: list[dict[str, Any]] = [_enrich_owned(r, self._pi_overrides) for r in db.list_garage_cars()]
         self._last_model: str = ""
         self._last_xyz: tuple[float, float] | None = None
         self._pending_m: float = 0.0
+        self._pending_clean_m: float = 0.0
+        self._pending_peak_speed: float = 0.0
+        self._last_damage: float | None = None
         self.latest_current: dict[str, Any] = self.resolve_model("")
 
     def _reload_owned(self) -> None:
@@ -125,11 +132,20 @@ class GarageEngine:
                         owned_car = car
                         break
 
+        active_rental = self._rental_lookup(raw) if (raw and callable(self._rental_lookup)) else None
+        is_rented = owned_car is None and isinstance(active_rental, dict)
+
         enforce = bool(self._cfg.get("enforce_garage", True))
         needs_starter = len(self._owned) == 0
         if not enforce:
             allowed = True
             reason = ""
+        elif is_rented:
+            allowed = False
+            reason = (
+                f"Track-only rental ({active_rental.get('car_name') or raw}) — "
+                "allowed on Nordschleife & Exam laps; switch to an owned car for street jobs."
+            )
         elif needs_starter:
             allowed = False
             reason = "Claim your free Tier 1 starter car in Garage first."
@@ -138,12 +154,12 @@ class GarageEngine:
             reason = "Load into Eifel Free Roam in an owned vehicle to take jobs."
         elif owned_car is None:
             allowed = False
-            reason = f"Unowned vehicle ({raw}) — switch to an owned car in ACE or buy it in Garage."
+            reason = f"Unowned vehicle ({raw}) — switch to an owned car in ACE, buy it, or rent it at Touristenfahrten."
         else:
             allowed = True
             reason = ""
 
-        can_link = bool(raw) and owned_car is None and cat_match is None and len(self._owned) > 0
+        can_link = bool(raw) and owned_car is None and not is_rented and cat_match is None and len(self._owned) > 0
         t_label = (
             owned_car["tier_label"]
             if owned_car
@@ -157,6 +173,9 @@ class GarageEngine:
         return {
             "raw_model": raw,
             "owned": owned_car is not None,
+            "rented": is_rented,
+            "rental_status": str(active_rental.get("status") or "") if is_rented else "",
+            "rental_laps_remaining": int(active_rental.get("laps_remaining") or 0) if is_rented else 0,
             "owned_car_id": owned_car["id"] if owned_car else None,
             "owned_car_name": owned_car["name"] if owned_car else None,
             "catalog_id": cat_match["id"] if cat_match else (owned_car["catalog_id"] if owned_car else None),
@@ -191,7 +210,7 @@ class GarageEngine:
         if self.db.get_garage_car_by_catalog(cid) is not None:
             raise ValueError(f"You already own {entry['name']}.")
 
-        is_free_starter = len(self._owned) == 0 and entry["tier"] == "starter"
+        is_free_starter = len(self._owned) == 0 and bool(entry.get("starter_eligible"))
         price = 0.0 if is_free_starter else float(entry["price_eur"])
         wallet = self.db.get_wallet()
         if price > 0.0 and wallet["balance"] < price:
@@ -360,10 +379,136 @@ class GarageEngine:
         self._owned = []
         self._last_xyz = None
         self._pending_m = 0.0
+        self._pending_clean_m = 0.0
+        self._pending_peak_speed = 0.0
+        self._last_damage = None
         self.latest_current = self.resolve_model(_extract_model(telemetry))
 
+    def _model_matches_owned_car(self, raw_model: str, car: dict[str, Any]) -> bool:
+        raw = str(raw_model or "").strip()
+        if not raw:
+            return False
+        norm = normalize_car_name(raw)
+        if not norm:
+            return False
+        if any(normalize_car_name(a) == norm for a in car.get("aliases") or ()):
+            return True
+        if normalize_car_name(car.get("name") or "") == norm:
+            return True
+        hit = match_catalog_car(raw)
+        return hit is not None and hit["id"] == car.get("catalog_id")
+
+    def get_car_history(self, car_id: int) -> dict[str, Any]:
+        """Build Per-Car Driving History Logbook combining live odometer/top-speed with career history."""
+        target = self.db.get_garage_car(int(car_id))
+        if target is None:
+            raise ValueError("Owned vehicle not found.")
+        enriched = _enrich_owned(target, self._pi_overrides)
+        sources = self.db.get_car_logbook_sources()
+
+        tickets = [r for r in sources["tickets"] if self._model_matches_owned_car(str(r.get("car_model") or ""), enriched)]
+        contracts = [r for r in sources["contracts"] if self._model_matches_owned_car(str(r.get("car_model") or ""), enriched)]
+        laps = [r for r in sources["laps"] if self._model_matches_owned_car(str(r.get("car_model") or ""), enriched)]
+        expenses = [r for r in sources["expenses"] if self._model_matches_owned_car(str(r.get("car_model") or ""), enriched)]
+
+        total_fines = round(sum(float(r.get("fine_eur") or 0.0) for r in tickets), 2)
+        ticket_points = sum(int(r.get("points") or 0) for r in tickets)
+        total_earned = round(sum(float(r.get("total_eur") or 0.0) for r in contracts), 2)
+        clean_jobs = sum(1 for r in contracts if bool(r.get("clean")))
+        fuel_spent = round(sum(abs(float(r.get("amount") or 0.0)) for r in expenses if r.get("kind") == "fuel"), 2)
+        repair_spent = round(sum(abs(float(r.get("amount") or 0.0)) for r in expenses if r.get("kind") == "repair"), 2)
+
+        valid_laps = [r for r in laps if bool(r.get("valid")) and float(r.get("lap_time_sec") or 0.0) > 60.0]
+        best_btg_sec = round(min(float(r["lap_time_sec"]) for r in valid_laps), 2) if valid_laps else None
+
+        # Favorite run: highest payout clean contract, or fastest valid BTG lap if no contracts yet
+        favorite_run: dict[str, Any] | None = None
+        if contracts:
+            best_c = max(contracts, key=lambda r: (1 if r.get("clean") else 0, float(r.get("total_eur") or 0.0)))
+            tier_str = str(best_c.get("tier") or "")
+            kind_lbl = "NurbTaxi" if tier_str.startswith("taxi:") else "Ride" if tier_str.startswith("ride:") else "Courier"
+            favorite_run = {
+                "kind": kind_lbl.lower(),
+                "badge": kind_lbl,
+                "title": f"{best_c.get('pickup_name', '')} → {best_c.get('dropoff_name', '')}".strip(" →"),
+                "detail": f"{float(best_c.get('distance_km') or 0.0):.1f} km · {'Clean' if best_c.get('clean') else 'Rough'}",
+                "value": f"+€{float(best_c.get('total_eur') or 0.0):,.0f}",
+            }
+        elif best_btg_sec is not None:
+            mins = int(best_btg_sec // 60)
+            rem = best_btg_sec - mins * 60
+            favorite_run = {
+                "kind": "btg",
+                "badge": "BTG PB",
+                "title": "Nordschleife Bridge-to-Gantry",
+                "detail": f"{len(valid_laps)} valid {'lap' if len(valid_laps) == 1 else 'laps'}",
+                "value": f"{mins}:{rem:04.1f}",
+            }
+
+        recent_items: list[tuple[str, dict[str, Any]]] = []
+        for c in contracts[:8]:
+            tier_str = str(c.get("tier") or "")
+            kind = "taxi" if tier_str.startswith("taxi:") else "ride" if tier_str.startswith("ride:") else "courier"
+            recent_items.append(
+                (
+                    str(c.get("completed_at") or ""),
+                    {
+                        "kind": kind,
+                        "title": str(c.get("cargo") or "Mission"),
+                        "route": f"{c.get('pickup_name', '')} → {c.get('dropoff_name', '')}".strip(" →"),
+                        "meta": f"{float(c.get('distance_km') or 0.0):.1f} km · {str(c.get('game_clock') or '')[:5]}".strip(" ·"),
+                        "value": f"+€{float(c.get('total_eur') or 0.0):,.0f}",
+                        "clean": bool(c.get("clean")),
+                    },
+                )
+            )
+        for lap in valid_laps[:6]:
+            sec = float(lap["lap_time_sec"])
+            mins = int(sec // 60)
+            rem = sec - mins * 60
+            recent_items.append(
+                (
+                    str(lap.get("completed_at") or ""),
+                    {
+                        "kind": "btg",
+                        "title": "NurbTaxi BTG Lap" if lap.get("is_taxi") else "Nordschleife BTG Lap",
+                        "route": "Bridge to Gantry",
+                        "meta": f"{float(lap.get('damage_taken') or 0.0):.0f} dmg · {str(lap.get('game_clock') or '')[:5]}".strip(" ·"),
+                        "value": f"{mins}:{rem:04.1f}",
+                        "clean": float(lap.get("damage_taken") or 0.0) <= 5.0,
+                    },
+                )
+            )
+        recent_items.sort(key=lambda pair: pair[0], reverse=True)
+
+        km_driven = round(float(enriched.get("km_driven") or 0.0), 1)
+        clean_km = round(min(km_driven, float(enriched.get("clean_km") or 0.0)), 1)
+        clean_pct = int(round((clean_km / km_driven) * 100.0)) if km_driven >= 0.2 else 100
+
+        return {
+            "car_id": int(enriched["id"]),
+            "catalog_id": str(enriched["catalog_id"]),
+            "name": str(enriched["name"]),
+            "km_driven": km_driven,
+            "clean_km": clean_km,
+            "clean_pct": max(0, min(100, clean_pct)),
+            "max_speed_kmh": int(round(float(enriched.get("max_speed_kmh") or 0.0))),
+            "jobs_completed": max(int(enriched.get("jobs_completed") or 0), len(contracts)),
+            "clean_jobs": clean_jobs,
+            "total_earned_eur": total_earned,
+            "ticket_count": len(tickets),
+            "total_fines_eur": total_fines,
+            "ticket_points": ticket_points,
+            "fuel_spent_eur": fuel_spent,
+            "repair_spent_eur": repair_spent,
+            "best_btg_sec": best_btg_sec,
+            "valid_btg_laps": len(valid_laps),
+            "favorite_run": favorite_run,
+            "recent_runs": [item for _, item in recent_items[:5]],
+        }
+
     def update(self, telemetry: dict[str, Any]) -> tuple[bool, bool, dict[str, Any]]:
-        """Update current vehicle match and flush per-car odometer in Free Roam.
+        """Update current vehicle match and flush per-car odometer, clean km & top speed in Free Roam.
 
         Returns `(owned_list_changed, current_changed, current_status)`.
         """
@@ -377,22 +522,48 @@ class GarageEngine:
             self._last_model = raw
             self._last_xyz = None
             self._pending_m = 0.0
+            self._pending_clean_m = 0.0
+            self._pending_peak_speed = 0.0
+            self._last_damage = None
 
         if is_eifel_free_roam(telemetry) and int(telemetry.get("status_code", 0)) == 2 and cur["owned_car_id"] is not None:
             car = telemetry.get("car") or {}
             x, z = float(car.get("x", 0.0)), float(car.get("z", 0.0))
+            spd = float(car.get("speed_kmh", 0.0))
+            dmg_arr = car.get("car_damage")
+            dmg = float(dmg_arr[4]) if isinstance(dmg_arr, (list, tuple)) and len(dmg_arr) >= 5 else 0.0
+            wrecked_step = self._last_damage is not None and (dmg - self._last_damage) >= CLEAN_KM_DAMAGE_SPIKE
+            self._last_damage = dmg
+
+            owned_obj = next((c for c in self._owned if c["id"] == cur["owned_car_id"]), None)
+            stored_peak = float(owned_obj.get("max_speed_kmh", 0.0)) if owned_obj else 0.0
+            if 1.0 <= spd <= TOP_SPEED_MAX_PLAUSIBLE_KMH and spd > self._pending_peak_speed:
+                self._pending_peak_speed = spd
+
             if self._last_xyz is not None:
                 step = math.hypot(x - self._last_xyz[0], z - self._last_xyz[1])
                 if 0.5 <= step <= 80.0:
                     self._pending_m += step
-                    if self._pending_m >= ODO_FLUSH_KM * 1000.0:
-                        self.db.add_garage_car_stats(int(cur["owned_car_id"]), delta_km=self._pending_m / 1000.0)
-                        self._pending_m = 0.0
-                        self._reload_owned()
-                        owned_changed = True
+                    if not wrecked_step:
+                        self._pending_clean_m += step
             self._last_xyz = (x, z)
+
+            peak_ready = self._pending_peak_speed >= (stored_peak + TOP_SPEED_FLUSH_STEP_KMH)
+            if self._pending_m >= ODO_FLUSH_KM * 1000.0 or peak_ready:
+                self.db.add_garage_car_stats(
+                    int(cur["owned_car_id"]),
+                    delta_km=self._pending_m / 1000.0,
+                    delta_clean_km=self._pending_clean_m / 1000.0,
+                    peak_speed_kmh=self._pending_peak_speed if self._pending_peak_speed > stored_peak else 0.0,
+                )
+                self._pending_m = 0.0
+                self._pending_clean_m = 0.0
+                self._pending_peak_speed = 0.0
+                self._reload_owned()
+                owned_changed = True
         else:
             self._last_xyz = None
+            self._last_damage = None
 
         return owned_changed, current_changed, dict(cur)
 

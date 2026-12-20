@@ -57,7 +57,7 @@ Everything else comes from the original, with small changes in a few places.
 
 ## Release
 
-1. Raise `EDITION_VERSION` in `backend/extras.py`: version of the original plus our own number, for example `0.2.0.2`.
+1. Raise `EDITION_VERSION` in `backend/extras.py`: version of the original plus our own number, for example `0.3.0.2`.
 2. Add the changes to `CHANGELOG.md`.
 3. Run `python tools/build_release_zip.py`. The ZIP ends up in `dist` and never contains a save.
 4. Create a GitHub release with the tag `v` plus the version, and attach the ZIP. The update notice reads this tag.

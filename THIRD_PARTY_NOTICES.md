@@ -4,7 +4,7 @@ The source code of EifelRP and of this edition is released under the [MIT Licens
 
 ## Original project
 
-[EifelRP](https://github.com/stralec/EifelRP) by stralec, MIT License, "Copyright (c) 2026 EifelRP Contributors". This edition is based on v0.2.0.
+[EifelRP](https://github.com/stralec/EifelRP) by stralec, MIT License, "Copyright (c) 2026 EifelRP Contributors". This edition is based on v0.3.0.
 
 ## Included files
 
