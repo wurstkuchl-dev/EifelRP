@@ -145,9 +145,10 @@ class EifelCompanionApp:
         self._vectors_cache_mtime: float | None = None
         self._vectors_cache_raw: bytes | None = None
         self._vectors_cache_gz: bytes | None = None
+        # Career Edition: the demo drive gets its own save, so trying it out never touches the career.
         self.db = EifelDatabase(
-            db_path=data_dir / "eifel_rpg.db",
-            pois_json_path=data_dir / "pois.json",
+            db_path=data_dir / ("eifel_rpg_demo.db" if demo_mode else "eifel_rpg.db"),
+            pois_json_path=data_dir / ("pois_demo.json" if demo_mode else "pois.json"),
         )
         saved_ov = self.db.get_overlay_config()
         if self.host == "127.0.0.1" and bool(saved_ov.get("lan_enabled", False)):
@@ -1866,6 +1867,8 @@ class EifelCompanionApp:
         print(f"  POIs      : {len(self._cached_pois)} loaded" + (f" (+{self._seeded_poi_count} ACE starter presets seeded)" if self._seeded_poi_count else ""), flush=True)
         print(f"  EifelBank : €{self.db.get_wallet()['balance']:,.2f}", flush=True)
         print(f"  Database  : {self.db.db_path}", flush=True)
+        if self.demo_mode:
+            print("  Demo save : separate from your career, delete it any time", flush=True)
         print(f"  POIs JSON : {self.db.pois_json_path}", flush=True)
         print("  Press Ctrl+C to stop.", flush=True)
         print("=" * 72, flush=True)

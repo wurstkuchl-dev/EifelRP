@@ -35,6 +35,7 @@ DEFAULT_VERSION_TAG = f"career-v{extras.EDITION_VERSION}"
 HARD_EXCLUDED_DIRS = {".git", ".github", "__pycache__", ".venv", "venv", "env", "dist", "build", ".vscode", ".idea"}
 HARD_EXCLUDED_REL = {
     "data/pois.json",
+    "data/pois_demo.json",
     "data/eifel_vectors.json",
     "data/phase0_file_report.txt",
     "data/phase0_snapshots.jsonl",

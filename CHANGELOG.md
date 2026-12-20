@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+- Demo mode (`--demo`) uses its own save, `data/eifel_rpg_demo.db` and `data/pois_demo.json`. It used to write demo rides, messages and fines into the real career save.
+
 ## [0.3.0.1] - 2026-12-20 - Career Edition
 
 Based on EifelRP v0.3.0. Version 0.2.0.1 was never released, its changes are part of this one.

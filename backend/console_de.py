@@ -28,6 +28,7 @@ LINES: list[tuple[str, str]] = [
     ("  EIFELRP v{x} — Companion Server (DEMO MODE (synthetic Eifel drive))", "  EIFELRP v{x} — Server (DEMO: simulierte Fahrt)"),
     ("  EIFELRP v{x} — Companion Server (LIVE ACE 0.10 (read-only))", "  EIFELRP v{x} — Server (LIVE mit AC EVO 0.10, liest nur mit)"),
     ("  EIFELRP v{x} — Companion Server (DEMO MODE)", "  EIFELRP v{x} — Server (DEMO: simulierte Fahrt)"),
+    ("  Demo save : separate from your career, delete it any time", "  Demo-Stand: getrennt von deiner Karriere, kann jederzeit gelöscht werden"),
     ("  EIFELRP v{x} — Companion Server", "  EIFELRP v{x} — Server (LIVE mit AC EVO, liest nur mit)"),
     ("  Notice    : Port {n} was busy or reserved by Windows — using port {n2}", "  Hinweis   : Port {n} ist belegt oder von Windows reserviert — nutze Port {n2}"),
     ("  Dashboard : {x}", "  Übersicht : {x}"),

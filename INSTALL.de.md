@@ -87,7 +87,7 @@ Im EifelRP-Ordner eine Eingabeaufforderung öffnen und eingeben:
 start_eifelrp.bat --demo
 ```
 
-Das Handy zeigt dann eine simulierte Fahrt. **Das nutzt deinen echten Spielstand**, und der simulierte Fahrer wird geblitzt. Sichere ihn vorher oder probier es vor dem Karrierestart aus und nutze danach **Karriere zurücksetzen**.
+Das Handy zeigt dann eine simulierte Fahrt. Die Demo hat einen **eigenen Spielstand** (`data/eifel_rpg_demo.db` und `data/pois_demo.json`), deine Karriere bleibt unberührt. Du kannst diese Dateien bei geschlossenem EifelRP jederzeit löschen. Einstellungen wie die Sprache gelten für Demo und echtes Spiel gemeinsam.
 
 ## Auf einem echten Handy oder Tablet
 

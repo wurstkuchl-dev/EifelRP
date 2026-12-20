@@ -85,7 +85,7 @@ Open a command prompt in the EifelRP folder and run:
 start_eifelrp.bat --demo
 ```
 
-The phone then shows a simulated drive. **This uses your real save**, and the simulated driver gets speeding tickets. Back up your save first or try it before you start your career, then use **Reset Career Progress**.
+The phone then shows a simulated drive. The demo has **its own save** (`data/eifel_rpg_demo.db` and `data/pois_demo.json`), your career is not touched. You can delete these files at any time while EifelRP is closed. Settings such as language are shared with the real game.
 
 ## On a real phone or tablet
 

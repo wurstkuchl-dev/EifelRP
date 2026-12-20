@@ -16,7 +16,7 @@ python backend\server.py --demo --no-beep --port 18799
 
 Then open `http://127.0.0.1:18799/phone.html`.
 
-- **Work in a copy without your real save.** Demo mode writes to `data/eifel_rpg.db` as well.
+- **Demo mode has its own save.** It writes to `data/eifel_rpg_demo.db` and `data/pois_demo.json`, never to `data/eifel_rpg.db`. Settings in `data/extras.json` are shared.
 - **Do not start a second phone overlay next to the game.** Both would move the same window. The command above opens no overlay.
 
 ## Rules for changes

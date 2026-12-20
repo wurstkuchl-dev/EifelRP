@@ -117,7 +117,7 @@ Both keys can be changed under **Settings**.
 | Phone over the game | `start_eifelrp.bat` |
 | Browser or second monitor | `start_browser_only.bat`, then open `http://127.0.0.1:8765/`. Needs no extra Python package |
 | Real phone or tablet | **Settings → Real Phone (Wi-Fi QR)**, then scan the code. Or start with `start_eifelrp.bat --lan`. [Please read the note](INSTALL.md#on-a-real-phone-or-tablet) |
-| Try it without the game | `start_eifelrp.bat --demo`. [Uses your save](INSTALL.md#try-it-without-the-game) |
+| Try it without the game | `start_eifelrp.bat --demo`. [Has its own save](INSTALL.md#try-it-without-the-game) |
 | VR | `start_vr.bat` after the [setup](INSTALL.md#vr-with-openkneeboard-experimental) |
 
 <details>

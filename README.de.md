@@ -117,7 +117,7 @@ Beide Tasten lassen sich unter **Einstellungen** ändern.
 | Handy über dem Spiel | `start_eifelrp.bat` |
 | Browser oder zweiter Bildschirm | `start_browser_only.bat`, dann `http://127.0.0.1:8765/` öffnen. Braucht kein zusätzliches Python-Paket |
 | Echtes Handy oder Tablet | **Einstellungen → Echtes Handy (WLAN-QR)**, dann den Code scannen. Oder mit `start_eifelrp.bat --lan` starten. [Bitte den Hinweis lesen](INSTALL.de.md#auf-einem-echten-handy-oder-tablet) |
-| Ohne Spiel ausprobieren | `start_eifelrp.bat --demo`. [Nutzt deinen Spielstand](INSTALL.de.md#ohne-spiel-ausprobieren) |
+| Ohne Spiel ausprobieren | `start_eifelrp.bat --demo`. [Mit eigenem Spielstand](INSTALL.de.md#ohne-spiel-ausprobieren) |
 | VR | `start_vr.bat` nach der [Einrichtung](INSTALL.de.md#vr-mit-openkneeboard-experimentell) |
 
 Weitere Optionen stehen in der [englischen Fassung](README.md#ways-to-start).
