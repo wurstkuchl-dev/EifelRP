@@ -17,7 +17,7 @@ body:
     attributes:
       label: Version of this edition / Version dieser Ausgabe
       description: See the name of the ZIP file. Steht im Namen der ZIP-Datei.
-      placeholder: 0.3.0.1
+      placeholder: 0.3.0.2
     validations:
       required: true
   - type: input
