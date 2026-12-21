@@ -23,6 +23,7 @@ import socket
 import sys
 import threading
 import time
+import traceback
 from typing import Any
 
 # Support running directly via `python backend/server.py`
@@ -1480,354 +1481,382 @@ class EifelCompanionApp:
     # --- Telemetry & road-trail loop ---
     async def _telemetry_loop(self) -> None:
         period = 1.0 / self.hz
-        last_idle_broadcast = 0.0
+        self._last_idle_broadcast = 0.0
 
         while not self._stop_event.is_set():
             t0 = time.monotonic()
-            frame = self.reader.read()
-            self.latest_telemetry = frame
-
-            # Record road breadcrumb only when driving LIVE in Eifel Free Roam
-            if is_eifel_free_roam(frame) and frame.get("status_code") == 2 and frame.get("car"):
-                car = frame["car"]
-                x, y, z = float(car["x"]), float(car["y"]), float(car["z"])
-                if abs(x) > 1e-2 or abs(z) > 1e-2:
-                    should_add = False
-                    if self._last_trail_xyz is None:
-                        should_add = True
-                    else:
-                        lx, ly, lz = self._last_trail_xyz
-                        dist = math.hypot(x - lx, z - lz)
-                        if TRAIL_MIN_STEP_M <= dist <= TRAIL_MAX_JUMP_M:
-                            should_add = True
-                        elif dist > TRAIL_MAX_JUMP_M:
-                            # Fast-travel / respawn: reset reference without drawing a jump line
-                            self._last_trail_xyz = (x, y, z)
-                    if should_add:
-                        self._last_trail_xyz = (x, y, z)
-                        self.db.add_trail_point(self._current_track(), x, y, z, frame["timestamp"])
-                        await self.server.broadcast_json(
-                            {"type": "trail_point", "point": [round(x, 2), round(y, 2), round(z, 2)]}
-                        )
-
-            # Evaluate Phase 2 real-time economy (suppress speed-camera alerts/tickets while on the circuit)
-            car_pos = frame.get("car") or {}
-            on_track = bool(
-                (
-                    self.contracts.active
-                    and self.contracts.active.get("job_type") == "taxi"
-                    and self.contracts.active.get("stage") == "on_lap"
-                )
-                or self.lap_tracker.is_on_track(float(car_pos.get("x", 0.0)), float(car_pos.get("z", 0.0)))
-            )
-            econ_events, econ_status = self.economy.update(
-                frame,
-                self._cached_pois,
-                suppress_blitzer=on_track,
-                road_limit_lookup=self.router.get_road_speed_limit,
-                now=t0,
-            )
-            if econ_status != self._last_economy_alert:
-                self._last_economy_alert = econ_status
-                await self.server.broadcast_json(
-                    {"type": "economy_status", "economy_status": econ_status}
-                )
-            for ev in econ_events:
-                kind = ev.get("kind")
-                if kind == "blitzer_approach":
-                    if self.enable_beep:
-                        await self.server.broadcast_json({"type": "sound_cue", "cue": "radar_approach"})
-                elif kind in ("blitzer_warning", "blitzer_cleared"):
-                    if self.enable_beep:
-                        await self.server.broadcast_json(
-                            {
-                                "type": "sound_cue",
-                                "cue": "radar_warn" if kind == "blitzer_warning" else "radar_cleared",
-                            }
-                        )
-                    await self.server.broadcast_json(
-                        {
-                            "type": "phone_notif",
-                            "title": str(ev.get("title") or "Speed Camera"),
-                            "message": str(ev.get("message") or ""),
-                            "icon": str(ev.get("icon") or "⚠"),
-                            "variant": str(ev.get("variant") or "default"),
-                            "duration_ms": int(float(ev.get("remaining_sec", 2.4)) * 1000),
-                        }
-                    )
-                    if callable(self.on_phone_peek):
-                        self.on_phone_peek(
-                            str(ev.get("title") or "Speed Camera"),
-                            str(ev.get("message") or ""),
-                            str(ev.get("icon") or "⚠"),
-                            False,
-                            str(ev.get("variant") or "default"),
-                        )
-                elif kind == "heavy_wreck":
-                    if self.contracts.reset_clean_streak():
-                        await self.server.broadcast_json(
-                            {
-                                "type": "contracts_updated",
-                                "contracts": self.contracts.get_snapshot(),
-                                "contract_live": self.contracts.latest_live,
-                            }
-                        )
-                        await self.server.broadcast_json(
-                            {
-                                "type": "phone_notif",
-                                "title": "Clean Streak Reset",
-                                "message": f"Heavy wreck (+{ev.get('delta_dmg', 40):.0f} dmg) cleared your clean bonus streak.",
-                                "icon": "⚠",
-                                "variant": "blitzer",
-                                "duration_ms": 3400,
-                            }
-                        )
-                elif kind == "service_offer":
-                    play_prompt_sound(enabled=self.enable_beep)
-                    if callable(self.on_phone_prompt):
-                        self.on_phone_prompt(True)
-                    offer = ev.get("offer") or {}
-                    print(
-                        f"[Economy] Repair prompt: {offer.get('shop_name')} "
-                        f"({offer.get('damage_pts')} dmg · €{offer.get('cost_eur'):.2f})",
-                        flush=True,
-                    )
-                elif kind == "service_offer_dismissed":
-                    if callable(self.on_phone_prompt):
-                        self.on_phone_prompt(False)
-                else:
-                    await self._emit_economy_event(ev)
-
-            # Evaluate Phase 4A virtual garage ownership & per-car odometer
-            g_owned_changed, g_cur_changed, g_cur = self.garage.update(frame)
-            cur_tier = str(g_cur.get("tier") or "starter")
-            if g_owned_changed:
-                await self.server.broadcast_json(
-                    {"type": "garage_updated", "garage": self.garage.get_snapshot(include_catalog=False)}
-                )
-                await self._sync_and_broadcast_messages(current_car_tier=cur_tier, always_broadcast=True)
-            elif g_cur_changed:
-                await self.server.broadcast_json({"type": "garage_status", "current": g_cur})
-                await self._sync_and_broadcast_messages(current_car_tier=cur_tier, always_broadcast=True)
-
-            # Advance 20-minute live in-game cooldowns for manual passenger & NurbTaxi refreshes
-            cd_rem = self.contracts.advance_game_clock(frame, now=t0)
-            if (cd_rem == 0 and self._last_ride_cd_rem != 0) or abs(cd_rem - self._last_ride_cd_rem) >= 1:
-                self._last_ride_cd_rem = cd_rem
-                await self.server.broadcast_json(
-                    {"type": "rides_cooldown", "remaining_sec": cd_rem}
-                )
-            t_cd_rem = self.contracts.taxi_refresh_remaining_sec
-            if (t_cd_rem == 0 and self._last_taxi_cd_rem != 0) or abs(t_cd_rem - self._last_taxi_cd_rem) >= 1:
-                self._last_taxi_cd_rem = t_cd_rem
-                await self.server.broadcast_json(
-                    {"type": "taxi_cooldown", "remaining_sec": t_cd_rem}
-                )
-
-            # Evaluate Phase 4C Nordschleife BTG lap & NurbTaxi license progress
-            active_type = str(self.contracts.active.get("job_type") or "") if self.contracts.active else ""
-            active_is_taxi_lap = active_type == "taxi" and self.contracts.active.get("stage") == "on_lap"
-            lap_events, lap_live = self.lap_tracker.update(frame, is_taxi_run=active_is_taxi_lap, now=t0)
-            if lap_live != self._last_nord_live:
-                self._last_nord_live = lap_live
-                await self.server.broadcast_json({"type": "nordschleife_live", "live": lap_live})
-            for lev in lap_events:
-                lkind = lev.get("kind")
-                if lkind == "exam_offer":
-                    play_prompt_sound(enabled=self.enable_beep)
-                    if callable(self.on_phone_prompt):
-                        self.on_phone_prompt(True)
-                    print(f"[Nordschleife] {lev.get('title')} — {lev.get('message')}", flush=True)
-                    continue
-                if lkind == "exam_offer_dismissed":
-                    if callable(self.on_phone_prompt):
-                        self.on_phone_prompt(False)
-                    continue
-                n_snap = self.lap_tracker.get_snapshot(include_polyline=False)
-                n_payload: dict[str, Any] = {"type": "nordschleife_event", "event": lev, "nordschleife": n_snap}
-                if lkind == "exam_lap_recharged":
-                    n_payload["economy"] = self.db.get_economy_snapshot()
-                await self.server.broadcast_json(n_payload)
-                # Suppress duplicate peek notification when an active NurbTaxi emits its own lap banner
-                if not (active_is_taxi_lap and lkind in ("lap_completed", "lap_invalidated")):
-                    if lkind == "lap_completed":
-                        play_payout_sound(enabled=self.enable_beep)
-                    elif lkind == "exam_lap_recharged":
-                        play_cash_sound(enabled=self.enable_beep)
-                    elif lkind == "lap_invalidated":
-                        play_radar_warn_sound(enabled=self.enable_beep)
-                    else:
-                        play_prompt_sound(enabled=self.enable_beep)
-                    if callable(self.on_phone_peek):
-                        self.on_phone_peek(
-                            str(lev.get("title") or "Nordschleife"),
-                            str(lev.get("message") or ""),
-                            str(lev.get("icon") or "🏁"),
-                            False,
-                            str(lev.get("variant") or "default"),
-                        )
-                print(f"[Nordschleife] {lev.get('title')} — {lev.get('message')}", flush=True)
-                if lkind == "lap_started":
-                    for rev in self.rentals.on_lap_started(
-                        car_model=str((frame.get("driver") or {}).get("car_model") or ""),
-                        game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
-                    ):
-                        self._last_rental_live = dict(self.rentals.latest_live)
-                        await self._emit_rental_event(rev, include_fleet=False, economy_changed=bool(rev.get("economy_changed")))
-                elif lkind == "lap_completed":
-                    lap_sec = float(lev.get("lap_time_sec") or 0.0)
-                    for rev in self.rentals.on_lap_completed(
-                        lap_time_sec=lap_sec,
-                        valid=True,
-                        car_model=str((frame.get("driver") or {}).get("car_model") or ""),
-                        game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
-                    ):
-                        self._last_rental_live = dict(self.rentals.latest_live)
-                        await self._emit_rental_event(rev, include_fleet=False)
-                    pb_extras: list[dict[str, Any]] = []
-                    if lap_sec > 0.0 and (self._last_best_lap_sec is None or lap_sec < self._last_best_lap_sec):
-                        self._last_best_lap_sec = lap_sec
-                        pb_ev = self.messages.on_new_pb(
-                            lap_time_sec=lap_sec,
-                            car_model=str((frame.get("driver") or {}).get("car_model") or ""),
-                            game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
-                        )
-                        if pb_ev:
-                            pb_extras.append(pb_ev)
-                    for qev in self.messages.on_nordschleife_lap(
-                        lap_time_sec=lap_sec,
-                        valid=True,
-                        car_model=str((frame.get("driver") or {}).get("car_model") or ""),
-                        current_car_tier=cur_tier,
-                        game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
-                    ):
-                        await self._emit_quest_event(qev)
-                    await self._sync_and_broadcast_messages(current_car_tier=cur_tier, extra_events=pb_extras)
-                elif lkind == "lap_invalidated":
-                    for qev in self.messages.on_nordschleife_lap(
-                        lap_time_sec=0.0,
-                        valid=False,
-                        invalid_reason=str(lev.get("reason") or lev.get("message") or ""),
-                        car_model=str((frame.get("driver") or {}).get("car_model") or ""),
-                        current_car_tier=cur_tier,
-                        game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
-                    ):
-                        await self._emit_quest_event(qev)
-
-            # Evaluate v0.3.0 EifelRentals pickup, geofence warning/fines & auto-return
-            r_events, r_live = self.rentals.update(frame, now=t0)
-            if r_live != self._last_rental_live:
-                self._last_rental_live = dict(r_live)
-                await self.server.broadcast_json({"type": "rental_live", "live": r_live})
-            for rev in r_events:
-                rkind = str(rev.get("kind") or "")
-                await self._emit_rental_event(
-                    rev,
-                    include_fleet=(rkind in ("rental_returned", "rental_repossessed")),
-                    economy_changed=bool(rev.get("economy_changed")),
-                )
-
-            # Evaluate Phase 3/4B/4C courier contract, passenger ride & NurbTaxi progress
-            veh_ok = g_cur["allowed_for_jobs"]
-            if active_type == "passenger" and g_cur.get("has_passenger_seat") is False and g_cur.get("enforce_garage", True):
-                veh_ok = False
-            elif active_type == "taxi" and g_cur.get("has_passenger_seat") is False:
-                veh_ok = False
-            active_stage = str(self.contracts.active.get("stage") or "") if self.contracts.active else ""
-            has_guest_onboard = (active_type == "passenger" and active_stage == "to_dropoff") or active_is_taxi_lap
-            rw_dist = (
-                self.lap_tracker.distance_to_raceway(float(car_pos.get("x", 0.0)), float(car_pos.get("z", 0.0)), max_dist=32.0)
-                if has_guest_onboard
-                else None
-            )
-            c_events, c_live = self.contracts.update(
-                frame,
-                vehicle_allowed=veh_ok,
-                lap_events=lap_events,
-                lap_state=lap_live,
-                raceway_dist_m=rw_dist,
-                check_raceway=has_guest_onboard and self.vectors_path.is_file(),
-                now=t0,
-            )
-            if c_live != self._last_contract_live:
-                self._last_contract_live = c_live
-                await self.server.broadcast_json({"type": "contract_live", "contract_live": c_live})
-            for cev in c_events:
-                ckind = cev.get("kind")
-                if ckind == "passenger_feedback":
-                    await self.server.broadcast_json(
-                        {
-                            "type": "phone_notif",
-                            "title": str(cev.get("title") or "Passenger"),
-                            "message": str(cev.get("message") or ""),
-                            "icon": str(cev.get("icon") or "💬"),
-                            "duration_ms": 4200,
-                        }
-                    )
-                    if callable(self.on_phone_peek):
-                        self.on_phone_peek(
-                            str(cev.get("title") or "Passenger"),
-                            str(cev.get("message") or ""),
-                            str(cev.get("icon") or "💬"),
-                            False,
-                            "default",
-                        )
-                    continue
-                c_snap = self.contracts.get_snapshot()
-                payload: dict[str, Any] = {
-                    "type": "contract_event",
-                    "event": cev,
-                    "contracts": c_snap,
-                    "contract_live": self.contracts.latest_live,
-                }
-                if ckind == "contract_completed":
-                    car_m = str((frame.get("driver") or {}).get("car_model") or "")
-                    if self.garage.record_job_completed(car_m):
-                        payload["garage"] = self.garage.get_snapshot(include_catalog=False)
-                    payload["economy"] = self.db.get_economy_snapshot()
-                    play_payout_sound(enabled=self.enable_beep)
-                    done_type = str(cev.get("job_type") or "courier")
-                    if done_type in ("passenger", "taxi"):
-                        asyncio.create_task(
-                            self._replace_single_offer_background(done_type, str(cev.get("ride_style") or ""))
-                        )
-                    else:
-                        asyncio.create_task(self._refresh_offers_background(only_if_empty=False, kind="courier"))
-                elif ckind == "contract_failed":
-                    play_radar_warn_sound(enabled=self.enable_beep)
-                else:
-                    play_prompt_sound(enabled=self.enable_beep)
-                await self.server.broadcast_json(payload)
-                if callable(self.on_phone_peek):
-                    self.on_phone_peek(
-                        str(cev.get("title") or "Contracts"),
-                        str(cev.get("message") or ""),
-                        str(cev.get("icon") or "📦"),
-                        False,
-                        str(cev.get("variant") or "default"),
-                    )
-                print(f"[Contracts] {cev.get('title')} — {cev.get('message')}", flush=True)
-                taxi_msg = None
-                if str(cev.get("job_type") or "") == "taxi" and ckind in ("contract_lap_done", "contract_completed", "contract_failed"):
-                    taxi_msg = self.messages.on_taxi_event(
-                        cev,
-                        contract=cev.get("contract") or self.contracts.active,
-                        game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
-                    )
-                if ckind in ("contract_completed", "contract_failed") or taxi_msg is not None:
-                    await self._sync_and_broadcast_messages(current_car_tier=cur_tier, always_broadcast=True)
-
-            for qev in self.messages.update(frame, current_car_tier=cur_tier):
-                await self._emit_quest_event(qev)
-
-            if frame.get("connected"):
-                await self.server.broadcast_json({"type": "telemetry", "telemetry": frame})
-            elif t0 - last_idle_broadcast >= 0.5:
-                last_idle_broadcast = t0
-                await self.server.broadcast_json({"type": "telemetry", "telemetry": frame})
+            try:
+                await self._telemetry_tick(t0)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Career Edition: one failing step must not stop the stream. Before, the task
+                # died silently, the map and the phone froze and only a restart helped.
+                self._report_loop_error()
 
             elapsed = time.monotonic() - t0
             await asyncio.sleep(max(0.005, period - elapsed))
+
+    def _report_loop_error(self) -> None:
+        """Print the traceback and append it to data/eifelrp_errors.txt, at most once a minute per error."""
+        text = traceback.format_exc()
+        now = time.monotonic()
+        last_text, last_at = getattr(self, "_last_loop_error", ("", -1e9))
+        if text == last_text and now - last_at < 60.0:
+            return
+        self._last_loop_error = (text, now)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        print(f"[Telemetry] Error in update step, stream keeps running:\n{text}", flush=True)
+        try:
+            log = REPO_ROOT / "data" / "eifelrp_errors.txt"
+            with log.open("a", encoding="utf-8") as fh:
+                fh.write(f"--- {stamp} v{APP_VERSION}\n{text}\n")
+        except OSError:
+            pass
+
+    async def _telemetry_tick(self, t0: float) -> None:
+        """One pass of the telemetry loop: read, evaluate the game systems, broadcast."""
+        frame = self.reader.read()
+        self.latest_telemetry = frame
+
+        # Record road breadcrumb only when driving LIVE in Eifel Free Roam
+        if is_eifel_free_roam(frame) and frame.get("status_code") == 2 and frame.get("car"):
+            car = frame["car"]
+            x, y, z = float(car["x"]), float(car["y"]), float(car["z"])
+            if abs(x) > 1e-2 or abs(z) > 1e-2:
+                should_add = False
+                if self._last_trail_xyz is None:
+                    should_add = True
+                else:
+                    lx, ly, lz = self._last_trail_xyz
+                    dist = math.hypot(x - lx, z - lz)
+                    if TRAIL_MIN_STEP_M <= dist <= TRAIL_MAX_JUMP_M:
+                        should_add = True
+                    elif dist > TRAIL_MAX_JUMP_M:
+                        # Fast-travel / respawn: reset reference without drawing a jump line
+                        self._last_trail_xyz = (x, y, z)
+                if should_add:
+                    self._last_trail_xyz = (x, y, z)
+                    self.db.add_trail_point(self._current_track(), x, y, z, frame["timestamp"])
+                    await self.server.broadcast_json(
+                        {"type": "trail_point", "point": [round(x, 2), round(y, 2), round(z, 2)]}
+                    )
+
+        # Evaluate Phase 2 real-time economy (suppress speed-camera alerts/tickets while on the circuit)
+        car_pos = frame.get("car") or {}
+        on_track = bool(
+            (
+                self.contracts.active
+                and self.contracts.active.get("job_type") == "taxi"
+                and self.contracts.active.get("stage") == "on_lap"
+            )
+            or self.lap_tracker.is_on_track(float(car_pos.get("x", 0.0)), float(car_pos.get("z", 0.0)))
+        )
+        econ_events, econ_status = self.economy.update(
+            frame,
+            self._cached_pois,
+            suppress_blitzer=on_track,
+            road_limit_lookup=self.router.get_road_speed_limit,
+            now=t0,
+        )
+        if econ_status != self._last_economy_alert:
+            self._last_economy_alert = econ_status
+            await self.server.broadcast_json(
+                {"type": "economy_status", "economy_status": econ_status}
+            )
+        for ev in econ_events:
+            kind = ev.get("kind")
+            if kind == "blitzer_approach":
+                if self.enable_beep:
+                    await self.server.broadcast_json({"type": "sound_cue", "cue": "radar_approach"})
+            elif kind in ("blitzer_warning", "blitzer_cleared"):
+                if self.enable_beep:
+                    await self.server.broadcast_json(
+                        {
+                            "type": "sound_cue",
+                            "cue": "radar_warn" if kind == "blitzer_warning" else "radar_cleared",
+                        }
+                    )
+                await self.server.broadcast_json(
+                    {
+                        "type": "phone_notif",
+                        "title": str(ev.get("title") or "Speed Camera"),
+                        "message": str(ev.get("message") or ""),
+                        "icon": str(ev.get("icon") or "⚠"),
+                        "variant": str(ev.get("variant") or "default"),
+                        "duration_ms": int(float(ev.get("remaining_sec", 2.4)) * 1000),
+                    }
+                )
+                if callable(self.on_phone_peek):
+                    self.on_phone_peek(
+                        str(ev.get("title") or "Speed Camera"),
+                        str(ev.get("message") or ""),
+                        str(ev.get("icon") or "⚠"),
+                        False,
+                        str(ev.get("variant") or "default"),
+                    )
+            elif kind == "heavy_wreck":
+                if self.contracts.reset_clean_streak():
+                    await self.server.broadcast_json(
+                        {
+                            "type": "contracts_updated",
+                            "contracts": self.contracts.get_snapshot(),
+                            "contract_live": self.contracts.latest_live,
+                        }
+                    )
+                    await self.server.broadcast_json(
+                        {
+                            "type": "phone_notif",
+                            "title": "Clean Streak Reset",
+                            "message": f"Heavy wreck (+{ev.get('delta_dmg', 40):.0f} dmg) cleared your clean bonus streak.",
+                            "icon": "⚠",
+                            "variant": "blitzer",
+                            "duration_ms": 3400,
+                        }
+                    )
+            elif kind == "service_offer":
+                play_prompt_sound(enabled=self.enable_beep)
+                if callable(self.on_phone_prompt):
+                    self.on_phone_prompt(True)
+                offer = ev.get("offer") or {}
+                print(
+                    f"[Economy] Repair prompt: {offer.get('shop_name')} "
+                    f"({offer.get('damage_pts')} dmg · €{offer.get('cost_eur'):.2f})",
+                    flush=True,
+                )
+            elif kind == "service_offer_dismissed":
+                if callable(self.on_phone_prompt):
+                    self.on_phone_prompt(False)
+            else:
+                await self._emit_economy_event(ev)
+
+        # Evaluate Phase 4A virtual garage ownership & per-car odometer
+        g_owned_changed, g_cur_changed, g_cur = self.garage.update(frame)
+        cur_tier = str(g_cur.get("tier") or "starter")
+        if g_owned_changed:
+            await self.server.broadcast_json(
+                {"type": "garage_updated", "garage": self.garage.get_snapshot(include_catalog=False)}
+            )
+            await self._sync_and_broadcast_messages(current_car_tier=cur_tier, always_broadcast=True)
+        elif g_cur_changed:
+            await self.server.broadcast_json({"type": "garage_status", "current": g_cur})
+            await self._sync_and_broadcast_messages(current_car_tier=cur_tier, always_broadcast=True)
+
+        # Advance 20-minute live in-game cooldowns for manual passenger & NurbTaxi refreshes
+        cd_rem = self.contracts.advance_game_clock(frame, now=t0)
+        if (cd_rem == 0 and self._last_ride_cd_rem != 0) or abs(cd_rem - self._last_ride_cd_rem) >= 1:
+            self._last_ride_cd_rem = cd_rem
+            await self.server.broadcast_json(
+                {"type": "rides_cooldown", "remaining_sec": cd_rem}
+            )
+        t_cd_rem = self.contracts.taxi_refresh_remaining_sec
+        if (t_cd_rem == 0 and self._last_taxi_cd_rem != 0) or abs(t_cd_rem - self._last_taxi_cd_rem) >= 1:
+            self._last_taxi_cd_rem = t_cd_rem
+            await self.server.broadcast_json(
+                {"type": "taxi_cooldown", "remaining_sec": t_cd_rem}
+            )
+
+        # Evaluate Phase 4C Nordschleife BTG lap & NurbTaxi license progress
+        active_type = str(self.contracts.active.get("job_type") or "") if self.contracts.active else ""
+        active_is_taxi_lap = active_type == "taxi" and self.contracts.active.get("stage") == "on_lap"
+        lap_events, lap_live = self.lap_tracker.update(frame, is_taxi_run=active_is_taxi_lap, now=t0)
+        if lap_live != self._last_nord_live:
+            self._last_nord_live = lap_live
+            await self.server.broadcast_json({"type": "nordschleife_live", "live": lap_live})
+        for lev in lap_events:
+            lkind = lev.get("kind")
+            if lkind == "exam_offer":
+                play_prompt_sound(enabled=self.enable_beep)
+                if callable(self.on_phone_prompt):
+                    self.on_phone_prompt(True)
+                print(f"[Nordschleife] {lev.get('title')} — {lev.get('message')}", flush=True)
+                continue
+            if lkind == "exam_offer_dismissed":
+                if callable(self.on_phone_prompt):
+                    self.on_phone_prompt(False)
+                continue
+            n_snap = self.lap_tracker.get_snapshot(include_polyline=False)
+            n_payload: dict[str, Any] = {"type": "nordschleife_event", "event": lev, "nordschleife": n_snap}
+            if lkind == "exam_lap_recharged":
+                n_payload["economy"] = self.db.get_economy_snapshot()
+            await self.server.broadcast_json(n_payload)
+            # Suppress duplicate peek notification when an active NurbTaxi emits its own lap banner
+            if not (active_is_taxi_lap and lkind in ("lap_completed", "lap_invalidated")):
+                if lkind == "lap_completed":
+                    play_payout_sound(enabled=self.enable_beep)
+                elif lkind == "exam_lap_recharged":
+                    play_cash_sound(enabled=self.enable_beep)
+                elif lkind == "lap_invalidated":
+                    play_radar_warn_sound(enabled=self.enable_beep)
+                else:
+                    play_prompt_sound(enabled=self.enable_beep)
+                if callable(self.on_phone_peek):
+                    self.on_phone_peek(
+                        str(lev.get("title") or "Nordschleife"),
+                        str(lev.get("message") or ""),
+                        str(lev.get("icon") or "🏁"),
+                        False,
+                        str(lev.get("variant") or "default"),
+                    )
+            print(f"[Nordschleife] {lev.get('title')} — {lev.get('message')}", flush=True)
+            if lkind == "lap_started":
+                for rev in self.rentals.on_lap_started(
+                    car_model=str((frame.get("driver") or {}).get("car_model") or ""),
+                    game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
+                ):
+                    self._last_rental_live = dict(self.rentals.latest_live)
+                    await self._emit_rental_event(rev, include_fleet=False, economy_changed=bool(rev.get("economy_changed")))
+            elif lkind == "lap_completed":
+                lap_sec = float(lev.get("lap_time_sec") or 0.0)
+                for rev in self.rentals.on_lap_completed(
+                    lap_time_sec=lap_sec,
+                    valid=True,
+                    car_model=str((frame.get("driver") or {}).get("car_model") or ""),
+                    game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
+                ):
+                    self._last_rental_live = dict(self.rentals.latest_live)
+                    await self._emit_rental_event(rev, include_fleet=False)
+                pb_extras: list[dict[str, Any]] = []
+                if lap_sec > 0.0 and (self._last_best_lap_sec is None or lap_sec < self._last_best_lap_sec):
+                    self._last_best_lap_sec = lap_sec
+                    pb_ev = self.messages.on_new_pb(
+                        lap_time_sec=lap_sec,
+                        car_model=str((frame.get("driver") or {}).get("car_model") or ""),
+                        game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
+                    )
+                    if pb_ev:
+                        pb_extras.append(pb_ev)
+                for qev in self.messages.on_nordschleife_lap(
+                    lap_time_sec=lap_sec,
+                    valid=True,
+                    car_model=str((frame.get("driver") or {}).get("car_model") or ""),
+                    current_car_tier=cur_tier,
+                    game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
+                ):
+                    await self._emit_quest_event(qev)
+                await self._sync_and_broadcast_messages(current_car_tier=cur_tier, extra_events=pb_extras)
+            elif lkind == "lap_invalidated":
+                for qev in self.messages.on_nordschleife_lap(
+                    lap_time_sec=0.0,
+                    valid=False,
+                    invalid_reason=str(lev.get("reason") or lev.get("message") or ""),
+                    car_model=str((frame.get("driver") or {}).get("car_model") or ""),
+                    current_car_tier=cur_tier,
+                    game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
+                ):
+                    await self._emit_quest_event(qev)
+
+        # Evaluate v0.3.0 EifelRentals pickup, geofence warning/fines & auto-return
+        r_events, r_live = self.rentals.update(frame, now=t0)
+        if r_live != self._last_rental_live:
+            self._last_rental_live = dict(r_live)
+            await self.server.broadcast_json({"type": "rental_live", "live": r_live})
+        for rev in r_events:
+            rkind = str(rev.get("kind") or "")
+            await self._emit_rental_event(
+                rev,
+                include_fleet=(rkind in ("rental_returned", "rental_repossessed")),
+                economy_changed=bool(rev.get("economy_changed")),
+            )
+
+        # Evaluate Phase 3/4B/4C courier contract, passenger ride & NurbTaxi progress
+        veh_ok = g_cur["allowed_for_jobs"]
+        if active_type == "passenger" and g_cur.get("has_passenger_seat") is False and g_cur.get("enforce_garage", True):
+            veh_ok = False
+        elif active_type == "taxi" and g_cur.get("has_passenger_seat") is False:
+            veh_ok = False
+        active_stage = str(self.contracts.active.get("stage") or "") if self.contracts.active else ""
+        has_guest_onboard = (active_type == "passenger" and active_stage == "to_dropoff") or active_is_taxi_lap
+        rw_dist = (
+            self.lap_tracker.distance_to_raceway(float(car_pos.get("x", 0.0)), float(car_pos.get("z", 0.0)), max_dist=32.0)
+            if has_guest_onboard
+            else None
+        )
+        c_events, c_live = self.contracts.update(
+            frame,
+            vehicle_allowed=veh_ok,
+            lap_events=lap_events,
+            lap_state=lap_live,
+            raceway_dist_m=rw_dist,
+            check_raceway=has_guest_onboard and self.vectors_path.is_file(),
+            now=t0,
+        )
+        if c_live != self._last_contract_live:
+            self._last_contract_live = c_live
+            await self.server.broadcast_json({"type": "contract_live", "contract_live": c_live})
+        for cev in c_events:
+            ckind = cev.get("kind")
+            if ckind == "passenger_feedback":
+                await self.server.broadcast_json(
+                    {
+                        "type": "phone_notif",
+                        "title": str(cev.get("title") or "Passenger"),
+                        "message": str(cev.get("message") or ""),
+                        "icon": str(cev.get("icon") or "💬"),
+                        "duration_ms": 4200,
+                    }
+                )
+                if callable(self.on_phone_peek):
+                    self.on_phone_peek(
+                        str(cev.get("title") or "Passenger"),
+                        str(cev.get("message") or ""),
+                        str(cev.get("icon") or "💬"),
+                        False,
+                        "default",
+                    )
+                continue
+            c_snap = self.contracts.get_snapshot()
+            payload: dict[str, Any] = {
+                "type": "contract_event",
+                "event": cev,
+                "contracts": c_snap,
+                "contract_live": self.contracts.latest_live,
+            }
+            if ckind == "contract_completed":
+                car_m = str((frame.get("driver") or {}).get("car_model") or "")
+                if self.garage.record_job_completed(car_m):
+                    payload["garage"] = self.garage.get_snapshot(include_catalog=False)
+                payload["economy"] = self.db.get_economy_snapshot()
+                play_payout_sound(enabled=self.enable_beep)
+                done_type = str(cev.get("job_type") or "courier")
+                if done_type in ("passenger", "taxi"):
+                    asyncio.create_task(
+                        self._replace_single_offer_background(done_type, str(cev.get("ride_style") or ""))
+                    )
+                else:
+                    asyncio.create_task(self._refresh_offers_background(only_if_empty=False, kind="courier"))
+            elif ckind == "contract_failed":
+                play_radar_warn_sound(enabled=self.enable_beep)
+            else:
+                play_prompt_sound(enabled=self.enable_beep)
+            await self.server.broadcast_json(payload)
+            if callable(self.on_phone_peek):
+                self.on_phone_peek(
+                    str(cev.get("title") or "Contracts"),
+                    str(cev.get("message") or ""),
+                    str(cev.get("icon") or "📦"),
+                    False,
+                    str(cev.get("variant") or "default"),
+                )
+            print(f"[Contracts] {cev.get('title')} — {cev.get('message')}", flush=True)
+            taxi_msg = None
+            if str(cev.get("job_type") or "") == "taxi" and ckind in ("contract_lap_done", "contract_completed", "contract_failed"):
+                taxi_msg = self.messages.on_taxi_event(
+                    cev,
+                    contract=cev.get("contract") or self.contracts.active,
+                    game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
+                )
+            if ckind in ("contract_completed", "contract_failed") or taxi_msg is not None:
+                await self._sync_and_broadcast_messages(current_car_tier=cur_tier, always_broadcast=True)
+
+        for qev in self.messages.update(frame, current_car_tier=cur_tier):
+            await self._emit_quest_event(qev)
+
+        if frame.get("connected"):
+            await self.server.broadcast_json({"type": "telemetry", "telemetry": frame})
+        elif t0 - self._last_idle_broadcast >= 0.5:
+            self._last_idle_broadcast = t0
+            await self.server.broadcast_json({"type": "telemetry", "telemetry": frame})
 
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
