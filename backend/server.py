@@ -32,7 +32,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend import APP_VERSION
-from backend import console_de, driving_record, extras, single_instance
+from backend import career_jobs, console_de, driving_record, extras, single_instance
 console_de.install()
 
 from backend.carplay import (
@@ -235,6 +235,7 @@ class EifelCompanionApp:
         )
         self._stop_event = asyncio.Event()
         driving_record.install(self)
+        career_jobs.install(self)
         extras.install(self)
 
     def _register_routes(self) -> None:
@@ -329,6 +330,7 @@ class EifelCompanionApp:
             "nordschleife": self.lap_tracker.get_snapshot(include_polyline=True),
             "garage": self.garage.get_snapshot(include_catalog=True),
             "rentals": self._rentals_snapshot(include_fleet=True),
+            "trial": self.trial.snapshot(),
             "messages": self.messages.get_snapshot(
                 current_car_tier=str(self.garage.get_current(self.latest_telemetry).get("tier") or "starter")
             ),
@@ -596,6 +598,8 @@ class EifelCompanionApp:
     async def _api_get_contracts(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         if (not self.contracts.offers or not self.contracts.ride_offers) and not self._refreshing_offers:
             await self._refresh_offers_background(only_if_empty=True, kind="both")
+        if not self.career.offers:
+            await self._career_ensure()
         return 200, {
             "contracts": self.contracts.get_snapshot(),
             "contract_live": self.contracts.latest_live,
@@ -700,6 +704,11 @@ class EifelCompanionApp:
             )
         offer = self.contracts.find_offer(offer_id)
         g_cur = self.garage.get_current(self.latest_telemetry)
+        if self.trial.state is not None:
+            raise ValueError(f"Finish the test drive of the {self.trial.state['car_name']} first.")
+        is_career = bool(offer and offer.get("job_type") in career_jobs.CAREER_TYPES)
+        if is_career:
+            self.career.check_accept(offer, g_cur)
         if offer and offer.get("job_type") == "taxi":
             lic = self.db.get_ring_taxi_license(required_laps=self.lap_tracker.required_laps)
             if not lic["unlocked"]:
@@ -715,7 +724,7 @@ class EifelCompanionApp:
                 extract_car_damage(car_obj), extract_max_zone_damage(car_obj)
             ):
                 raise ValueError("Car is heavily damaged — repair it before starting a NurbTaxi lap.")
-        if not g_cur["allowed_for_jobs"]:
+        if not is_career and not g_cur["allowed_for_jobs"]:
             raise ValueError(g_cur["reason"] or "Switch to an owned vehicle in ACE first.")
         if offer and offer.get("job_type") == "passenger" and g_cur.get("has_passenger_seat") is False and g_cur.get("enforce_garage", True):
             raise ValueError("No passenger seat in this single-seater — switch to a 2+ seat car in ACE.")
@@ -745,6 +754,10 @@ class EifelCompanionApp:
             "icon": "🏁" if is_taxi else ("🧑" if is_ride else "📦"),
             "contract": {k: v for k, v in active.items() if k != "_offer_backup"},
         }
+        if is_career:
+            first = active["stops"][0]
+            ev["message"] = f"{first['label']} · {first['name']}"
+            ev["icon"] = str(active.get("icon") or "📦")
         await self.server.broadcast_json(
             {"type": "contract_event", "event": ev, "contracts": snap, "contract_live": self.contracts.latest_live}
         )
@@ -800,7 +813,7 @@ class EifelCompanionApp:
     # --- Phase 4A: Virtual garage & dealership endpoints ---
     async def _api_get_garage(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         self.garage.get_current(self.latest_telemetry)
-        return 200, {"garage": self.garage.get_snapshot(include_catalog=True)}
+        return 200, {"garage": self.garage.get_snapshot(include_catalog=True), "trial": self.trial.snapshot()}
 
     async def _api_get_garage_history(self, _req: HttpRequest, params: dict[str, str]) -> tuple[int, Any]:
         car_id = int(params["id"])
@@ -1819,7 +1832,9 @@ class EifelCompanionApp:
                 payload["economy"] = self.db.get_economy_snapshot()
                 play_payout_sound(enabled=self.enable_beep)
                 done_type = str(cev.get("job_type") or "courier")
-                if done_type in ("passenger", "taxi"):
+                if done_type in career_jobs.CAREER_TYPES:
+                    asyncio.create_task(self._career_refill(done_type))
+                elif done_type in ("passenger", "taxi"):
                     asyncio.create_task(
                         self._replace_single_offer_background(done_type, str(cev.get("ride_style") or ""))
                     )
@@ -1827,6 +1842,8 @@ class EifelCompanionApp:
                     asyncio.create_task(self._refresh_offers_background(only_if_empty=False, kind="courier"))
             elif ckind == "contract_failed":
                 play_radar_warn_sound(enabled=self.enable_beep)
+                if str(cev.get("job_type") or "") in career_jobs.CAREER_TYPES:
+                    asyncio.create_task(self._career_refill(str(cev.get("job_type"))))
             else:
                 play_prompt_sound(enabled=self.enable_beep)
             await self.server.broadcast_json(payload)
@@ -1851,6 +1868,8 @@ class EifelCompanionApp:
 
         for qev in self.messages.update(frame, current_car_tier=cur_tier):
             await self._emit_quest_event(qev)
+
+        await self._trial_tick(frame, t0)
 
         if frame.get("connected"):
             await self.server.broadcast_json({"type": "telemetry", "telemetry": frame})

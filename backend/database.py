@@ -1405,8 +1405,11 @@ class EifelDatabase:
             return "WHERE tier LIKE 'ride:%'"
         if kind == "taxi":
             return "WHERE tier LIKE 'taxi:%'"
+        career = "(tier LIKE 'rescue:%' OR tier LIKE 'test:%' OR tier LIKE 'transfer:%' OR tier LIKE 'group:%')"
+        if kind == "career":
+            return f"WHERE {career}"
         if kind == "courier":
-            return "WHERE tier NOT LIKE 'ride:%' AND tier NOT LIKE 'taxi:%'"
+            return f"WHERE tier NOT LIKE 'ride:%' AND tier NOT LIKE 'taxi:%' AND NOT {career}"
         return ""
 
     def list_contract_history(self, limit: int = 20, *, kind: str = "all") -> list[dict[str, Any]]:

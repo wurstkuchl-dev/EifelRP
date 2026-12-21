@@ -15,6 +15,8 @@ Eine Karriere für den Eifel Free Roam in **Assetto Corsa EVO**: ein Smartphone 
 | Funktion | Was sie macht |
 | :--- | :--- |
 | **Stammgäste** | Fahrgäste merken sich deine letzte Fahrt. Ab 4,5★ werden sie Stammgäste, buchen öfter und zahlen bis zu 30 % mehr. Unter 3★ bleiben sie weg, bis du 5 weitere Aufträge erledigt hast. |
+| **Sonderaufträge** | Neue Handy-App mit vier Auftragsarten: **Pannenhilfe** (schnell hin, helfen, manchmal abschleppen), **Testfahrt** (Rundkurs mit drei Prüfaufgaben, bezahlt nach Punkten), **Überführung** (ein fremdes Auto unbeschädigt ans Ziel bringen) und **Sammelfahrt** (zwei oder drei Fahrgäste, braucht genug Sitze). |
+| **Probefahrt beim Händler** | Jedes Auto, das du nicht besitzt, 5, 10 oder 15 Minuten kostenlos fahren. Schaden und Überziehen kosten. Danach gibt es eine Zusammenfassung mit Kaufen-Knopf. |
 | **Autoversicherung** | Alle 25 km ist ein Beitrag fällig. Unfallfrei wird er Schritt für Schritt günstiger, jeder Unfall macht ihn teurer. [Einzelheiten](#autoversicherung) |
 | **Deutsche Fassung** | Oberfläche, Meldungen im Startfenster und Navi-Stimme. Die Sprache richtet sich nach Windows und lässt sich unter **Einstellungen → Sprache** ändern. |
 | **Hinweis auf Updates** | Meldet beim Start, wenn es eine neuere Version dieser Ausgabe gibt. Lädt und installiert nie etwas. |
@@ -47,6 +49,8 @@ Diese Ausgabe bleibt so nah wie möglich am Original, damit neue Versionen von E
 **Was sich anders spielt**
 
 - **Fahrgastangebote:** Stammgäste ändern, wer dich bucht, wie weit gefahren wird und wie viel es gibt (bis zu 30 % mehr). Enttäuschte Fahrgäste bleiben eine Weile weg.
+- **Mehr Aufträge:** Die Sonderaufträge sind neu und zählen für Rang und saubere Serie wie Kurier und Fahrgäste. Die bisherigen Aufträge bleiben unverändert.
+- **Probefahrt:** neu im Händler. Fremde Autos fahren konntest du auch vorher, die Probefahrt bringt Uhr, Kosten und Zusammenfassung dazu.
 - **Kosten:** Der Versicherungsbeitrag alle 25 km ist neu. Unfälle machen ihn teurer. Mietwagen versicherst nicht du, für sie gilt die Selbstbeteiligung der Vermietung.
 - **Alles andere ist unverändert:** Preise, Kurieraufträge, Garage, NurbTaxi, Mietwagen und Blitzer funktionieren wie im Original. Stammgäste und Versicherung lassen sich in den Einstellungen ausschalten, dann sind Fahrgastaufträge und Kosten wie im Original.
 
@@ -54,9 +58,11 @@ Diese Ausgabe bleibt so nah wie möglich am Original, damit neue Versionen von E
 
 | Datei | Änderung |
 | :--- | :--- |
-| `backend/server.py` | lädt Versicherung, Stammgäste, Einstellungen und die deutsche Konsole. Nachrichten in der Konsole werden nicht mehr nach 90 Zeichen abgeschnitten |
+| `backend/server.py` | lädt Versicherung, Stammgäste, Sonderaufträge, Probefahrt, Einstellungen und die deutsche Konsole. Nachrichten in der Konsole werden nicht mehr nach 90 Zeichen abgeschnitten. Ein Fehler in einem Durchlauf hält die Telemetrie nicht mehr an |
+| `backend/database.py` | eigener Verlauf für Sonderaufträge |
 | `backend/overlay.py` | verhindert einen zweiten Start, passt das Handy an die Windows-Skalierung an |
 | `frontend/phone.html`, `frontend/index.html` | laden die deutschen Texte, die neuen Einstellungen und die VR-Ansicht |
+| `frontend/phone.html`, `frontend/js/phone.js`, `frontend/phone.css` | App „Sonderaufträge“, Probefahrt im Händler, Anzeige laufender Sonderaufträge in Karte, Startseite und Dynamic Island |
 | `start_eifelrp.bat`, `start_browser_only.bat` | prüfen beim Start, ob es eine neue Version dieser Ausgabe gibt |
 | `tools/build_release_zip.py` | benennt das Archiv nach dieser Ausgabe, lässt `.github` weg |
 | `README.md`, `CHANGELOG.md` | beschreiben diese Ausgabe |
@@ -66,6 +72,7 @@ Diese Ausgabe bleibt so nah wie möglich am Original, damit neue Versionen von E
 | Datei | Inhalt |
 | :--- | :--- |
 | `backend/driving_record.py` | Stammgäste und Versicherung |
+| `backend/career_jobs.py` | Sonderaufträge und Probefahrt |
 | `backend/extras.py`, `frontend/js/extras.js` | Version, Sprache, Schalter in den Einstellungen |
 | `backend/console_de.py`, `frontend/js/lang_de.js`, `frontend/audio/gps/de_*` | deutsche Konsole, Oberfläche und Navi-Stimme |
 | `backend/update_check.py` | Hinweis auf neue Versionen beim Start |

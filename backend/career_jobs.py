@@ -1,0 +1,1548 @@
+"""
+EifelRP Career Edition - special jobs and dealer test drives (not part of upstream EifelRP).
+
+Special jobs run through the normal contract slot (one job at a time) but use a list of stops:
+
+  rescue     Roadside Assistance: reach a stranded car fast, help on the spot, sometimes tow
+             the driver to a workshop.
+  test_run   Test Run: a loop of three sections from a workshop, each with a driving task.
+  transfer   Vehicle Transfer: bring a specific dealer car from A to B without damage.
+  group      Group Ride: collect two or three passengers, drive them to one destination.
+
+Dealer test drive: any catalog car you do not own, free for 5, 10 or 15 minutes of driving.
+
+`install(app)` hooks everything into the running app, like driving_record.py. The contract
+engine keeps `pickup` = first stop and `dropoff` = last stop and `stage` = to_pickup/to_dropoff,
+so every existing screen keeps working. Design and field list:
+acevo-karriere/sonderauftraege.md in the personalcomputer repo.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import random
+import time
+import uuid
+from typing import Any
+
+from backend.car_catalog import CAR_BY_ID, CAR_CATALOG, SINGLE_SEATER_IDS, match_catalog_car, normalize_car_name
+from backend.contracts import (
+    CLEAN_DAMAGE_LIMIT,
+    CLEAN_STREAK_MAX,
+    CLEAN_STREAK_STEP_PCT,
+    STOP_MAX_SPEED_KMH,
+    STOP_MIN_RADIUS_M,
+    _extract_damage,
+    _extract_horiz_g,
+    _poi_stop,
+    _round10,
+    satisfaction_to_stars,
+)
+from backend.rentals import compute_deductible, compute_rental_quote
+from backend.telemetry import is_eifel_free_roam
+
+CAREER_TYPES = ("rescue", "test_run", "transfer", "group")
+OFFER_COUNT = 4
+OFFERS_META_KEY = "career_offers"
+TRIAL_META_KEY = "trial_drive"
+
+TITLES = {
+    "rescue": "Roadside Assistance",
+    "test_run": "Test Run",
+    "transfer": "Vehicle Transfer",
+    "group": "Group Ride",
+}
+ICONS = {"rescue": "🛠", "test_run": "🧪", "transfer": "🚚", "group": "👥"}
+BRIEFS = {
+    "rescue": "Get there fast and help the stranded driver.",
+    "test_run": "Drive the test loop and score each section.",
+    "transfer": "Deliver the customer's car without a scratch.",
+    "group": "Collect everyone, then drive them smoothly to the destination.",
+}
+
+# --- Roadside assistance ---
+RESCUE_PROBLEMS = (
+    {"key": "jump", "label": "Jump start", "dwell": 8.0, "tow": False, "done": "Car Running Again"},
+    {"key": "tyre", "label": "Flat tyre", "dwell": 12.0, "tow": False, "done": "Tyre Changed"},
+    {"key": "tow", "label": "Tow", "dwell": 6.0, "tow": True, "done": "Hooked Up"},
+)
+RESCUE_CUSTOMERS = (
+    ("Jonas P.", "Ring Tourist"),
+    ("Petra S.", "Commuter"),
+    ("Marek D.", "Delivery Driver"),
+    ("Anja W.", "Hotel Guest"),
+    ("Tim K.", "Student"),
+    ("Familie Becker", "Day Trippers"),
+)
+RESCUE_AVG_KMH = 65.0
+RESCUE_BUFFER_SEC = 45.0
+
+# --- Test run ---
+TEST_TASKS = {
+    "smooth": {"key": "smooth", "label": "Smooth", "hint": "Keep cornering and braking under 0.45 g"},
+    "steady": {"key": "steady", "label": "Steady pace", "hint": "Hold 60–100 km/h"},
+    "limit": {"key": "limit", "label": "Speed limit", "hint": "Never above 50 km/h"},
+    "brisk": {"key": "brisk", "label": "Brisk", "hint": "Average above 55 km/h"},
+}
+TEST_SMOOTH_G = 0.45
+TEST_STEADY_MIN, TEST_STEADY_MAX = 60.0, 100.0
+TEST_LIMIT_KMH = 53.0  # 50 km/h + 3 km/h tolerance
+TEST_BRISK_FULL_KMH, TEST_BRISK_ZERO_KMH = 55.0, 35.0
+TEST_COUNT_MIN_KMH = 15.0
+TEST_MAX_DAMAGE = 20.0
+TEST_CLIENTS = ("Bilstein test team", "Tyre supplier", "Hyundai N engineers", "Suspension start-up")
+
+# --- Transfer ---
+TRANSFER_MAX_DAMAGE = 30.0
+TRANSFER_PERFECT_DAMAGE = 2.0
+TRANSFER_DAMAGE_PCT = 3.0  # % of base pay per damage point
+TRANSFER_CLIENTS = ("Private collector", "Dealer stock", "Leasing return", "Track day customer")
+
+# --- Group ride ---
+GROUP_STYLE = {
+    "g_limit": 0.62,
+    "g_drain": 14.0,
+    "spd_limit": 140.0,
+    "spd_drain": 0.14,
+    "recover_rate": 1.2,
+    "damage_pen": 20.0,
+    "ticket_pen": 22.0,
+}
+GROUP_RIDERS = (
+    ("Hannah M.", "Hotel Guest", "Thanks for picking us up!"),
+    ("Thomas W.", "Local Host", "The others are on the way."),
+    ("Lena F.", "Marshal", "Shift starts soon, no stress though."),
+    ("Kai R.", "Mechanic", "Long day at the paddock."),
+    ("Sara B.", "Photographer", "Careful, camera bag on my lap."),
+    ("Mo A.", "Sim Racer", "First time in the Eifel!"),
+    ("Ute L.", "Pensioner", "We are off to the Stammtisch."),
+    ("Paul G.", "Student", "Splitting the fare, right?"),
+)
+GROUP_MULT = 1.1
+
+# Seats including the driver. Cars not listed count as two-seaters, race cars as one.
+SEATS: dict[str, int] = {
+    "vw_golf_mk1_gti": 5, "toyota_ae86": 4, "alfa_giulia_sprint_gta": 4, "renault_5_gt_turbo": 4,
+    "mini_john_cooper_s": 4, "alfa_75_turbo": 5, "toyota_gr86": 4, "hyundai_i30_n": 5,
+    "alfa_junior_veloce": 5, "alpine_a290": 5, "vw_golf_8_gti_cs": 5, "ford_escort_rs_cosworth": 5,
+    "vw_golf_8_r": 5, "lancia_delta_hf_evo2": 5, "bmw_m3_e30_evo": 5, "mercedes_190e_evo2": 5,
+    "audi_rs3_8y": 5, "amg_a45_s": 5, "audi_sport_quattro": 4, "bmw_m3_e46_csl": 4, "bmw_m2_g87": 4,
+    "toyota_supra_mk4": 4, "chevy_camaro_zl1_1le": 4, "porsche_911_turbo_36": 4, "amg_g63": 5,
+    "audi_rs6_avant": 5, "bmw_m8_comp": 4, "amg_gt63": 4, "ferrari_purosangue": 4,
+}
+RACE_CAR_IDS = frozenset({
+    "caterham_academy", "bmw_m2_cs_racing", "porsche_718_gt4_cs", "audi_r8_gt4_evo", "ktm_xbow_gt4",
+    "porsche_911_gt3_cup", "ferrari_488_challenge", "lambo_huracan_st_evo2", "ktm_xbow_gt2", "maserati_gt2",
+    "audi_r8_lms_gt2", "amg_gt2", "porsche_911_gt2_rs_cs", "bmw_m4_gt3_evo", "audi_r8_gt3_evo2",
+    "ford_mustang_gt3", "ferrari_296_gt3", "porsche_935", "porsche_911_rennsport", "ferrari_f40_lm",
+})
+
+# --- Dealer test drive ---
+TRIAL_MINUTES = (5, 10, 15)
+TRIAL_WAIT_SEC = 600.0
+TRIAL_GRACE_SEC = 60.0
+TRIAL_LIVE_EVERY_SEC = 1.0
+
+
+def seats_for(catalog_id: str | None) -> int:
+    cid = str(catalog_id or "")
+    if cid in SINGLE_SEATER_IDS or cid in RACE_CAR_IDS:
+        return 1
+    return SEATS.get(cid, 2)
+
+
+def _car_matches(raw_model: str, catalog_id: str, car_name: str) -> bool:
+    if not raw_model:
+        return False
+    cat = match_catalog_car(raw_model)
+    if cat is not None:
+        return cat["id"] == catalog_id
+    norm = normalize_car_name(raw_model)
+    return bool(norm and norm == normalize_car_name(car_name))
+
+
+def _model(telemetry: dict[str, Any] | None) -> str:
+    if not telemetry or not telemetry.get("connected"):
+        return ""
+    return str((telemetry.get("driver") or {}).get("car_model") or "").strip()
+
+
+def _clock(telemetry: dict[str, Any] | None) -> str:
+    return str(((telemetry or {}).get("clock") or {}).get("formatted") or "")
+
+
+def _disp_dist(dist: float) -> int:
+    return int(round(dist / 5.0) * 5) if dist > 100.0 else int(round(dist))
+
+
+def _stop(poi: dict[str, Any], action: str, label: str, dwell: float = 1.2) -> dict[str, Any]:
+    out = _poi_stop(poi)
+    out.update({"action": action, "label": label, "dwell_sec": float(dwell)})
+    return out
+
+
+def _clean_active(active: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in active.items() if k != "_offer_backup"}
+
+
+class CareerJobs:
+    """Offers, live progress and payouts of the special jobs."""
+
+    def __init__(self, app: Any, *, rng: random.Random | None = None) -> None:
+        self.app = app
+        self.db = app.db
+        self.contracts = app.contracts
+        self.router = app.contracts.router
+        self.garage = app.garage
+        self._rng = rng or random.Random()
+        self.offers: list[dict[str, Any]] = self._load_offers()
+        self._reset_runtime()
+
+    # ------------------------------------------------------------------ storage
+    def _load_offers(self) -> list[dict[str, Any]]:
+        row = self.db._conn.execute("SELECT value FROM meta WHERE key = ?", (OFFERS_META_KEY,)).fetchone()
+        if not row:
+            return []
+        try:
+            data = json.loads(row["value"])
+        except (TypeError, ValueError):
+            return []
+        return [o for o in data if isinstance(o, dict) and o.get("job_type") in CAREER_TYPES] if isinstance(data, list) else []
+
+    def _save_offers(self) -> None:
+        self.db._conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            (OFFERS_META_KEY, json.dumps(self.offers, ensure_ascii=False)),
+        )
+        self.db._conn.commit()
+
+    def _reset_runtime(self) -> None:
+        self._dwell_since: float | None = None
+        self._last_ts: float | None = None
+        self._last_damage: float | None = None
+        self._dmg_accum = 0.0
+        self._last_feedback_ts = -1e9
+        self._last_persist_ts = 0.0
+
+    # ------------------------------------------------------------------ helpers
+    def _eligible(self, pois: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        use_snap = self.router.vectors_path.is_file()
+        return [p for p in pois if self.contracts._is_eligible_poi(p, use_road_snap=use_snap)]
+
+    def _road(self, ax: float, az: float, bx: float, bz: float) -> tuple[float, list] | None:
+        """Road distance in metres and route points, or None if there is no road route."""
+        if self.router.vectors_path.is_file():
+            res = self.router.route(ax, az, bx, bz)
+            if res.get("mode") != "road":
+                return None
+            return float(res["distance_m"]), list(res.get("points") or [])
+        straight = math.hypot(bx - ax, bz - az)
+        return straight * 1.25, [[ax, az], [bx, bz]]
+
+    def _car_pos(self, telemetry: dict[str, Any] | None) -> tuple[float, float] | None:
+        car = (telemetry or {}).get("car") if (telemetry or {}).get("connected") else None
+        if not car:
+            return None
+        x, z = float(car.get("x", 0.0)), float(car.get("z", 0.0))
+        if abs(x) <= 1e-2 and abs(z) <= 1e-2:
+            return None
+        return x, z
+
+    def _base_offer(self, job_type: str, stops: list[dict[str, Any]], route_m: float, pos: tuple[float, float] | None) -> dict[str, Any]:
+        first = stops[0]
+        approach_m = math.hypot(float(first["x"]) - pos[0], float(first["z"]) - pos[1]) if pos else 0.0
+        return {
+            "id": uuid.uuid4().hex[:10],
+            "job_type": job_type,
+            "title": TITLES[job_type],
+            "icon": ICONS[job_type],
+            "brief": BRIEFS[job_type],
+            "tier": job_type,
+            "stops": stops,
+            "pickup": dict(stops[0]),
+            "dropoff": dict(stops[-1]),
+            "distance_m": int(round(route_m)),
+            "distance_km": round(max(0.1, route_m / 1000.0), 2),
+            "has_approach": pos is not None,
+            "approach_km": round(approach_m / 1000.0, 2),
+            "target_sec": None,
+            "time_bonus_eur": 0.0,
+            "payout_mult_fixed": False,
+            "requirements": {
+                "seats_needed": None,
+                "car_catalog_id": None,
+                "car_name": None,
+                "car_tier_label": None,
+                "own_car": True,
+            },
+        }
+
+    @staticmethod
+    def _finish_pricing(offer: dict[str, Any], base: float, bonus: float, time_bonus: float = 0.0) -> dict[str, Any]:
+        offer["base_eur"] = float(base)
+        offer["clean_bonus_eur"] = float(bonus)
+        offer["time_bonus_eur"] = float(time_bonus)
+        offer["max_eur"] = float(base + bonus + time_bonus)
+        return offer
+
+    # ------------------------------------------------------------------ offer builders
+    def _make_rescue(self, pois: list[dict[str, Any]], pos: tuple[float, float] | None) -> dict[str, Any] | None:
+        garages = [p for p in pois if p.get("category") == "garage"]
+        pairs = [(a, b) for a in pois for b in pois if a is not b]
+        self._rng.shuffle(pairs)
+        for a, b in pairs[:30]:
+            road = self._road(float(a["x"]), float(a["z"]), float(b["x"]), float(b["z"]))
+            if road is None or not (1200.0 <= road[0] <= 7000.0):
+                continue
+            pts, frac = road[1], self._rng.uniform(0.35, 0.65)
+            if len(pts) >= 3:
+                p = pts[int(len(pts) * frac)]
+                bx, bz = float(p[0]), float(p[1])
+            else:  # no road map yet: a point on the straight line
+                bx = float(a["x"]) + (float(b["x"]) - float(a["x"])) * frac
+                bz = float(a["z"]) + (float(b["z"]) - float(a["z"])) * frac
+            problem = self._rng.choice(RESCUE_PROBLEMS)
+            name, role = self._rng.choice(RESCUE_CUSTOMERS)
+            spot = {
+                "poi_id": None,
+                "name": f"{a['name']} ↔ {b['name']}",
+                "category": "custom",
+                "x": round(bx, 2),
+                "z": round(bz, 2),
+                "radius_m": 40.0,
+                "action": "service",
+                "label": "Help at the car",
+                "dwell_sec": problem["dwell"],
+            }
+            stops = [spot]
+            tow_m = 0.0
+            if problem["tow"]:
+                best = None
+                for g in garages:
+                    r = self._road(bx, bz, float(g["x"]), float(g["z"]))
+                    if r is not None and r[0] >= 500.0 and (best is None or r[0] < best[1]):
+                        best = (g, r[0])
+                if best is None:
+                    continue
+                tow_m = best[1]
+                stops.append(_stop(best[0], "dropoff", f"Take {name} to the workshop", 1.5))
+            offer = self._base_offer("rescue", stops, tow_m, pos)
+            approach_km = min(10.0, offer["approach_km"]) if pos else 2.0
+            base = _round10(220.0 + approach_km * 120.0 + (tow_m / 1000.0) * 110.0)
+            offer.update(
+                {
+                    "tier": f"rescue:{problem['key']}",
+                    "cargo": f"{problem['label']} · {name}",
+                    "problem": problem["label"],
+                    "problem_key": problem["key"],
+                    "done_title": problem["done"],
+                    "customer_name": name,
+                    "customer_role": role,
+                    "passenger_name": name if problem["tow"] else "",
+                    "tow": bool(problem["tow"]),
+                }
+            )
+            return self._finish_pricing(offer, base, _round10(base * 0.15), _round10(base * 0.40))
+        return None
+
+    def _make_test_run(self, pois: list[dict[str, Any]], pos: tuple[float, float] | None) -> dict[str, Any] | None:
+        starts = [p for p in pois if p.get("category") == "garage"] or list(pois)
+        self._rng.shuffle(starts)
+        for start in starts[:6]:
+            others = [p for p in pois if p is not start]
+            self._rng.shuffle(others)
+            legs: list[float] = []
+            chain = [start]
+            for cand in others:
+                if len(chain) == 3:
+                    break
+                prev = chain[-1]
+                r = self._road(float(prev["x"]), float(prev["z"]), float(cand["x"]), float(cand["z"]))
+                if r is None or not (1000.0 <= r[0] <= 4500.0):
+                    continue
+                chain.append(cand)
+                legs.append(r[0])
+            if len(chain) < 3:
+                continue
+            back = self._road(float(chain[-1]["x"]), float(chain[-1]["z"]), float(start["x"]), float(start["z"]))
+            if back is None or not (600.0 <= back[0] <= 6000.0):
+                continue
+            legs.append(back[0])
+            keys = self._rng.sample(list(TEST_TASKS), 3)
+            tasks = [dict(TEST_TASKS[k], score=None, done=False) for k in keys]
+            stops = [_stop(start, "start", f"Start at {start['name']}")]
+            for i, cp in enumerate(chain[1:], start=1):
+                stops.append(_stop(cp, "checkpoint", f"Checkpoint {i} · {tasks[i - 1]['label']}"))
+            stops.append(_stop(start, "finish", f"Finish at {start['name']}"))
+            total_m = sum(legs)
+            offer = self._base_offer("test_run", stops, total_m, pos)
+            base = _round10(260.0 + (total_m / 1000.0) * 110.0)
+            client = self._rng.choice(TEST_CLIENTS)
+            offer.update(
+                {
+                    "tier": "test:" + "-".join(keys),
+                    "cargo": f"{client} · {len(legs)} sections",
+                    "client": client,
+                    "tasks": tasks,
+                    "leg_m": [int(round(m)) for m in legs],
+                }
+            )
+            return self._finish_pricing(offer, base, _round10(base * 0.60))
+        return None
+
+    def _make_transfer(self, pois: list[dict[str, Any]], pos: tuple[float, float] | None) -> dict[str, Any] | None:
+        owned = {str(c.get("catalog_id")) for c in self.db.list_garage_cars()} if hasattr(self.db, "list_garage_cars") else set()
+        cars = [
+            c for c in CAR_CATALOG
+            if c["tier"] != "starter" and seats_for(c["id"]) >= 2 and c["id"] not in owned
+        ] or [c for c in CAR_CATALOG if c["tier"] != "starter" and seats_for(c["id"]) >= 2]  # road cars only
+        car = self._rng.choice(cars)
+        sources = [p for p in pois if p.get("category") in ("garage", "delivery")] or list(pois)
+        pairs = [(a, b) for a in sources for b in pois if a is not b]
+        self._rng.shuffle(pairs)
+        for a, b in pairs[:30]:
+            r = self._road(float(a["x"]), float(a["z"]), float(b["x"]), float(b["z"]))
+            if r is None or not (3000.0 <= r[0] <= 12000.0):
+                continue
+            stops = [
+                _stop(a, "pickup", f"Collect the {car['name']}", 1.5),
+                _stop(b, "dropoff", f"Deliver the {car['name']}", 1.5),
+            ]
+            offer = self._base_offer("transfer", stops, r[0], pos)
+            mult = float(car["payout_mult"])
+            base = _round10((200.0 + (r[0] / 1000.0) * 130.0) * mult)
+            offer.update(
+                {
+                    "tier": f"transfer:{car['tier']}",
+                    "cargo": f"{car['name']} · {self._rng.choice(TRANSFER_CLIENTS)}",
+                    "payout_mult_fixed": True,
+                    "car_catalog_id": car["id"],
+                    "car_name": car["name"],
+                    "car_tier_label": f"{car['tier_code']} {car['tier_label']}",
+                    "car_value_eur": float(car["price_eur"]),
+                    "max_damage": TRANSFER_MAX_DAMAGE,
+                }
+            )
+            offer["requirements"].update(
+                {
+                    "car_catalog_id": car["id"],
+                    "car_name": car["name"],
+                    "car_tier_label": offer["car_tier_label"],
+                    "own_car": False,
+                }
+            )
+            return self._finish_pricing(offer, base, _round10(base * 0.30))
+        return None
+
+    def _make_group(self, pois: list[dict[str, Any]], pos: tuple[float, float] | None) -> dict[str, Any] | None:
+        dests = [p for p in pois if p.get("category") in ("delivery", "landmark", "garage")] or list(pois)
+        self._rng.shuffle(dests)
+        n = self._rng.choice((2, 2, 3))
+        for dest in dests[:6]:
+            cands = [p for p in pois if p is not dest]
+            self._rng.shuffle(cands)
+            # Build the pickup chain backwards from the destination: each new pickup lies before the previous one.
+            chain = [dest]
+            legs: list[float] = []
+            for cand in cands:
+                if len(chain) == n + 1:
+                    break
+                nxt = chain[0]
+                r = self._road(float(cand["x"]), float(cand["z"]), float(nxt["x"]), float(nxt["z"]))
+                min_m = 1500.0 if nxt is dest else 700.0
+                if r is None or not (min_m <= r[0] <= 4000.0):
+                    continue
+                chain.insert(0, cand)
+                legs.insert(0, r[0])
+            if len(chain) < n + 1:
+                continue
+            riders = list(GROUP_RIDERS)
+            self._rng.shuffle(riders)
+            passengers = []
+            stops = []
+            base = 0.0
+            for i, poi in enumerate(chain[:-1]):
+                name, role, quote = riders[i]
+                onboard_m = sum(legs[i:])
+                base += (150.0 + (onboard_m / 1000.0) * 120.0) * GROUP_MULT
+                passengers.append({"name": name, "role": role, "quote": quote, "stop_idx": i, "onboard_km": round(onboard_m / 1000.0, 2)})
+                stops.append(_stop(poi, "pickup", f"Pick up {name}", 2.0))
+            names = " & ".join(p["name"] for p in passengers)
+            stops.append(_stop(dest, "dropoff", f"Drop off {names}", 2.0))
+            offer = self._base_offer("group", stops, sum(legs), pos)
+            base = _round10(base)
+            offer.update(
+                {
+                    "tier": f"group:{n}",
+                    "cargo": f"{n} passengers · {dest['name']}",
+                    "passengers": passengers,
+                    "passenger_name": names,
+                    "start_satisfaction": 100.0,
+                }
+            )
+            offer["requirements"]["seats_needed"] = n + 1
+            return self._finish_pricing(offer, base, _round10(base * 0.35))
+        return None
+
+    BUILDERS = {
+        "rescue": "_make_rescue",
+        "test_run": "_make_test_run",
+        "transfer": "_make_transfer",
+        "group": "_make_group",
+    }
+
+    def _build(self, job_type: str, pois: list[dict[str, Any]], pos: tuple[float, float] | None) -> dict[str, Any] | None:
+        try:
+            return getattr(self, self.BUILDERS[job_type])(pois, pos)
+        except Exception as exc:  # one broken builder must not empty the whole board
+            print(f"[Special Jobs] Could not build a {job_type} offer: {exc}", flush=True)
+            return None
+
+    def generate(self, pois: list[dict[str, Any]], telemetry: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        eligible = self._eligible(pois)
+        if len(eligible) < 3:
+            self.offers = []
+            self._save_offers()
+            return []
+        pos = self._car_pos(telemetry)
+        offers = []
+        for jt in CAREER_TYPES[:OFFER_COUNT]:
+            o = self._build(jt, eligible, pos)
+            if o is not None:
+                offers.append(o)
+        self.offers = offers
+        self._save_offers()
+        return list(self.offers)
+
+    def replace_one(self, job_type: str, pois: list[dict[str, Any]], telemetry: dict[str, Any] | None = None) -> None:
+        """Refill the slot of a finished job type, keep the other offers."""
+        if job_type not in CAREER_TYPES or any(o["job_type"] == job_type for o in self.offers):
+            return
+        o = self._build(job_type, self._eligible(pois), self._car_pos(telemetry))
+        if o is not None:
+            self.offers = sorted(self.offers + [o], key=lambda x: CAREER_TYPES.index(x["job_type"]))  # one assignment
+            self._save_offers()
+
+    def find(self, offer_id: str) -> dict[str, Any] | None:
+        oid = str(offer_id or "").strip()
+        return next((dict(o) for o in self.offers if o["id"] == oid), None)
+
+    # ------------------------------------------------------------------ accepting
+    def check_accept(self, offer: dict[str, Any], g_cur: dict[str, Any]) -> None:
+        """Raise ValueError with a message for the phone if the current car cannot take the job."""
+        jt = offer.get("job_type")
+        if jt == "transfer":
+            return  # any car: you switch into the customer's car afterwards
+        if not g_cur.get("allowed_for_jobs"):
+            raise ValueError(g_cur.get("reason") or "Switch to an owned vehicle in ACE first.")
+        if jt == "group":
+            need = int((offer.get("requirements") or {}).get("seats_needed") or 3)
+            have = seats_for(g_cur.get("catalog_id"))
+            if have < need:
+                raise ValueError(f"Group ride needs {need} seats, this car has {have}. Switch to a bigger car in ACE.")
+        if jt == "rescue" and offer.get("tow") and g_cur.get("has_passenger_seat") is False:
+            raise ValueError("No passenger seat in this single-seater — switch to a 2+ seat car in ACE.")
+
+    def accept(self, offer_id: str, *, payout_mult: float, car_tier_label: str, telemetry: dict[str, Any] | None) -> dict[str, Any]:
+        c = self.contracts
+        if c.active is not None:
+            raise ValueError("Finish or cancel your active job before accepting another.")
+        offer = next((o for o in self.offers if o["id"] == str(offer_id or "").strip()), None)
+        if offer is None:
+            raise ValueError("Offer expired — refresh the board.")
+        mult = 1.0 if offer.get("payout_mult_fixed") else max(1.0, min(5.0, float(payout_mult)))
+        base = _round10(float(offer["base_eur"]) * mult)
+        bonus = _round10(float(offer["clean_bonus_eur"]) * mult)
+        time_bonus = _round10(float(offer.get("time_bonus_eur") or 0.0) * mult) if float(offer.get("time_bonus_eur") or 0.0) > 0 else 0.0
+        stops = [dict(s) for s in offer["stops"]]
+        active = {
+            **offer,
+            "_offer_backup": dict(offer),
+            "stops": stops,
+            "base_eur": base,
+            "clean_bonus_eur": bonus,
+            "time_bonus_eur": time_bonus,
+            "max_eur": base + bonus + time_bonus,
+            "payout_mult": round(mult, 2),
+            "car_tier_label": str(car_tier_label or ""),
+            "stage": "to_pickup",
+            "stop_idx": 0,
+            "total_stops": len(stops),
+            "current_stop": dict(stops[0]),
+            "clean": True,
+            "damage_taken": 0.0,
+            "tickets_hit": 0,
+            "elapsed_sec": 0.0,
+            "accepted_at": time.time(),
+        }
+        if offer["job_type"] == "rescue":
+            pos = self._car_pos(telemetry)
+            if pos is not None:
+                r = self._road(pos[0], pos[1], float(stops[0]["x"]), float(stops[0]["z"]))
+                dist = r[0] if r is not None else math.hypot(pos[0] - stops[0]["x"], pos[1] - stops[0]["z"]) * 1.3
+            else:
+                dist = float(offer.get("approach_km") or 2.0) * 1000.0
+            active["target_sec"] = int(round(dist / (RESCUE_AVG_KMH / 3.6) + RESCUE_BUFFER_SEC))
+            active["distance_km"] = round((dist + float(offer.get("distance_m") or 0)) / 1000.0, 2)
+        if offer["job_type"] == "group":
+            active["onboard"] = 0
+            active["satisfaction"] = 100.0
+            active["stars"] = satisfaction_to_stars(100.0)
+            active["mood_text"] = ""
+        if offer["job_type"] == "rescue" and offer.get("tow"):
+            active["satisfaction"] = 100.0
+            active["stars"] = satisfaction_to_stars(100.0)
+            active["mood_text"] = ""
+        if offer["job_type"] == "test_run":
+            active["tasks"] = [dict(t, score=None, done=False) for t in offer["tasks"]]
+            active["leg_acc"] = {"ok": 0.0, "total": 0.0, "dist": 0.0, "time": 0.0}
+        c.active = active
+        c.latest_live = None
+        self._reset_runtime()
+        self._last_persist_ts = time.monotonic()
+        self.db.set_active_contract(active)
+        self.offers = [o for o in self.offers if o["id"] != offer["id"]]
+        self._save_offers()
+        return dict(active)
+
+    def restore_offer(self, prev: dict[str, Any] | None) -> None:
+        """Put a cancelled special job back on the board."""
+        backup = (prev or {}).get("_offer_backup")
+        if not isinstance(backup, dict) or backup.get("job_type") not in CAREER_TYPES:
+            return
+        if any(o["id"] == backup["id"] or o["job_type"] == backup["job_type"] for o in self.offers):
+            return
+        self.offers = sorted(self.offers + [dict(backup)], key=lambda x: CAREER_TYPES.index(x["job_type"]))
+        self._save_offers()
+
+    # ------------------------------------------------------------------ live progress
+    def vehicle_state(self, active: dict[str, Any], telemetry: dict[str, Any], vehicle_allowed: bool) -> tuple[bool, str | None]:
+        jt = active.get("job_type")
+        if jt == "transfer":
+            if _car_matches(_model(telemetry), str(active.get("car_catalog_id") or ""), str(active.get("car_name") or "")):
+                return True, None
+            if int(active.get("stop_idx") or 0) == 0:
+                return False, f"Get into a {active.get('car_name')} in ACE to start the transfer"
+            return False, f"Switch back to the {active.get('car_name')} to continue"
+        if not vehicle_allowed:
+            return False, None
+        if jt == "rescue" and active.get("tow") and int(active.get("stop_idx") or 0) >= 1:
+            if (self.garage.latest_current or {}).get("has_passenger_seat") is False:
+                return False, None
+        if jt == "group":
+            cur = self.garage.latest_current or {}
+            need = int((active.get("requirements") or {}).get("seats_needed") or 3)
+            if seats_for(cur.get("catalog_id")) < need:
+                return False, None
+        return True, None
+
+    def _emit_feedback(self, events: list, active: dict[str, Any], ts: float, msg: str, icon: str, *, force: bool = False) -> None:
+        active["mood_text"] = msg
+        if force or ts - self._last_feedback_ts >= 10.0:
+            self._last_feedback_ts = ts
+            events.append(
+                {
+                    "kind": "passenger_feedback",
+                    "title": str(active.get("passenger_name") or active.get("customer_name") or "Passenger"),
+                    "message": msg,
+                    "icon": icon,
+                }
+            )
+
+    def _has_riders(self, active: dict[str, Any]) -> bool:
+        jt = active.get("job_type")
+        if jt == "group":
+            return int(active.get("onboard") or 0) > 0
+        if jt == "rescue":
+            return bool(active.get("tow")) and int(active.get("stop_idx") or 0) >= 1
+        return False
+
+    def _comfort(self, active: dict[str, Any], car: dict[str, Any], speed: float, dt: float, ts: float, events: list) -> None:
+        cfg = GROUP_STYLE
+        sat = float(active.get("satisfaction", 100.0))
+        g = _extract_horiz_g(car)
+        drained = False
+        if g > cfg["g_limit"]:
+            sat -= (g - cfg["g_limit"]) * cfg["g_drain"] * dt
+            drained = True
+            if g >= cfg["g_limit"] + 0.2:
+                self._emit_feedback(events, active, ts, "Easy on the corners, please!", "😬")
+        if speed > cfg["spd_limit"]:
+            sat -= (speed - cfg["spd_limit"]) * cfg["spd_drain"] * dt
+            drained = True
+            if speed >= cfg["spd_limit"] + 15.0:
+                self._emit_feedback(events, active, ts, "Too fast — slow down a bit!", "😬")
+        if not drained and g < 0.45 and 25.0 <= speed <= 125.0:
+            sat += cfg["recover_rate"] * dt
+        sat = max(0.0, min(100.0, sat))
+        active["satisfaction"] = round(sat, 2)
+        active["stars"] = satisfaction_to_stars(sat)
+
+    def _test_sample(self, active: dict[str, Any], car: dict[str, Any], speed: float, dt: float, near_stop: bool) -> bool | None:
+        """Add one sample to the running test section. Returns whether the task is met right now."""
+        idx = int(active.get("stop_idx") or 0)
+        tasks = active.get("tasks") or []
+        if idx < 1 or idx > len(tasks):
+            return None
+        key = tasks[idx - 1]["key"]
+        acc = active.setdefault("leg_acc", {"ok": 0.0, "total": 0.0, "dist": 0.0, "time": 0.0})
+        if not near_stop:
+            acc["time"] += dt
+            acc["dist"] += speed / 3.6 * dt
+        if near_stop or speed < TEST_COUNT_MIN_KMH:
+            if key == "limit":
+                return speed <= TEST_LIMIT_KMH
+            return None
+        if key == "smooth":
+            ok = _extract_horiz_g(car) < TEST_SMOOTH_G
+        elif key == "steady":
+            ok = TEST_STEADY_MIN <= speed <= TEST_STEADY_MAX
+        elif key == "limit":
+            ok = speed <= TEST_LIMIT_KMH
+        else:
+            avg = acc["dist"] / acc["time"] * 3.6 if acc["time"] > 0 else 0.0
+            return avg >= TEST_BRISK_FULL_KMH
+        acc["total"] += dt
+        if ok:
+            acc["ok"] += dt
+        return ok
+
+    @staticmethod
+    def _test_score(active: dict[str, Any], key: str) -> int:
+        acc = active.get("leg_acc") or {}
+        if key == "brisk":
+            avg = float(acc.get("dist", 0.0)) / float(acc["time"]) * 3.6 if float(acc.get("time", 0.0)) > 0 else 0.0
+            frac = (avg - TEST_BRISK_ZERO_KMH) / (TEST_BRISK_FULL_KMH - TEST_BRISK_ZERO_KMH)
+            return int(round(max(0.0, min(1.0, frac)) * 100))
+        total = float(acc.get("total", 0.0))
+        if total < 5.0:
+            return 100
+        return int(round(100.0 * float(acc.get("ok", 0.0)) / total))
+
+    def update(
+        self,
+        telemetry: dict[str, Any],
+        *,
+        vehicle_allowed: bool = True,
+        now: float | None = None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        ts = time.monotonic() if now is None else float(now)
+        c = self.contracts
+        active = c.active
+        if active is None:
+            return [], None
+        if not is_eifel_free_roam(telemetry) or int(telemetry.get("status_code", 0)) != 2:
+            self._dwell_since = None
+            self._last_ts = None
+            return [], (dict(c.latest_live) if c.latest_live else None)
+
+        jt = str(active["job_type"])
+        idx = int(active.get("stop_idx") or 0)
+        stops = active["stops"]
+        stop = stops[idx]
+        car = telemetry.get("car") or {}
+        x, z = float(car.get("x", 0.0)), float(car.get("z", 0.0))
+        speed = float(car.get("speed_kmh", 0.0))
+        damage = _extract_damage(car)
+        physics_ok = telemetry.get("physics_valid", True) is not False
+        stop_r = max(float(stop.get("radius_m") or 32.0), STOP_MIN_RADIUS_M)
+        dist = math.hypot(x - float(stop["x"]), z - float(stop["z"]))
+        events: list[dict[str, Any]] = []
+
+        ok, reason = self.vehicle_state(active, telemetry, vehicle_allowed)
+        if not ok:
+            self._dwell_since = None
+            self._last_ts = None
+            self._last_damage = None  # another car: start damage counting fresh when back
+            live = self._live(active, stop, dist, stop_r, 0.0, ts, locked=True, lock_reason=reason)
+            c.latest_live = live
+            return [], dict(live)
+
+        dt = 0.0
+        if self._last_ts is not None:
+            dt = max(0.0, min(0.5, ts - self._last_ts))
+        self._last_ts = ts
+        started = idx > 0 or jt == "rescue"  # a rescue is timed from accepting
+        if started:
+            active["elapsed_sec"] = float(active.get("elapsed_sec", 0.0)) + dt
+
+        # Damage counts once the job is under way (for rescue: only while helping or towing).
+        # Rescue counts from accepting (the drive there is the job), the others once under way.
+        if physics_ok and self._last_damage is not None and damage > self._last_damage and (idx > 0 or jt == "rescue"):
+            delta = damage - self._last_damage
+            active["damage_taken"] = round(float(active.get("damage_taken", 0.0)) + delta, 1)
+            if active["damage_taken"] >= CLEAN_DAMAGE_LIMIT:
+                active["clean"] = False
+            if self._has_riders(active):
+                self._dmg_accum += delta
+                if self._dmg_accum >= 2.0:
+                    self._dmg_accum = 0.0
+                    sat = max(0.0, float(active.get("satisfaction", 100.0)) - GROUP_STYLE["damage_pen"])
+                    active["satisfaction"] = round(sat, 2)
+                    active["stars"] = satisfaction_to_stars(sat)
+                    self._emit_feedback(events, active, ts, "Whoa — watch the barrier!", "😟", force=True)
+        if physics_ok:
+            self._last_damage = damage
+
+        # Hard limits
+        if jt == "transfer" and float(active.get("damage_taken", 0.0)) >= TRANSFER_MAX_DAMAGE:
+            return self._fail(events, active, "Transfer Refused", f"The customer refused the damaged {active.get('car_name')}.")
+        if jt == "test_run" and float(active.get("damage_taken", 0.0)) > TEST_MAX_DAMAGE:
+            return self._fail(events, active, "Test Aborted", "Too much damage — the test was stopped.")
+
+        near_stop = dist <= stop_r
+        if jt == "rescue" and idx == 0 and near_stop and "arrival_sec" not in active:
+            active["arrival_sec"] = round(float(active.get("elapsed_sec", 0.0)), 1)  # punctual = arrived, not done helping
+        task_ok = None
+        if dt > 0.0:
+            if self._has_riders(active):
+                self._comfort(active, car, speed, dt, ts, events)
+            if jt == "test_run":
+                prev_r = max(float(stops[idx - 1].get("radius_m") or 32.0), STOP_MIN_RADIUS_M) if idx > 0 else 0.0
+                near_prev = idx > 0 and math.hypot(x - float(stops[idx - 1]["x"]), z - float(stops[idx - 1]["z"])) <= prev_r
+                task_ok = self._test_sample(active, car, speed, dt, near_stop or near_prev)
+
+        if ts - self._last_persist_ts >= 5.0:
+            self._last_persist_ts = ts
+            self.db.set_active_contract(active)
+
+        dwell = 0.0
+        need = float(stop.get("dwell_sec") or 1.2)
+        if near_stop and speed < STOP_MAX_SPEED_KMH:
+            if self._dwell_since is None:
+                self._dwell_since = ts
+            dwell = ts - self._dwell_since
+            if dwell >= need:
+                self._dwell_since = None
+                return self._stop_done(events, active, telemetry, ts, damage)
+        else:
+            self._dwell_since = None
+
+        live = self._live(active, stop, dist, stop_r, dwell, ts, task_ok=task_ok)
+        c.latest_live = live
+        return events, dict(live)
+
+    def _live(
+        self,
+        active: dict[str, Any],
+        stop: dict[str, Any],
+        dist: float,
+        stop_r: float,
+        dwell: float,
+        ts: float,
+        *,
+        locked: bool = False,
+        lock_reason: str | None = None,
+        task_ok: bool | None = None,
+    ) -> dict[str, Any]:
+        jt = active["job_type"]
+        idx = int(active.get("stop_idx") or 0)
+        live: dict[str, Any] = {
+            "job_type": jt,
+            "stage": active["stage"],
+            "stop_name": str(stop["name"]),
+            "stop_radius_m": round(stop_r, 1),
+            "distance_m": _disp_dist(dist),
+            "in_zone": dist <= stop_r and not locked,
+            "dwell_sec": round(dwell, 1),
+            "dwell_required_sec": float(stop.get("dwell_sec") or 1.2),
+            "elapsed_sec": int(active.get("elapsed_sec", 0.0)),
+            "target_sec": active.get("target_sec"),
+            "clean": bool(active.get("clean", True)),
+            "tickets_hit": int(active.get("tickets_hit", 0)),
+            "vehicle_locked": locked,
+            "lock_reason": lock_reason,
+            "current_stop_idx": idx,
+            "total_stops": len(active["stops"]),
+            "stop_action": str(stop.get("action") or ""),
+            "stop_label": str(stop.get("label") or ""),
+            "target_x": float(stop["x"]),
+            "target_z": float(stop["z"]),
+        }
+        if jt == "rescue":
+            tgt = active.get("target_sec")
+            live["deadline_left_sec"] = (int(tgt) - int(active.get("elapsed_sec", 0.0))) if tgt is not None and idx == 0 else None
+        if jt == "test_run":
+            tasks = active.get("tasks") or []
+            if 1 <= idx <= len(tasks):
+                t = tasks[idx - 1]
+                live["task"] = {
+                    "key": t["key"],
+                    "label": t["label"],
+                    "hint": t["hint"],
+                    "score": self._test_score(active, t["key"]),
+                    "live_ok": task_ok,
+                }
+                live["task_idx"] = idx - 1
+            else:
+                live["task"] = None
+                live["task_idx"] = None
+        if jt == "transfer":
+            live["damage_taken"] = int(round(float(active.get("damage_taken", 0.0))))
+            live["max_damage"] = int(TRANSFER_MAX_DAMAGE)
+            live["pay_now_eur"] = self._transfer_pay(active)[0]
+        if jt == "group" or (jt == "rescue" and active.get("tow")):
+            sat = float(active.get("satisfaction", 100.0))
+            live["satisfaction"] = int(round(sat))
+            live["stars"] = satisfaction_to_stars(sat)
+            live["mood_text"] = str(active.get("mood_text") or "")
+            live["onboard"] = int(active.get("onboard") or 0) if jt == "group" else (1 if idx >= 1 else 0)
+        return live
+
+    def _advance(self, active: dict[str, Any]) -> None:
+        active["stop_idx"] = int(active["stop_idx"]) + 1
+        active["current_stop"] = dict(active["stops"][active["stop_idx"]])
+        active["stage"] = "to_dropoff"
+        self._dwell_since = None
+        self.db.set_active_contract(active)
+
+    def _stop_done(
+        self, events: list, active: dict[str, Any], telemetry: dict[str, Any], ts: float, damage: float
+    ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        jt = active["job_type"]
+        idx = int(active["stop_idx"])
+        last = idx >= len(active["stops"]) - 1
+        if jt == "test_run" and idx >= 1:
+            t = active["tasks"][idx - 1]
+            t["score"] = self._test_score(active, t["key"])
+            t["done"] = True
+            active["leg_acc"] = {"ok": 0.0, "total": 0.0, "dist": 0.0, "time": 0.0}
+        if jt == "rescue" and idx == 0:
+            tgt = active.get("target_sec")
+            el = float(active.get("arrival_sec", active.get("elapsed_sec", 0.0)))
+            active["arrival_sec"] = round(el, 1)
+            active["on_time"] = bool(tgt is not None and el <= float(tgt))
+            active["late_ok"] = bool(tgt is not None and el <= float(tgt) * 1.5)
+        if last:
+            return self._complete(events, active, telemetry)
+
+        stop = active["stops"][idx]
+        title, msg, icon = "Checkpoint Done", str(active["stops"][idx + 1]["label"]), ICONS[jt]
+        if jt == "rescue":
+            title = str(active.get("done_title") or "Help Arrived")
+            msg = f"{active.get('customer_name')} is on board · {active['stops'][idx + 1]['label']}"
+            self._last_damage = damage
+        elif jt == "test_run":
+            if idx == 0:
+                title, msg = "Test Run Started", active["stops"][1]["label"]
+                active["elapsed_sec"] = 0.0
+                active["damage_taken"] = 0.0
+                active["clean"] = True
+                self._last_damage = damage
+            else:
+                t = active["tasks"][idx - 1]
+                title = f"Checkpoint {idx} Done"
+                msg = f"{t['label']}: {t['score']} points"
+        elif jt == "transfer":
+            title, msg = "Car Collected", active["stops"][idx + 1]["label"]
+            active["elapsed_sec"] = 0.0
+            active["damage_taken"] = 0.0
+            active["tickets_hit"] = 0
+            active["clean"] = True
+            self._last_damage = damage
+        elif jt == "group":
+            p = next((p for p in active.get("passengers") or [] if int(p["stop_idx"]) == idx), None)
+            active["onboard"] = int(active.get("onboard") or 0) + 1
+            title = "Passenger Onboard"
+            msg = f"{p['name'] if p else 'Passenger'} · {active['stops'][idx + 1]['label']}"
+            if p:
+                active["mood_text"] = p["quote"]
+            if idx == 0:
+                active["elapsed_sec"] = 0.0
+                active["damage_taken"] = 0.0
+                active["clean"] = True
+                active["satisfaction"] = 100.0
+                active["stars"] = satisfaction_to_stars(100.0)
+                self._last_damage = damage
+            self._last_feedback_ts = ts - 8.0
+        self._advance(active)
+        events.append(
+            {
+                "kind": "contract_stop_done",
+                "job_type": jt,
+                "title": title,
+                "message": msg,
+                "icon": ICONS[jt],
+                "stop_idx": idx,
+                "stop_name": str(stop["name"]),
+                "contract": _clean_active(active),
+            }
+        )
+        nxt = active["stops"][active["stop_idx"]]
+        car = telemetry.get("car") or {}
+        d = math.hypot(float(car.get("x", 0.0)) - float(nxt["x"]), float(car.get("z", 0.0)) - float(nxt["z"]))
+        live = self._live(active, nxt, d, max(float(nxt.get("radius_m") or 32.0), STOP_MIN_RADIUS_M), 0.0, ts)
+        self.contracts.latest_live = live
+        return events, dict(live)
+
+    def _transfer_pay(self, active: dict[str, Any]) -> tuple[float, float, float]:
+        """(total, condition bonus, damage deduction) if the car were handed over now."""
+        base = float(active["base_eur"])
+        dmg = float(active.get("damage_taken", 0.0))
+        deduction = min(base, _round10(base * TRANSFER_DAMAGE_PCT / 100.0 * dmg))
+        bonus = float(active["clean_bonus_eur"]) if dmg < TRANSFER_PERFECT_DAMAGE and int(active.get("tickets_hit", 0)) == 0 else 0.0
+        return round(max(0.0, base - deduction) + bonus, 2), bonus, deduction
+
+    def _fail(self, events: list, active: dict[str, Any], title: str, message: str) -> tuple[list[dict[str, Any]], None]:
+        c = self.contracts
+        c.active = None
+        c.latest_live = None
+        self._reset_runtime()
+        self.db.set_active_contract(None)
+        if c.get_clean_streak() > 0:
+            self.db.set_clean_streak(0)
+        events.append(
+            {
+                "kind": "contract_failed",
+                "job_type": active["job_type"],
+                "title": title,
+                "message": message,
+                "icon": "✕",
+                "variant": "danger",
+                "reason": message,
+            }
+        )
+        return events, None
+
+    def _complete(self, events: list, active: dict[str, Any], telemetry: dict[str, Any]) -> tuple[list[dict[str, Any]], None]:
+        jt = active["job_type"]
+        base = float(active["base_eur"])
+        dmg = float(active.get("damage_taken", 0.0))
+        tickets = int(active.get("tickets_hit", 0))
+        elapsed = round(float(active.get("elapsed_sec", 0.0)), 1)
+        stars = None
+        time_bonus = 0.0
+        on_time = False
+        tags: list[str] = []
+        names = [str(s["name"]) for s in active["stops"]]
+
+        if jt == "rescue":
+            on_time = bool(active.get("on_time"))
+            tb = float(active.get("time_bonus_eur") or 0.0)
+            time_bonus = tb if on_time else (_round10(tb / 2.0) if active.get("late_ok") else 0.0)
+            clean = dmg < CLEAN_DAMAGE_LIMIT and tickets == 0
+            if active.get("tow"):
+                sat = float(active.get("satisfaction", 100.0))
+                stars = satisfaction_to_stars(sat)
+                clean = clean and sat >= 80.0
+                bonus = _round10(float(active["clean_bonus_eur"]) * sat / 100.0)
+                tags.append(f"{stars:.1f}★")
+            else:
+                bonus = float(active["clean_bonus_eur"]) if clean else 0.0
+            if on_time:
+                tags.append("on time")
+            elif time_bonus > 0:
+                tags.append("a bit late")
+            title_word = "Rescue"
+            cargo = str(active.get("cargo") or "Roadside Assistance")
+        elif jt == "test_run":
+            scores = [int(t.get("score") or 0) for t in active.get("tasks") or []]
+            avg = sum(scores) / len(scores) if scores else 0.0
+            bonus = _round10(float(active["clean_bonus_eur"]) * avg / 100.0)
+            clean = dmg < CLEAN_DAMAGE_LIMIT
+            tags.append(f"{int(round(avg))} points")
+            title_word = "Test Run"
+            cargo = f"{active.get('client', 'Test')} · {int(round(avg))} points"
+        elif jt == "transfer":
+            total_now, bonus, deduction = self._transfer_pay(active)
+            base = round(base - deduction, 2)
+            clean = dmg < TRANSFER_PERFECT_DAMAGE and tickets == 0
+            tags.append(f"{int(round(dmg))} damage")
+            if deduction > 0:
+                tags.append(f"-€{deduction:.0f}")
+            title_word = "Transfer"
+            cargo = str(active.get("car_name") or "Vehicle Transfer")
+        else:  # group
+            sat = float(active.get("satisfaction", 100.0))
+            stars = satisfaction_to_stars(sat)
+            bonus = _round10(float(active["clean_bonus_eur"]) * sat / 100.0)
+            clean = sat >= 80.0 and tickets == 0 and dmg < CLEAN_DAMAGE_LIMIT
+            tags.append(f"{stars:.1f}★")
+            tags.append(f"{len(active.get('passengers') or [])} passengers")
+            title_word = "Group Ride"
+            cargo = f"{active.get('passenger_name', 'Group')} · {stars:.1f}★"
+
+        prev_streak = self.db.get_clean_streak()
+        streak_pct = prev_streak * CLEAN_STREAK_STEP_PCT if clean else 0
+        streak_bonus = _round10(float(active["base_eur"]) * streak_pct / 100.0) if streak_pct > 0 else 0.0
+        self.db.set_clean_streak(min(CLEAN_STREAK_MAX, prev_streak + 1) if clean else 0)
+        if streak_bonus > 0:
+            tags.append(f"streak +{streak_pct}% (+€{streak_bonus:.0f})")
+        if float(active.get("payout_mult") or 1.0) > 1.0:
+            tags.append(f"{float(active['payout_mult']):.2g}×")
+        total = round(base + bonus + time_bonus + streak_bonus, 2)
+        car_model = str((telemetry.get("driver") or {}).get("car_model") or "")
+        clock = _clock(telemetry)
+        dropoff_name = names[-1]
+        tx = self.db.record_transaction(
+            kind="income",
+            amount=total,
+            title=f"{title_word} · {active.get('customer_name') or active.get('car_name') or active.get('client') or active.get('passenger_name') or ''}".rstrip(" ·"),
+            detail=f"{dropoff_name} ({' · '.join(tags)})",
+            car_model=car_model,
+            game_clock=clock,
+        )
+        rec = self.db.record_completed_contract(
+            cargo=cargo,
+            tier=str(active.get("tier") or jt),
+            pickup_name=names[0],
+            dropoff_name=dropoff_name,
+            distance_km=float(active.get("distance_km") or 0.0),
+            base_eur=base,
+            clean_bonus_eur=bonus,
+            time_bonus_eur=time_bonus,
+            total_eur=total,
+            clean=clean,
+            on_time=on_time,
+            elapsed_sec=elapsed,
+            car_model=car_model,
+            game_clock=clock,
+        )
+        c = self.contracts
+        c.active = None
+        c.latest_live = None
+        self._reset_runtime()
+        self.db.set_active_contract(None)
+        events.append(
+            {
+                "kind": "contract_completed",
+                "job_type": jt,
+                "ride_style": "",
+                "passenger_name": str(active.get("passenger_name") or ""),
+                "amount": total,
+                "base_eur": base,
+                "clean_bonus_eur": bonus,
+                "time_bonus_eur": time_bonus,
+                "clean": clean,
+                "on_time": on_time,
+                "stars": stars,
+                "btg_sec": None,
+                "car_model": car_model,
+                "title": f"{title_word} Paid · +€{total:,.0f}",
+                "message": f"{cargo} · {dropoff_name}",
+                "icon": ICONS[jt],
+                "streak_bonus_eur": streak_bonus,
+                "clean_streak": self.db.get_clean_streak(),
+                "record": rec,
+                "transaction": tx,
+            }
+        )
+        return events, None
+
+    def note_ticket(self, active: dict[str, Any]) -> None:
+        """Called after the generic ticket handling: passengers of special jobs get upset too."""
+        if self._has_riders(active):
+            sat = max(0.0, float(active.get("satisfaction", 100.0)) - GROUP_STYLE["ticket_pen"])
+            active["satisfaction"] = round(sat, 2)
+            active["stars"] = satisfaction_to_stars(sat)
+            active["mood_text"] = "Really? A speeding ticket…"
+            self.db.set_active_contract(active)
+
+    def is_foreign_car(self, raw_model: str) -> bool:
+        """True while driving the customer's car of an active transfer."""
+        a = self.contracts.active
+        return bool(
+            a and a.get("job_type") == "transfer"
+            and _car_matches(raw_model, str(a.get("car_catalog_id") or ""), str(a.get("car_name") or ""))
+        )
+
+
+class TrialDrive:
+    """Free dealer test drive of a catalog car for a few minutes of driving."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+        self.db = app.db
+        self.state: dict[str, Any] | None = self._load()
+        self._last_ts: float | None = None
+        self._last_damage: float | None = None
+        self._last_live_ts = -1e9
+
+    def _load(self) -> dict[str, Any] | None:
+        row = self.db._conn.execute("SELECT value FROM meta WHERE key = ?", (TRIAL_META_KEY,)).fetchone()
+        if not row:
+            return None
+        try:
+            data = json.loads(row["value"])
+        except (TypeError, ValueError):
+            return None
+        return data if isinstance(data, dict) and data.get("catalog_id") in CAR_BY_ID else None
+
+    def _save(self) -> None:
+        if self.state is None:
+            self.db._conn.execute("DELETE FROM meta WHERE key = ?", (TRIAL_META_KEY,))
+        else:
+            self.db._conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (TRIAL_META_KEY, json.dumps(self.state))
+            )
+        self.db._conn.commit()
+
+    @staticmethod
+    def fee_per_minute(catalog_id: str) -> float:
+        car = CAR_BY_ID[catalog_id]
+        if car["tier"] == "starter":
+            return 20.0
+        return _round10(compute_rental_quote(car)["lap_1_eur"] * 0.25)
+
+    def _fees(self) -> tuple[float, float]:
+        s = self.state or {}
+        car = CAR_BY_ID.get(str(s.get("catalog_id")))
+        if car is None:
+            return 0.0, 0.0
+        dmg_fee = compute_deductible(car["tier"] if car["tier"] != "starter" else "street", float(s.get("damage_taken", 0.0)))
+        over = max(0.0, float(s.get("driven_sec", 0.0)) - float(s.get("minutes", 5)) * 60.0 - TRIAL_GRACE_SEC)
+        over_fee = math.ceil(over / 60.0) * self.fee_per_minute(car["id"]) if over > 0 else 0.0
+        return float(dmg_fee), float(over_fee)
+
+    def snapshot(self) -> dict[str, Any] | None:
+        s = self.state
+        if s is None:
+            return None
+        limit = float(s["minutes"]) * 60.0
+        driven = float(s.get("driven_sec", 0.0))
+        dmg_fee, over_fee = self._fees()
+        return {
+            "catalog_id": s["catalog_id"],
+            "car_name": s["car_name"],
+            "tier_label": s["tier_label"],
+            "minutes": int(s["minutes"]),
+            "state": s["state"],
+            "remaining_sec": int(max(0.0, limit - driven)),
+            "wait_left_sec": int(max(0.0, float(s.get("wait_until", 0.0)) - time.time())) if s["state"] == "waiting" else 0,
+            "overtime_sec": int(max(0.0, driven - limit)),
+            "damage_taken": int(round(float(s.get("damage_taken", 0.0)))),
+            "est_fee_eur": dmg_fee + over_fee,
+            "km": round(float(s.get("meters", 0.0)) / 1000.0, 1),
+            "max_speed_kmh": int(round(float(s.get("max_speed", 0.0)))),
+            "in_car": bool(s.get("in_car")),
+        }
+
+    def start(self, catalog_id: str, minutes: int, telemetry: dict[str, Any] | None) -> dict[str, Any]:
+        cid = str(catalog_id or "").strip()
+        car = CAR_BY_ID.get(cid)
+        if car is None:
+            raise ValueError("Unknown dealership vehicle.")
+        if int(minutes) not in TRIAL_MINUTES:
+            raise ValueError("Test drives last 5, 10 or 15 minutes.")
+        if self.state is not None:
+            raise ValueError(f"Finish the test drive of the {self.state['car_name']} first.")
+        if self.db.get_garage_car_by_catalog(cid) is not None:
+            raise ValueError(f"You already own the {car['name']}.")
+        if self.app.contracts.active is not None:
+            raise ValueError("Finish or cancel your active job first.")
+        if getattr(self.app.messages, "active_quest", None):
+            raise ValueError("Finish or cancel your active quest first.")
+        rentals = getattr(self.app, "rentals", None)
+        if rentals is not None and getattr(rentals, "active", None):
+            raise ValueError("Return your rental car first.")
+        self.state = {
+            "catalog_id": cid,
+            "car_name": car["name"],
+            "tier_label": f"{car['tier_code']} {car['tier_label']}",
+            "minutes": int(minutes),
+            "state": "waiting",
+            "wait_until": time.time() + TRIAL_WAIT_SEC,
+            "driven_sec": 0.0,
+            "meters": 0.0,
+            "max_speed": 0.0,
+            "damage_taken": 0.0,
+            "warned": False,
+            "timeup": False,
+            "in_car": False,
+        }
+        self._last_ts = None
+        self._last_damage = None
+        self._save()
+        return self.snapshot() or {}
+
+    def is_trial_car(self, raw_model: str) -> bool:
+        s = self.state
+        return bool(s and _car_matches(raw_model, s["catalog_id"], s["car_name"]))
+
+    def end(self, reason: str, telemetry: dict[str, Any] | None = None, *, charge: bool = True) -> dict[str, Any] | None:
+        s = self.state
+        if s is None:
+            return None
+        car = CAR_BY_ID[s["catalog_id"]]
+        dmg_fee, over_fee = self._fees() if s["state"] != "waiting" and charge else (0.0, 0.0)
+        clock = _clock(telemetry)
+        if dmg_fee > 0:
+            self.db.record_transaction(
+                kind="rental_damage",
+                amount=-dmg_fee,
+                title=f"Test drive · {s['car_name']}",
+                detail=f"Damage ({int(round(float(s.get('damage_taken', 0.0))))} pts)",
+                car_model=s["car_name"],
+                game_clock=clock,
+            )
+        if over_fee > 0:
+            self.db.record_transaction(
+                kind="rental",
+                amount=-over_fee,
+                title=f"Test drive · {s['car_name']}",
+                detail="Overtime",
+                car_model=s["car_name"],
+                game_clock=clock,
+            )
+        summary = {
+            "car_name": s["car_name"],
+            "catalog_id": s["catalog_id"],
+            "driven_sec": int(round(float(s.get("driven_sec", 0.0)))),
+            "km": round(float(s.get("meters", 0.0)) / 1000.0, 1),
+            "max_speed_kmh": int(round(float(s.get("max_speed", 0.0)))),
+            "damage_fee_eur": dmg_fee,
+            "overtime_fee_eur": over_fee,
+            "total_fee_eur": dmg_fee + over_fee,
+            "reason": reason,
+            "price_eur": float(car["price_eur"]),
+        }
+        self.state = None
+        self._last_ts = None
+        self._last_damage = None
+        self._save()
+        return summary
+
+    def tick(self, frame: dict[str, Any], now: float) -> list[dict[str, Any]]:
+        """Advance the test drive. Returns WebSocket messages to broadcast."""
+        s = self.state
+        if s is None:
+            return []
+        msgs: list[dict[str, Any]] = []
+        if self.db.get_garage_car_by_catalog(s["catalog_id"]) is not None:
+            # Bought during the test drive: it is your car now, nothing to pay.
+            summary = self.end("bought", frame, charge=False)
+            msgs.append({"type": "trial_event", "event": {"title": "Test Drive Ended", "message": summary["car_name"] if summary else "", "icon": "🔑", "variant": "default"}, "trial": None, "summary": None})
+            msgs.append({"type": "trial_live", "trial": None})
+            return msgs
+
+        def event(title: str, message: str, icon: str, variant: str = "default", summary: Any = None) -> None:
+            msgs.append(
+                {
+                    "type": "trial_event",
+                    "event": {"title": title, "message": message, "icon": icon, "variant": variant},
+                    "trial": self.snapshot(),
+                    "summary": summary,
+                }
+            )
+
+        live = is_eifel_free_roam(frame) and int(frame.get("status_code", 0)) == 2
+        model = _model(frame)
+        in_car = self.is_trial_car(model)
+        s["in_car"] = in_car
+
+        if s["state"] == "waiting":
+            if live and in_car:
+                s["state"] = "running"
+                self._last_ts = now
+                self._save()
+                event("Test Drive Started", f"{s['car_name']} · {s['minutes']} min", "🔑")
+            elif time.time() > float(s.get("wait_until", 0.0)):
+                summary = self.end("expired", frame)
+                msgs.append({"type": "trial_event", "event": {"title": "Test Drive Expired", "message": summary["car_name"] if summary else "", "icon": "⌛", "variant": "default"}, "trial": None, "summary": None})
+                msgs.append({"type": "trial_live", "trial": None})
+                return msgs
+        elif live and not in_car and model:
+            # Switched to another car in ACE: the test drive ends and the dealer collects the car.
+            summary = self.end("returned", frame)
+            msgs.append({"type": "trial_event", "event": {"title": "Test Drive Ended", "message": summary["car_name"] if summary else "", "icon": "🔑", "variant": "default"}, "trial": None, "summary": summary})
+            msgs.append({"type": "trial_live", "trial": None})
+            return msgs
+        elif live and in_car:
+            car = frame.get("car") or {}
+            dt = 0.0 if self._last_ts is None else max(0.0, min(0.5, now - self._last_ts))
+            self._last_ts = now
+            speed = float(car.get("speed_kmh", 0.0))
+            s["driven_sec"] = float(s.get("driven_sec", 0.0)) + dt
+            s["meters"] = float(s.get("meters", 0.0)) + speed / 3.6 * dt
+            s["max_speed"] = max(float(s.get("max_speed", 0.0)), speed)
+            if frame.get("physics_valid", True) is not False:
+                dmg = _extract_damage(car)
+                if self._last_damage is not None and dmg > self._last_damage:
+                    s["damage_taken"] = float(s.get("damage_taken", 0.0)) + (dmg - self._last_damage)
+                self._last_damage = dmg
+            left = float(s["minutes"]) * 60.0 - float(s["driven_sec"])
+            if left <= 60.0 and not s.get("warned"):
+                s["warned"] = True
+                event("1 Minute Left", s["car_name"], "⏱")
+            if left <= 0.0:
+                s["state"] = "overtime"
+                if not s.get("timeup"):
+                    s["timeup"] = True
+                    self._save()
+                    event("Time's Up", f"Switch cars or end the test drive · {int(TRIAL_GRACE_SEC)} s free", "⌛", "warn")
+        else:
+            self._last_ts = None  # paused: menu, pause or loading
+
+        if now - self._last_live_ts >= TRIAL_LIVE_EVERY_SEC:
+            self._last_live_ts = now
+            if int(now) % 5 == 0:
+                self._save()
+            msgs.append({"type": "trial_live", "trial": self.snapshot()})
+        return msgs
+
+
+def install(app: Any) -> None:
+    jobs = CareerJobs(app)
+    trial = TrialDrive(app)
+    contracts = app.contracts
+    app.career, app.trial = jobs, trial
+    contracts.career = jobs
+
+    find_offer, accept_offer, update = contracts.find_offer, contracts.accept_offer, contracts.update
+    cancel_active, get_snapshot, note_ticket = contracts.cancel_active, contracts.get_snapshot, contracts.note_blitzer_ticket
+    reset_all = contracts.reset_all
+
+    def find_offer_any(offer_id: str) -> dict[str, Any] | None:
+        return jobs.find(offer_id) or find_offer(offer_id)
+
+    def accept_any(offer_id: str, *, payout_mult: float = 1.0, car_tier_label: str = "") -> dict[str, Any]:
+        if jobs.find(offer_id) is not None:
+            return jobs.accept(offer_id, payout_mult=payout_mult, car_tier_label=car_tier_label, telemetry=app.latest_telemetry)
+        return accept_offer(offer_id, payout_mult=payout_mult, car_tier_label=car_tier_label)
+
+    def update_any(telemetry: dict[str, Any], **kw: Any) -> Any:
+        active = contracts.active
+        if active is not None and active.get("job_type") in CAREER_TYPES:
+            return jobs.update(telemetry, vehicle_allowed=bool(kw.get("vehicle_allowed", True)), now=kw.get("now"))
+        return update(telemetry, **kw)
+
+    def cancel_any() -> Any:
+        prev = contracts.active
+        out = cancel_active()
+        if prev is not None and prev.get("job_type") in CAREER_TYPES:
+            jobs._reset_runtime()
+            jobs.restore_offer(prev)
+        return out
+
+    def snapshot_any() -> dict[str, Any]:
+        snap = get_snapshot()
+        snap["career_offers"] = list(jobs.offers)
+        snap["career_history"] = app.db.list_contract_history(limit=20, kind="career")
+        snap["career_stats"] = app.db.get_contract_stats(kind="career")
+        return snap
+
+    def note_ticket_any() -> bool:
+        active = contracts.active
+        if active is not None and active.get("job_type") == "rescue" and active.get("stage") == "to_pickup":
+            # The generic handler only counts the drop-off leg, but the drive there is the rescue job.
+            active["tickets_hit"] = int(active.get("tickets_hit", 0)) + 1
+            active["clean"] = False
+            app.db.set_active_contract(active)
+            return True
+        changed = note_ticket()
+        active = contracts.active
+        if changed and active is not None and active.get("job_type") in CAREER_TYPES:
+            jobs.note_ticket(active)
+        return changed
+
+    def reset_any() -> None:
+        reset_all()
+        jobs.offers = []
+        jobs._save_offers()
+        jobs._reset_runtime()
+        if trial.state is not None:
+            trial.state = None
+            trial._save()
+
+    contracts.find_offer = find_offer_any
+    contracts.accept_offer = accept_any
+    contracts.update = update_any
+    contracts.cancel_active = cancel_any
+    contracts.get_snapshot = snapshot_any
+    contracts.note_blitzer_ticket = note_ticket_any
+    contracts.reset_all = reset_any
+
+    # Insurance: the customer's car of a transfer and the dealer's test drive car are not yours.
+    insurance = getattr(app, "insurance", None)
+    if insurance is not None:
+        rental_active = insurance._rental_active
+
+        def foreign_or_rental(telemetry: dict[str, Any]) -> bool:
+            model = str((telemetry.get("driver") or {}).get("car_model") or "")
+            return rental_active(telemetry) or jobs.is_foreign_car(model) or trial.is_trial_car(model)
+
+        insurance._rental_active = foreign_or_rental
+
+    async def broadcast_contracts() -> dict[str, Any]:
+        snap = contracts.get_snapshot()
+        await app.server.broadcast_json({"type": "contracts_updated", "contracts": snap, "contract_live": contracts.latest_live})
+        return snap
+
+    async def api_career_refresh(_req: Any, _params: dict[str, str]) -> tuple[int, Any]:
+        import asyncio
+
+        await asyncio.to_thread(jobs.generate, list(app._cached_pois), dict(app.latest_telemetry))
+        return 200, {"contracts": await broadcast_contracts()}
+
+    async def career_refill(job_type: str) -> None:
+        import asyncio
+
+        try:
+            await asyncio.to_thread(jobs.replace_one, job_type, list(app._cached_pois), dict(app.latest_telemetry))
+            await broadcast_contracts()
+        except Exception as exc:
+            print(f"[Special Jobs] Refill failed: {exc}", flush=True)
+
+    async def career_ensure() -> None:
+        import asyncio
+
+        if jobs.offers:
+            return
+        try:
+            await asyncio.to_thread(jobs.generate, list(app._cached_pois), dict(app.latest_telemetry))
+            await broadcast_contracts()
+        except Exception as exc:
+            print(f"[Special Jobs] Offer generation failed: {exc}", flush=True)
+
+    async def api_trial(_req: Any, _params: dict[str, str]) -> tuple[int, Any]:
+        return 200, {"trial": trial.snapshot()}
+
+    async def api_trial_start(req: Any, _params: dict[str, str]) -> tuple[int, Any]:
+        body = req.json()
+        snap = trial.start(str(body.get("catalog_id") or ""), int(body.get("minutes") or 0), app.latest_telemetry)
+        car_name = snap.get("car_name", "")
+        await app.server.broadcast_json(
+            {
+                "type": "trial_event",
+                "event": {"title": "Test Drive Ready", "message": f"Get into the {car_name} in ACE", "icon": "🔑", "variant": "default"},
+                "trial": snap,
+                "summary": None,
+            }
+        )
+        await app.server.broadcast_json({"type": "trial_live", "trial": snap})
+        return 200, {"trial": snap}
+
+    async def api_trial_end(_req: Any, _params: dict[str, str]) -> tuple[int, Any]:
+        summary = trial.end("ended", app.latest_telemetry)
+        if summary is None:
+            raise ValueError("No test drive is running.")
+        await app.server.broadcast_json(
+            {
+                "type": "trial_event",
+                "event": {"title": "Test Drive Ended", "message": summary["car_name"], "icon": "🔑", "variant": "default"},
+                "trial": None,
+                "summary": summary,
+            }
+        )
+        await app.server.broadcast_json({"type": "trial_live", "trial": None})
+        await app.server.broadcast_json({"type": "economy_updated", "economy": app.db.get_economy_snapshot()})
+        return 200, {"trial": None, "summary": summary}
+
+    async def trial_tick(frame: dict[str, Any], now: float) -> None:
+        msgs = trial.tick(frame, now)
+        fee_charged = False
+        for m in msgs:
+            await app.server.broadcast_json(m)
+            if m.get("type") == "trial_event" and (m.get("summary") or {}).get("total_fee_eur"):
+                fee_charged = True
+        if fee_charged:
+            await app.server.broadcast_json({"type": "economy_updated", "economy": app.db.get_economy_snapshot()})
+
+    app._career_refill = career_refill
+    app._career_ensure = career_ensure
+    app._trial_tick = trial_tick
+    app.server.add_route("POST", "/api/career/refresh", api_career_refresh)
+    app.server.add_route("GET", "/api/trial", api_trial)
+    app.server.add_route("POST", "/api/trial/start", api_trial_start)
+    app.server.add_route("POST", "/api/trial/end", api_trial_end)

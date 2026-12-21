@@ -71,6 +71,10 @@ if (typeof CanvasRenderingContext2D !== "undefined" && !CanvasRenderingContext2D
   };
 }
 
+// Special Jobs (backend/career_jobs.py): multi-stop jobs shown in the "gigs" app.
+const CAREER_TYPES = new Set(["rescue", "test_run", "transfer", "group"]);
+const isCareerType = (t) => CAREER_TYPES.has(t);
+
 const state = {
   wsConnected: false,
   screen: "home",
@@ -169,6 +173,9 @@ const state = {
   placesOpen: false,
   contracts: {
     offers: [],
+    career_offers: [],
+    career_history: [],
+    career_stats: { completed: 0, earned: 0, total_km: 0, clean_count: 0 },
     ride_offers: [],
     ride_refresh_remaining_sec: 0,
     ride_refresh_cooldown_sec: 1200,
@@ -203,6 +210,12 @@ const state = {
   selectedContactId: null,
   questBusy: false,
   jobsTab: "offers",
+  gigsTab: "offers",
+  gigRefreshBusy: false,
+  trial: null,
+  trialSummary: null,
+  trialPickId: null,
+  trialBusy: false,
   ridesTab: "offers",
   taxiTab: "offers",
   rideRefreshBusy: false,
@@ -1048,6 +1061,7 @@ function round10(val) {
 
 function mergeGarageSnapshot(snap) {
   if (!snap || typeof snap !== "object") return;
+  if (snap.trial !== undefined) applyTrial(snap.trial);
   const prevCatalog = state.garage?.catalog || [];
   const prevTiers = state.garage?.tiers || [];
   state.garage = {
@@ -2227,13 +2241,49 @@ function buildCatalogCard(entry, { isOwned, needsStarter, balance, starterMode }
     btns.appendChild(btn);
   }
 
+  if (!isOwned && !starterMode) {
+    const tdBtn = document.createElement("button");
+    tdBtn.className = `gar-act-btn nav-item trial`;
+    tdBtn.textContent = state.trialPickId === entry.id ? "✕" : "Test drive";
+    tdBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (state.trial) {
+        showNotif("Test Drive Active", "End your current test drive first.", "🚗", 2800, "warn");
+        return;
+      }
+      state.trialPickId = state.trialPickId === entry.id ? null : entry.id;
+      renderGarage();
+    });
+    btns.prepend(tdBtn);
+  }
+
   foot.append(stat, btns);
   card.append(top, name, specLine, foot);
+  if (!isOwned && !starterMode && state.trialPickId === entry.id && !state.trial) {
+    const pick = document.createElement("div");
+    pick.className = "trial-pick";
+    pick.addEventListener("click", (ev) => ev.stopPropagation());
+    const lbl = document.createElement("span");
+    lbl.textContent = "Free test drive:";
+    pick.appendChild(lbl);
+    for (const m of [5, 10, 15]) {
+      const b = document.createElement("button");
+      b.className = "gar-act-btn nav-item trial";
+      b.textContent = `${m} min`;
+      b.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        startTrial(entry.id, m);
+      });
+      pick.appendChild(b);
+    }
+    card.appendChild(pick);
+  }
   return card;
 }
 
 function renderGarage() {
   renderGarageCurrent();
+  renderTrial();
   const g = state.garage || {};
   const owned = g.owned || [];
   const catalog = g.catalog || [];
@@ -2865,17 +2915,25 @@ function updateTripDock(distM, car) {
   const isJobWp = Boolean(wp.jobKey);
   const isRideWp = wp.jobType === "passenger";
   const isTaxiWp = wp.jobType === "taxi";
+  const isGigWp = isCareerType(wp.jobType);
   const cl = state.contractLive;
 
   if (isJobWp && cl?.vehicle_locked) {
     etaEl.textContent = "Car Locked";
     etaEl.classList.add("danger");
-    metaEl.textContent = isRideWp || isTaxiWp ? "Switch to owned 2+ seat car" : "Switch to an owned car";
+    metaEl.textContent = isGigWp
+      ? cl.lock_reason || "Switch to the right car"
+      : isRideWp || isTaxiWp
+      ? "Switch to owned 2+ seat car"
+      : "Switch to an owned car";
     return;
   }
   if (isJobWp && cl?.in_zone) {
     etaEl.classList.add("warn");
-    if (isRideWp || isTaxiWp) {
+    if (isGigWp) {
+      etaEl.textContent = cl.dwell_sec > 0 ? `${gigDwellWord(cl.stop_action)} ${cl.dwell_sec.toFixed(1)}s` : "Stop";
+      metaEl.textContent = wp.name || "Zone reached";
+    } else if (isRideWp || isTaxiWp) {
       etaEl.textContent = cl.dwell_sec > 0
         ? `${cl.stage === "to_dropoff" ? "Drop-off" : "Boarding"} ${cl.dwell_sec.toFixed(1)}s`
         : "Stop 1.5s";
@@ -2908,7 +2966,8 @@ function updateTripDock(distM, car) {
   }
   const arrClk = formatEtaClock(etaSec);
   const starTxt =
-    (isRideWp || isTaxiWp) && wp.jobStage === "to_dropoff" && cl?.stars != null
+    ((isRideWp || isTaxiWp) && wp.jobStage === "to_dropoff" && cl?.stars != null) ||
+    (wp.jobType === "group" && cl?.stars != null && Number(cl.onboard || 0) > 0)
       ? ` · ★ ${Number(cl.stars).toFixed(1)}`
       : "";
   metaEl.textContent = `${formatDist(distM)} · ${arrClk}${starTxt}`;
@@ -3014,11 +3073,14 @@ function updateMapBottomCard() {
     const isQuestWp = state.waypoint.jobType === "quest";
     const isRideWp = state.waypoint.jobType === "passenger";
     const isTaxiWp = state.waypoint.jobType === "taxi";
+    const isGigWp = isCareerType(state.waypoint.jobType);
     const cl = state.contractLive;
     const aq = state.messages?.active_quest;
     titleEl.textContent = isJobWp
       ? isQuestWp
         ? `★ Quest: ${state.waypoint.name}`
+        : isGigWp
+        ? `${state.contracts?.active?.icon || "🛠"} ${gigStopTitle(state.waypoint.stopLabel, state.waypoint.name)}`
         : isTaxiWp
         ? `🏁 ${state.waypoint.jobStage === "to_dropoff" ? "Drop off" : "Pick up"}: ${state.waypoint.name}`
         : isRideWp
@@ -3033,12 +3095,18 @@ function updateMapBottomCard() {
         : "direct bearing";
       subEl.textContent = `${formatDist(dist)} · ${tag} · ${aq.title}`;
     } else if (isJobWp && cl?.vehicle_locked) {
-      subEl.textContent =
-        isRideWp || isTaxiWp
-          ? "🔒 Switch to an owned 2+ seat car"
-          : "🔒 Switch to an owned car to continue";
+      subEl.textContent = isGigWp
+        ? `🔒 ${cl.lock_reason || "Switch to the right car to continue"}`
+        : isRideWp || isTaxiWp
+        ? "🔒 Switch to an owned 2+ seat car"
+        : "🔒 Switch to an owned car to continue";
     } else if (isJobWp && cl?.in_zone) {
-      if (isRideWp || isTaxiWp) {
+      if (isGigWp) {
+        subEl.textContent =
+          cl.dwell_sec > 0
+            ? `${gigDwellWord(cl.stop_action)} ${cl.dwell_sec.toFixed(1)} / ${Number(cl.dwell_required_sec || 0).toFixed(1)}s`
+            : "Stop to continue";
+      } else if (isRideWp || isTaxiWp) {
         subEl.textContent =
           cl.dwell_sec > 0
             ? `${cl.stage === "to_dropoff" ? "Dropping off" : "Boarding"} ${cl.dwell_sec.toFixed(1)} / ${cl.dwell_required_sec.toFixed(1)}s`
@@ -3056,7 +3124,8 @@ function updateMapBottomCard() {
         ? "via road"
         : "direct bearing";
       const starTxt =
-        (isRideWp || isTaxiWp) && state.waypoint.jobStage === "to_dropoff" && cl?.stars != null
+        ((isRideWp || isTaxiWp) && state.waypoint.jobStage === "to_dropoff" && cl?.stars != null) ||
+        (state.waypoint.jobType === "group" && cl?.stars != null && Number(cl.onboard || 0) > 0)
           ? ` · ★ ${Number(cl.stars).toFixed(1)}`
           : "";
       subEl.textContent = `${formatDist(dist)} · ${tag}${starTxt}`;
@@ -3242,6 +3311,29 @@ function syncJobWaypoint(force = false) {
     if (state.waypoint?.jobKey) clearWaypoint(false);
     return;
   }
+  if (CAREER_TYPES.has(active.job_type)) {
+    const cStop = active.current_stop || (active.stops || [])[active.stop_idx || 0];
+    if (!cStop) return;
+    const cKey = `${active.id}:stop${active.stop_idx || 0}`;
+    if (!force && state.waypoint?.jobKey === cKey) return;
+    setWaypoint(
+      {
+        x: cStop.x,
+        z: cStop.z,
+        name: cStop.name,
+        category: cStop.category,
+        poiId: cStop.poi_id ?? null,
+        radius_m: Math.max(Number(cStop.radius_m || 0), 75),
+        jobKey: cKey,
+        jobStage: active.stage === "to_dropoff" ? "to_dropoff" : "to_pickup",
+        jobType: active.job_type,
+        stopAction: cStop.action || "",
+        stopLabel: cStop.label || "",
+      },
+      false
+    );
+    return;
+  }
   const stage = active.stage === "to_dropoff" ? "to_dropoff" : "to_pickup";
   const stop = stage === "to_dropoff" ? active.dropoff : active.pickup;
   if (!stop) return;
@@ -3404,6 +3496,7 @@ function renderJobLockBanner() {
   const activeIsRide = aType === "passenger";
   const activeIsTaxi = aType === "taxi";
   const activeIsCourier = aType === "courier";
+  const activeIsCareer = isCareerType(aType);
 
   const setOtherBanner = (bannerId, msgId, btnId, show, msg, screen, btnText) => {
     const b = document.getElementById(bannerId);
@@ -3434,14 +3527,16 @@ function renderJobLockBanner() {
     "job-other-banner",
     "job-other-msg",
     "job-other-btn",
-    activeIsRide || activeIsTaxi || (!active && Boolean(activeQuest)),
+    activeIsRide || activeIsTaxi || activeIsCareer || (!active && Boolean(activeQuest)),
     activeIsTaxi
       ? "NurbTaxi lap currently in progress."
       : activeIsRide
       ? "Passenger ride currently in progress."
+      : activeIsCareer
+      ? "Special job in progress."
       : "Special quest currently in progress.",
-    activeIsTaxi ? "taxi" : activeIsRide ? "rides" : "messages",
-    activeIsTaxi ? "NurbTaxi ›" : activeIsRide ? "Rides ›" : "Messages ›"
+    activeIsTaxi ? "taxi" : activeIsRide ? "rides" : activeIsCareer ? "gigs" : "messages",
+    activeIsTaxi ? "NurbTaxi ›" : activeIsRide ? "Rides ›" : activeIsCareer ? "Special Jobs ›" : "Messages ›"
   );
 
   const rBanner = document.getElementById("ride-lock-banner");
@@ -3459,14 +3554,16 @@ function renderJobLockBanner() {
     "ride-other-banner",
     "ride-other-msg",
     "ride-other-btn",
-    activeIsCourier || activeIsTaxi || (!active && Boolean(activeQuest)),
+    activeIsCourier || activeIsTaxi || activeIsCareer || (!active && Boolean(activeQuest)),
     activeIsTaxi
       ? "NurbTaxi lap currently in progress."
       : activeIsCourier
       ? "Courier delivery currently in progress."
+      : activeIsCareer
+      ? "Special job in progress."
       : "Special quest currently in progress.",
-    activeIsTaxi ? "taxi" : activeIsCourier ? "jobs" : "messages",
-    activeIsTaxi ? "NurbTaxi ›" : activeIsCourier ? "Courier ›" : "Messages ›"
+    activeIsTaxi ? "taxi" : activeIsCourier ? "jobs" : activeIsCareer ? "gigs" : "messages",
+    activeIsTaxi ? "NurbTaxi ›" : activeIsCourier ? "Courier ›" : activeIsCareer ? "Special Jobs ›" : "Messages ›"
   );
 
   const tBanner = document.getElementById("taxi-lock-banner");
@@ -3485,14 +3582,43 @@ function renderJobLockBanner() {
     "taxi-other-banner",
     "taxi-other-msg",
     "taxi-other-btn",
-    activeIsCourier || activeIsRide || (!active && Boolean(activeQuest)),
+    activeIsCourier || activeIsRide || activeIsCareer || (!active && Boolean(activeQuest)),
     activeIsRide
       ? "Passenger ride currently in progress."
       : activeIsCourier
       ? "Courier delivery currently in progress."
+      : activeIsCareer
+      ? "Special job in progress."
       : "Special quest currently in progress.",
-    activeIsRide ? "rides" : activeIsCourier ? "jobs" : "messages",
-    activeIsRide ? "Rides ›" : activeIsCourier ? "Courier ›" : "Messages ›"
+    activeIsRide ? "rides" : activeIsCourier ? "jobs" : activeIsCareer ? "gigs" : "messages",
+    activeIsRide ? "Rides ›" : activeIsCourier ? "Courier ›" : activeIsCareer ? "Special Jobs ›" : "Messages ›"
+  );
+
+  // Special Jobs screen: own lock banner (owned car, except transfer) + other-activity banner.
+  const gBanner = document.getElementById("gigs-lock-banner");
+  const gMsg = document.getElementById("gigs-lock-msg");
+  if (gBanner && gMsg) {
+    const lockedMid = Boolean(activeIsCareer && state.contractLive?.vehicle_locked);
+    const lockMsg = lockedMid ? state.contractLive?.lock_reason || "Switch to the right car in ACE to continue." : "";
+    const ownReason = !activeIsCareer && cur.allowed_for_jobs === false ? "Switch to an owned car in ACE — vehicle transfers work in any car." : "";
+    const show = Boolean(lockMsg || ownReason);
+    gBanner.classList.toggle("hidden", !show);
+    if (show) gMsg.textContent = lockMsg || ownReason;
+  }
+  setOtherBanner(
+    "gigs-other-banner",
+    "gigs-other-msg",
+    "gigs-other-btn",
+    activeIsCourier || activeIsRide || activeIsTaxi || (!active && Boolean(activeQuest)),
+    activeIsTaxi
+      ? "NurbTaxi lap currently in progress."
+      : activeIsRide
+      ? "Passenger ride currently in progress."
+      : activeIsCourier
+      ? "Courier delivery currently in progress."
+      : "Special quest currently in progress.",
+    activeIsTaxi ? "taxi" : activeIsRide ? "rides" : activeIsCourier ? "jobs" : "messages",
+    activeIsTaxi ? "NurbTaxi ›" : activeIsRide ? "Rides ›" : activeIsCourier ? "Courier ›" : "Messages ›"
   );
 }
 
@@ -3783,6 +3909,7 @@ function renderContractLive() {
   renderJobLockBanner();
   const isRide = Boolean(active && active.job_type === "passenger");
   const isTaxi = Boolean(active && active.job_type === "taxi");
+  const isCareer = Boolean(active && isCareerType(active.job_type));
   const homeStrip = document.getElementById("home-job-strip");
   if (homeStrip) {
     const rAct = state.rentals?.active;
@@ -3799,12 +3926,12 @@ function renderContractLive() {
       const stage = cl?.stage || active.stage;
       const isLap = isTaxi && stage === "on_lap";
       const isDrop = stage === "to_dropoff";
-      const stop = isDrop ? active.dropoff : active.pickup;
+      const stop = (isDrop ? active.dropoff : active.pickup) || {};
       const dTxt = cl ? ` · ${formatDist(cl.distance_m)}` : "";
       const starTxt = (isRide || isTaxi) && (isDrop || isLap) && (cl?.stars ?? active.stars) != null
         ? ` · ★ ${Number(cl?.stars ?? active.stars).toFixed(1)}`
         : "";
-      homeStrip.dataset.open = isTaxi ? "taxi" : isRide ? "rides" : "jobs";
+      homeStrip.dataset.open = isTaxi ? "taxi" : isRide ? "rides" : isCareer ? "gigs" : "jobs";
       delete homeStrip.dataset.openTab;
       homeStrip.classList.remove("quest", "rental", "rental-warn");
       homeStrip.classList.toggle("ride", isRide);
@@ -3818,6 +3945,8 @@ function renderContractLive() {
         ? `🏁 ${isDrop ? "Drop off" : "Pick up"}: ${stop.name}${dTxt}${starTxt}`
         : isRide
         ? `🧑 ${isDrop ? "Drop off" : "Pick up"}: ${stop.name}${dTxt}${starTxt}`
+        : isCareer
+        ? `${active.icon || "🛠"} ${gigActiveStopText(active, cl)}${dTxt}`
         : `📦 ${isDrop ? "Deliver" : "Pick up"}: ${stop.name}${dTxt}`;
       homeStrip.classList.remove("hidden");
     } else if (state.messages?.active_quest) {
@@ -3848,6 +3977,10 @@ function renderContractLive() {
     }
   }
   if (!active) return;
+  if (isCareer) {
+    renderGigsLive();
+    return;
+  }
 
   const stageNow = cl?.stage || active.stage;
   const isDrop = stageNow === "to_dropoff";
@@ -4060,6 +4193,7 @@ function renderContracts() {
   const activeCard = document.getElementById("job-active-card");
   const boardWrap = document.getElementById("job-board-wrap");
   renderJobLockBanner();
+  renderGigs();
   if (activeCourier && activeCard && boardWrap) {
     activeCard.classList.remove("hidden");
     boardWrap.classList.add("hidden");
@@ -4224,6 +4358,536 @@ function renderContracts() {
   renderTaxi();
   renderContractLive();
   if (state.screen === "jobs") renderFocus();
+}
+
+// --- Special Jobs (rescue / test run / transfer / group) ---
+function gigDwellWord(action) {
+  if (action === "service") return "Helping";
+  if (action === "pickup") return "Boarding";
+  if (action === "dropoff") return "Dropping off";
+  return "Checkpoint";
+}
+
+function gigStopTitle(label, name) {
+  const l = String(label || "");
+  const n = String(name || "");
+  // " · " keeps the label and the place name separately translatable (lang_de.js splits on it).
+  if (l && n && !l.includes(n)) return `${l} · ${n}`;
+  return l || n || "Stop";
+}
+
+function gigCurrentStop(active) {
+  return active?.current_stop || (active?.stops || [])[active?.stop_idx || 0] || null;
+}
+
+function gigActiveStopText(active, cl) {
+  const st = gigCurrentStop(active);
+  const live = cl && (cl.current_stop_idx == null || cl.current_stop_idx === (active.stop_idx || 0)) ? cl : null;
+  return gigStopTitle(live?.stop_label || st?.label || st?.name, live?.stop_name || st?.name);
+}
+
+function gigIconFor(job) {
+  if (job?.icon) return job.icon;
+  const t = String(job?.job_type || job?.tier || "");
+  if (t.startsWith("rescue")) return "🛠";
+  if (t.startsWith("test")) return "🧪";
+  if (t.startsWith("transfer")) return "🚚";
+  if (t.startsWith("group")) return "👥";
+  return "🛠";
+}
+
+function updateGigRefreshButton() {
+  const btn = document.getElementById("gig-refresh-btn");
+  if (!btn) return;
+  btn.disabled = Boolean(state.gigRefreshBusy);
+  btn.textContent = state.gigRefreshBusy ? "…" : "↻ New";
+}
+
+function buildGigCard(o, { pMult, allowed, busy }) {
+  const btn = document.createElement("button");
+  btn.className = `job-card gig-card nav-item${!allowed ? " locked" : ""}`;
+
+  const top = document.createElement("div");
+  top.className = "jc-top";
+  const tier = document.createElement("span");
+  tier.className = "jc-tier gig";
+  tier.textContent = `${o.icon || "🛠"} ${o.title || "Special Job"}`;
+  const payWrap = document.createElement("div");
+  payWrap.className = "jc-pay-wrap";
+  const useMult = !o.payout_mult_fixed && pMult > 1;
+  if (useMult) {
+    const mTag = document.createElement("span");
+    mTag.className = "jc-mult";
+    mTag.textContent = `${pMult}×`;
+    payWrap.appendChild(mTag);
+  }
+  const scale = (v) => (useMult ? round10(Number(v || 0) * pMult) : Number(v || 0));
+  const pay = document.createElement("span");
+  pay.className = "jc-pay";
+  pay.textContent = formatEur(scale(o.base_eur), 0);
+  const bonusSum = scale(o.clean_bonus_eur) + scale(o.time_bonus_eur);
+  const bonus = document.createElement("span");
+  bonus.className = "jc-bonus";
+  bonus.textContent = bonusSum > 0 ? `+${formatEur(bonusSum, 0)}` : "";
+  payWrap.append(pay, bonus);
+  top.append(tier, payWrap);
+
+  const cargo = document.createElement("div");
+  cargo.className = "jc-cargo";
+  cargo.textContent = o.cargo || o.title || "";
+
+  const stopsEl = document.createElement("div");
+  stopsEl.className = "jc-stops";
+  const stops = o.stops || [];
+  stops.forEach((st, i) => {
+    const row = document.createElement("div");
+    const arrow = document.createElement("span");
+    const first = i === 0;
+    const last = i === stops.length - 1 && stops.length > 1;
+    arrow.className = first ? "jc-arrow-up" : last ? "jc-arrow-dn" : "jc-mid";
+    arrow.textContent = first ? "↑" : last ? "↓" : "•";
+    row.append(arrow, document.createTextNode(gigStopTitle(st.label, st.name)));
+    stopsEl.appendChild(row);
+  });
+
+  const req = document.createElement("div");
+  req.className = "jc-req";
+  const addReq = (txt) => {
+    const c = document.createElement("span");
+    c.className = "jc-req-chip";
+    c.textContent = txt;
+    req.appendChild(c);
+  };
+  const rq = o.requirements || {};
+  if (rq.seats_needed) addReq(`Needs ${rq.seats_needed} seats`);
+  if (rq.car_name) addReq(`Car: ${rq.car_name}${rq.car_tier_label ? ` (${rq.car_tier_label})` : ""}`);
+  if (o.job_type === "rescue" && o.problem) addReq(o.problem);
+  if (o.job_type === "test_run" && Array.isArray(o.tasks)) for (const t of o.tasks) addReq(t.label);
+  if (o.job_type === "group" && Array.isArray(o.passengers) && o.passengers.length) {
+    addReq(o.passengers.map((p) => p.name).join(" · "));
+  }
+  if (o.job_type === "transfer") addReq(`Max ${Number(o.max_damage || 30)} damage`);
+
+  const brief = document.createElement("div");
+  brief.className = "jc-brief";
+  brief.textContent = o.brief || "";
+
+  const foot = document.createElement("div");
+  foot.className = "jc-foot";
+  const meta = document.createElement("span");
+  const appKm = `${Number(o.approach_km || 0).toFixed(1)} km away`;
+  if (o.job_type === "rescue" && !o.tow) {
+    // The drive to the breakdown is the whole job: only the distance from here counts.
+    meta.textContent = o.has_approach ? appKm : "";
+  } else {
+    meta.textContent = `${Number(o.distance_km || 0).toFixed(1)} km road${o.has_approach ? ` · ${appKm}` : ""}`;
+  }
+  const cta = document.createElement("span");
+  cta.className = "jc-cta";
+  cta.textContent = busy ? "Busy" : allowed ? "Accept ›" : "Locked";
+  foot.append(meta, cta);
+
+  btn.append(top, cargo, stopsEl);
+  if (req.childNodes.length) btn.appendChild(req);
+  if (brief.textContent) btn.appendChild(brief);
+  btn.appendChild(foot);
+  btn.addEventListener("click", () => acceptContractOffer(o.id, "career"));
+  return btn;
+}
+
+function renderGigs() {
+  const card = document.getElementById("gig-active-card");
+  const board = document.getElementById("gig-board-wrap");
+  if (!card || !board) return;
+  const data = state.contracts || {};
+  const active = data.active || null;
+  const activeGig = active && isCareerType(active.job_type) ? active : null;
+  const stats = data.career_stats || {};
+  const donePill = document.getElementById("gigs-done-pill");
+  if (donePill) donePill.textContent = `${Number(stats.completed || 0)} done`;
+
+  if (activeGig) {
+    card.classList.remove("hidden");
+    board.classList.add("hidden");
+    document.getElementById("ga-title").textContent = `${activeGig.icon || "🛠"} ${activeGig.title || "Special Job"}`;
+    document.getElementById("ga-cargo").textContent = activeGig.cargo || "";
+    // The backend stores the active job's pay with the car tier already applied.
+    const mult = Number(activeGig.payout_mult || 1);
+    const useMult = !activeGig.payout_mult_fixed && mult > 1;
+    const base = Number(activeGig.base_eur || 0);
+    document.getElementById("ga-pay").textContent = useMult ? `${formatEur(base, 0)} · ${mult}×` : formatEur(base, 0);
+    document.getElementById("ga-hint").textContent = activeGig.brief || "";
+    renderGigsLive();
+    return;
+  }
+
+  card.classList.add("hidden");
+  board.classList.remove("hidden");
+  document.querySelectorAll(".btab[data-gigs-tab]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.gigsTab === state.gigsTab)
+  );
+  updateGigRefreshButton();
+  const sumEl = document.getElementById("gigs-summary");
+  const feed = document.getElementById("gigs-feed");
+  if (!feed) return;
+  feed.innerHTML = "";
+
+  if (state.gigsTab === "history") {
+    const hist = data.career_history || [];
+    if (sumEl) {
+      if (stats.completed > 0) {
+        sumEl.textContent = `${stats.completed} jobs · ${Number(stats.total_km || 0).toFixed(1)} km · +${formatEur(stats.earned, 0)}`;
+        sumEl.classList.remove("hidden");
+      } else {
+        sumEl.classList.add("hidden");
+      }
+    }
+    if (!hist.length) {
+      feed.innerHTML = '<div class="mini-empty">No special jobs completed yet. Accept one to earn cash!</div>';
+      return;
+    }
+    for (const h of hist) {
+      const row = document.createElement("div");
+      row.className = "tx-row";
+      const badge = document.createElement("div");
+      badge.className = "tx-badge income";
+      badge.textContent = gigIconFor(h);
+      const body = document.createElement("div");
+      body.className = "tx-body";
+      const title = document.createElement("div");
+      title.className = "tx-title";
+      title.textContent = h.cargo;
+      const sub = document.createElement("div");
+      sub.className = "tx-sub";
+      const flags = [`${Number(h.distance_km || 0).toFixed(1)} km`];
+      if (h.clean) flags.push("clean");
+      sub.textContent = `${h.dropoff_name || ""} · ${flags.join(" · ")}`;
+      body.append(title, sub);
+      const amt = document.createElement("div");
+      amt.className = "tx-amt pos";
+      amt.textContent = `+${formatEur(h.total_eur, 0)}`;
+      row.append(badge, body, amt);
+      feed.appendChild(row);
+    }
+    return;
+  }
+
+  sumEl?.classList.add("hidden");
+  const offers = data.career_offers || [];
+  if (!offers.length) {
+    feed.innerHTML = '<div class="mini-empty">No special jobs yet — tap ↻ New to look for some.</div>';
+    return;
+  }
+  const gCur = state.garage?.current || {};
+  const pMult = Math.max(1, Number(gCur.payout_mult || 1));
+  const busy = Boolean(active || state.messages?.active_quest);
+  for (const o of offers) {
+    const allowed = o.job_type === "transfer" ? true : gCur.allowed_for_jobs !== false;
+    feed.appendChild(buildGigCard(o, { pMult, allowed, busy }));
+  }
+  if (state.screen === "gigs") renderFocus();
+}
+
+function renderGigsLive() {
+  const card = document.getElementById("gig-active-card");
+  const active = state.contracts?.active;
+  if (!card || card.classList.contains("hidden") || !active || !isCareerType(active.job_type)) return;
+  const cl = state.contractLive && state.contractLive.job_type === active.job_type ? state.contractLive : null;
+  const jt = active.job_type;
+  const total = Math.max(1, Number(cl?.total_stops ?? active.total_stops ?? (active.stops || []).length ?? 1));
+  const idx = Number(cl?.current_stop_idx ?? active.stop_idx ?? 0);
+  const stg = document.getElementById("ga-stage");
+  const hdrStop = gigCurrentStop(active);
+  const hdrLabel = (cl && (cl.current_stop_idx == null || cl.current_stop_idx === (active.stop_idx || 0)) ? cl.stop_label : "") || hdrStop?.label || hdrStop?.name || "";
+  stg.textContent = `STEP ${Math.min(total, idx + 1)}/${total} · ${hdrLabel}`;
+  stg.classList.toggle("deliver", idx >= total - 1 && total > 1);
+
+  // Stop checklist (same pattern as quests)
+  const stopsEl = document.getElementById("ga-stops");
+  stopsEl.innerHTML = "";
+  (active.stops || []).forEach((st, i) => {
+    const row = document.createElement("div");
+    row.className = `qa-stop${i < idx ? " done" : i === idx ? " cur" : ""}`;
+    row.textContent = `${i < idx ? "✓" : i === idx ? "➤" : "•"} ${gigStopTitle(st.label, st.name)}`;
+    stopsEl.appendChild(row);
+  });
+
+  // Live rows
+  const liveEl = document.getElementById("ga-live");
+  liveEl.innerHTML = "";
+  const addRow = (label, value, cls = "", dot = "") => {
+    const r = document.createElement("div");
+    r.className = `ga-live-row${cls ? ` ${cls}` : ""}`;
+    const l = document.createElement("small");
+    if (dot) {
+      const d = document.createElement("span");
+      d.className = `ga-dot ${dot}`;
+      r.appendChild(d);
+    }
+    l.textContent = label;
+    const v = document.createElement("strong");
+    v.textContent = value;
+    r.append(l, v);
+    liveEl.appendChild(r);
+  };
+  if (cl) {
+    addRow("Distance", cl.in_zone ? "IN ZONE" : formatDist(cl.distance_m));
+    if (jt === "rescue" && cl.deadline_left_sec != null) {
+      const left = Math.floor(Number(cl.deadline_left_sec));
+      addRow(left < 0 ? "Overdue" : "Time left", `${left < 0 ? "-" : ""}${formatClockSec(Math.abs(left))}`, left < 0 ? "bad" : "");
+    }
+    if (jt === "test_run" && cl.task) {
+      const t = cl.task;
+      addRow(t.label || "Task", t.score != null ? `${Math.round(t.score)} pts` : "—", "", t.live_ok ? "ok" : "bad");
+      if (t.hint) addRow("Goal", t.hint);
+    }
+    if (jt === "transfer") {
+      const maxD = Number(cl.max_damage || active.max_damage || 30);
+      const dmg = Math.round(Number(cl.damage_taken || 0));
+      addRow("Damage", `${dmg} / ${maxD}`, dmg >= maxD * 0.66 ? "bad" : "");
+      if (cl.pay_now_eur != null) addRow("Pay if delivered now", formatEur(cl.pay_now_eur, 0), "good");
+    }
+    if (jt === "group" || (jt === "rescue" && cl.stars != null)) {
+      if (cl.stars != null) {
+        const sat = Math.max(0, Math.min(100, Number(cl.satisfaction ?? 100)));
+        addRow("Mood", `★ ${Number(cl.stars).toFixed(1)} · ${Math.round(sat)}%`, sat < 45 ? "bad" : "");
+      }
+      if (cl.mood_text) addRow("Passenger", `“${cl.mood_text}”`);
+    }
+    if (jt === "group") {
+      const n = (active.passengers || []).length;
+      addRow("Onboard", `${Number(cl.onboard || 0)} / ${n || "?"}`);
+    }
+  }
+  if (jt === "test_run" && Array.isArray(active.tasks)) {
+    for (const t of active.tasks) {
+      addRow(t.label, t.score != null ? `${Math.round(t.score)} pts` : t.done ? "✓" : "—", t.done ? "good" : "");
+    }
+  }
+
+  // Chips
+  const chipsEl = document.getElementById("ga-chips");
+  chipsEl.innerHTML = "";
+  const addChip = (txt, cls = "") => {
+    const c = document.createElement("span");
+    c.className = `ja-chip${cls ? ` ${cls}` : ""}`;
+    c.textContent = txt;
+    chipsEl.appendChild(c);
+  };
+  const clean = cl ? Boolean(cl.clean) : active.clean !== false;
+  const cb = Number(active.clean_bonus_eur || 0); // already includes the car tier
+  if (cb > 0 || !clean) addChip(clean ? `Clean +${formatEur(cb, 0)}` : "Clean Lost", clean ? "ok" : "lost");
+  const elapsed = Number(cl?.elapsed_sec ?? active.elapsed_sec ?? 0);
+  if (elapsed > 0) addChip(formatClockSec(elapsed), "exp");
+
+  // Dwell bar
+  const dwellWrap = document.getElementById("ga-dwell-wrap");
+  if (cl?.in_zone && cl.dwell_sec > 0) {
+    const req = Number(cl.dwell_required_sec || 1.5);
+    document.getElementById("ga-dwell-lbl").textContent = `${gigDwellWord(cl.stop_action)}… ${cl.dwell_sec.toFixed(1)} / ${req.toFixed(1)}s`;
+    document.getElementById("ga-dwell-bar").style.width = `${Math.min(100, (cl.dwell_sec / req) * 100)}%`;
+    dwellWrap.classList.remove("hidden");
+  } else {
+    dwellWrap.classList.add("hidden");
+  }
+}
+
+// --- Dealer test drive ---
+function applyTrial(trial) {
+  state.trial = trial || null;
+  if (state.trial && state.trialPickId) state.trialPickId = null;
+  renderTrial();
+}
+
+function trialTexts(t) {
+  const name = t.car_name || "car";
+  if (t.state === "overtime") {
+    return `Overtime +${formatCooldownMMSS(t.overtime_sec)} · est. ${formatEur(t.est_fee_eur || 0, 0)}`;
+  }
+  if (t.state === "waiting") {
+    return `Get into the ${name} in ACE · ${formatCooldownMMSS(t.wait_left_sec)}`;
+  }
+  return `Test drive ${name} · ${formatCooldownMMSS(t.remaining_sec)} left`;
+}
+
+async function startTrial(catalogId, minutes) {
+  if (state.trialBusy) return;
+  state.trialBusy = true;
+  try {
+    const res = await apiReq("POST", "/api/trial/start", { catalog_id: catalogId, minutes });
+    state.trialPickId = null;
+    state.trialSummary = null;
+    applyTrial(res.trial || null);
+    renderGarage();
+  } catch (err) {
+    showNotif("Test Drive Failed", err.message, "!", 3200, "warn");
+  } finally {
+    state.trialBusy = false;
+  }
+}
+
+async function endTrial() {
+  if (state.trialBusy) return;
+  state.trialBusy = true;
+  clearGarageArm();
+  try {
+    const res = await apiReq("POST", "/api/trial/end");
+    if (res.summary) state.trialSummary = res.summary;
+    applyTrial(res.trial || null);
+    renderGarage();
+  } catch (err) {
+    showNotif("Test Drive Failed", err.message, "!", 3200, "warn");
+  } finally {
+    state.trialBusy = false;
+  }
+}
+
+async function buyFromTrialSummary(sum) {
+  const price = Number(sum.price_eur || 0);
+  const bal = Number(state.economy?.wallet?.balance ?? 0);
+  if (bal < price) {
+    showNotif("Insufficient Funds", `Need ${formatEur(price - bal, 0)} more for ${sum.car_name}.`, "€", 2800, "warn");
+    return;
+  }
+  await buyGarageCar({ catalog_id: sum.catalog_id }, "Purchase Failed");
+  if ((state.garage?.owned || []).some((c) => c.catalog_id === sum.catalog_id)) {
+    state.trialSummary = null;
+    renderTrial();
+  }
+}
+
+function renderTrial() {
+  const t = state.trial;
+  const strip = document.getElementById("home-trial-strip");
+  if (strip) {
+    if (t) {
+      strip.textContent = `🚗 ${trialTexts(t)}`;
+      strip.classList.toggle("over", t.state === "overtime");
+      strip.classList.remove("hidden");
+    } else {
+      strip.classList.add("hidden");
+    }
+  }
+  const card = document.getElementById("gar-trial-card");
+  if (!card) return;
+  const sum = state.trialSummary;
+  if (!t && !sum) {
+    card.classList.add("hidden");
+    card.dataset.key = "";
+    return;
+  }
+  card.classList.remove("hidden");
+  const armEnd = state.garageArmedKey === "trial:end";
+  const armBuy = sum && state.garageArmedKey === `trialbuy:${sum.catalog_id}`;
+  const owned = sum && (state.garage?.owned || []).some((c) => c.catalog_id === sum.catalog_id);
+  const key = [t ? `${t.state}:${t.catalog_id}` : "-", sum ? `${sum.catalog_id}:${sum.total_fee_eur}` : "-", armEnd, armBuy, owned].join("|");
+  if (card.dataset.key === key) {
+    // Same structure: only refresh the live values so buttons stay clickable.
+    if (t) {
+      const line = card.querySelector('[data-f="line"]');
+      if (line) line.textContent = trialTexts(t);
+      const set = (f, v) => {
+        const el = card.querySelector(`[data-f="${f}"]`);
+        if (el) el.textContent = v;
+      };
+      set("km", `${Number(t.km || 0).toFixed(1)} km`);
+      set("top", `${Math.round(Number(t.max_speed_kmh || 0))} km/h`);
+      set("dmg", `${Math.round(Number(t.damage_taken || 0))}`);
+    }
+    return;
+  }
+  card.dataset.key = key;
+  card.innerHTML = "";
+  card.classList.toggle("over", Boolean(t && t.state === "overtime"));
+
+  const grid = (rows) => {
+    const g = document.createElement("div");
+    g.className = "tc-grid";
+    for (const [label, val, f] of rows) {
+      const a = document.createElement("span");
+      a.textContent = label;
+      const b = document.createElement("span");
+      b.textContent = val;
+      if (f) b.dataset.f = f;
+      g.append(a, b);
+    }
+    return g;
+  };
+  const mkBtn = (cls, text, onClick) => {
+    const b = document.createElement("button");
+    b.className = `gar-act-btn nav-item ${cls}`;
+    b.textContent = text;
+    b.addEventListener("click", onClick);
+    return b;
+  };
+
+  if (sum) {
+    const kick = document.createElement("div");
+    kick.className = "tc-kicker";
+    kick.textContent = "Test Drive Summary";
+    const nm = document.createElement("div");
+    nm.className = "tc-name";
+    nm.textContent = sum.car_name || "";
+    card.append(
+      kick,
+      nm,
+      grid([
+        ["Driven", formatClockSec(sum.driven_sec)],
+        ["Distance", `${Number(sum.km || 0).toFixed(1)} km`],
+        ["Top speed", `${Math.round(Number(sum.max_speed_kmh || 0))} km/h`],
+        ["Damage fee", formatEur(sum.damage_fee_eur || 0, 0)],
+        ["Overtime fee", formatEur(sum.overtime_fee_eur || 0, 0)],
+        ["Total fees", formatEur(sum.total_fee_eur || 0, 0)],
+      ])
+    );
+    const btns = document.createElement("div");
+    btns.className = "tc-btns";
+    if (!owned) {
+      btns.appendChild(
+        mkBtn(armBuy ? "armed" : "buy", armBuy ? "Confirm?" : `Buy for ${formatEur(sum.price_eur || 0, 0)}`, () => {
+          if (armGarageAction(`trialbuy:${sum.catalog_id}`)) buyFromTrialSummary(sum);
+        })
+      );
+    }
+    btns.appendChild(
+      mkBtn("sell", "Dismiss", () => {
+        state.trialSummary = null;
+        renderTrial();
+      })
+    );
+    card.appendChild(btns);
+  }
+
+  if (t) {
+    const kick = document.createElement("div");
+    kick.className = "tc-kicker";
+    kick.textContent = t.state === "overtime" ? "Test Drive · Overtime" : "Test Drive";
+    const nm = document.createElement("div");
+    nm.className = "tc-name";
+    nm.textContent = `${t.car_name || ""}${t.tier_label ? ` (${t.tier_label})` : ""}`;
+    const line = document.createElement("div");
+    line.className = `tc-line${t.state === "overtime" ? " bad" : ""}`;
+    line.dataset.f = "line";
+    line.textContent = trialTexts(t);
+    card.append(
+      kick,
+      nm,
+      line,
+      grid([
+        ["Distance", `${Number(t.km || 0).toFixed(1)} km`, "km"],
+        ["Top speed", `${Math.round(Number(t.max_speed_kmh || 0))} km/h`, "top"],
+        ["Damage", `${Math.round(Number(t.damage_taken || 0))}`, "dmg"],
+      ])
+    );
+    const btns = document.createElement("div");
+    btns.className = "tc-btns";
+    btns.appendChild(
+      mkBtn(armEnd ? "armed" : "sell", armEnd ? "Confirm?" : "End test drive", () => {
+        if (armGarageAction("trial:end")) endTrial();
+      })
+    );
+    card.appendChild(btns);
+  }
 }
 
 // --- Phase 4D: NPC Messages & Special Quests ---
@@ -4432,9 +5096,12 @@ function renderMessages() {
           ? "NurbTaxi lap currently in progress."
           : jt === "passenger"
           ? "Passenger ride currently in progress."
+          : isCareerType(jt)
+          ? "Special job in progress."
           : "Courier delivery currently in progress.";
-      otherBtn.dataset.open = jt === "taxi" ? "taxi" : jt === "passenger" ? "rides" : "jobs";
-      otherBtn.textContent = jt === "taxi" ? "NurbTaxi ›" : jt === "passenger" ? "Rides ›" : "Courier ›";
+      otherBtn.dataset.open = jt === "taxi" ? "taxi" : jt === "passenger" ? "rides" : isCareerType(jt) ? "gigs" : "jobs";
+      otherBtn.textContent =
+        jt === "taxi" ? "NurbTaxi ›" : jt === "passenger" ? "Rides ›" : isCareerType(jt) ? "Special Jobs ›" : "Courier ›";
     }
   }
 
@@ -4728,7 +5395,15 @@ function renderRides() {
 
 async function acceptContractOffer(offerId, jobType = "courier") {
   if (state.jobBusy) return;
-  if (jobType === "taxi") {
+  if (jobType === "career") {
+    // Transfer jobs use a dealer car, group seats are checked by the backend.
+    const off = (state.contracts?.career_offers || []).find((x) => x.id === offerId);
+    const gCur = state.garage?.current || {};
+    if (off?.job_type !== "transfer" && gCur.allowed_for_jobs === false) {
+      showNotif("Vehicle Locked", gCur.reason || "Switch to an owned car in Garage first.", "🔒", 3400, "warn");
+      return;
+    }
+  } else if (jobType === "taxi") {
     const tLock = getTaxiLockReason();
     if (tLock) {
       showNotif("NurbTaxi Locked", tLock, "🔒", 3800, "warn");
@@ -4756,7 +5431,14 @@ async function acceptContractOffer(offerId, jobType = "courier") {
     openScreen("maps");
     recenterMap();
   } catch (err) {
-    const errTitle = jobType === "taxi" ? "Cannot Accept NurbTaxi" : jobType === "passenger" ? "Cannot Accept Ride" : "Cannot Accept Job";
+    const errTitle =
+      jobType === "taxi"
+        ? "Cannot Accept NurbTaxi"
+        : jobType === "passenger"
+        ? "Cannot Accept Ride"
+        : jobType === "career"
+        ? "Cannot Accept Special Job"
+        : "Cannot Accept Job";
     showNotif(errTitle, err.message, "!");
   } finally {
     state.jobBusy = false;
@@ -5484,6 +6166,17 @@ function onScreenEnter(name) {
         renderContracts();
       })
       .catch(() => {});
+  } else if (name === "gigs") {
+    renderGigs();
+    if (!state.contracts?.active && !(state.contracts?.career_offers || []).length) {
+      apiReq("GET", "/api/contracts")
+        .then((res) => {
+          if (res.contracts) state.contracts = res.contracts;
+          if (res.contract_live !== undefined) state.contractLive = res.contract_live;
+          renderContracts();
+        })
+        .catch(() => {});
+    }
   } else if (name === "rides") {
     renderRides();
     if (!state.contracts?.active && !(state.contracts?.ride_offers || []).length) {
@@ -5512,6 +6205,7 @@ function onScreenEnter(name) {
       apiReq("GET", "/api/garage")
         .then((res) => {
           if (res.garage) mergeGarageSnapshot(res.garage);
+          if (res.trial !== undefined) applyTrial(res.trial);
           renderGarage();
         })
         .catch(() => {});
@@ -5837,6 +6531,7 @@ function computeDriverStats() {
   const cJobs = Number(state.contracts?.stats?.completed || 0);
   const cRides = Number(state.contracts?.ride_stats?.completed || 0);
   const cTaxi = Number(state.contracts?.taxi_stats?.completed || 0);
+  const cGigs = Number(state.contracts?.career_stats?.completed || 0);
   const cQuests = Number(state.messages?.quests_completed || 0);
   const totalQuests = Number(state.messages?.quests_total || 8);
   const lic = state.nordschleife?.license || {};
@@ -5854,7 +6549,8 @@ function computeDriverStats() {
     taxi: cTaxi,
     quests: cQuests,
     totalQuests,
-    missions: cJobs + cRides + cTaxi + cQuests,
+    gigs: cGigs,
+    missions: cJobs + cRides + cTaxi + cGigs + cQuests,
     validLaps: Number(lic.valid_laps || 0),
     reqLaps: Number(lic.required_laps || 3),
     licensed: Boolean(lic.unlocked),
@@ -6875,6 +7571,69 @@ document.getElementById("job-route-btn").addEventListener("click", () => {
   recenterMap();
 });
 
+// Special Jobs controls
+document.querySelectorAll(".btab[data-gigs-tab]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.gigsTab = btn.dataset.gigsTab;
+    renderGigs();
+  });
+});
+
+document.getElementById("gig-refresh-btn").addEventListener("click", async () => {
+  if (state.gigRefreshBusy) return;
+  state.gigRefreshBusy = true;
+  updateGigRefreshButton();
+  try {
+    const res = await apiReq("POST", "/api/career/refresh");
+    if (res.contracts) state.contracts = res.contracts;
+    state.gigsTab = "offers";
+    renderGigs();
+  } catch (err) {
+    showNotif("Refresh Failed", err.message, "!");
+  } finally {
+    state.gigRefreshBusy = false;
+    updateGigRefreshButton();
+  }
+});
+
+document.getElementById("gig-route-btn").addEventListener("click", () => {
+  syncJobWaypoint(true);
+  openScreen("maps");
+  recenterMap();
+});
+
+let gigCancelArmed = false;
+let gigCancelTimer = null;
+const elGigCancel = document.getElementById("gig-cancel-btn");
+elGigCancel.addEventListener("click", async () => {
+  if (!gigCancelArmed) {
+    gigCancelArmed = true;
+    elGigCancel.textContent = "Confirm?";
+    elGigCancel.classList.add("armed");
+    clearTimeout(gigCancelTimer);
+    gigCancelTimer = setTimeout(() => {
+      gigCancelArmed = false;
+      elGigCancel.textContent = "Cancel";
+      elGigCancel.classList.remove("armed");
+    }, 3500);
+    return;
+  }
+  gigCancelArmed = false;
+  clearTimeout(gigCancelTimer);
+  elGigCancel.textContent = "Cancel";
+  elGigCancel.classList.remove("armed");
+  try {
+    const res = await apiReq("POST", "/api/contracts/cancel");
+    if (res.contracts) state.contracts = res.contracts;
+    state.contractLive = null;
+    syncJobWaypoint(false);
+    renderContracts();
+    updateDynamicIsland();
+  } catch (err) {
+    showNotif("Cancel Failed", err.message, "!");
+  }
+});
+
 // Passenger Rides (EifelRide) controls
 document.querySelectorAll(".btab[data-rides-tab]").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -7155,13 +7914,20 @@ function updateDynamicIsland() {
   if (t.status === "LIVE" && cl?.vehicle_locked && cl?.in_zone) {
     island.classList.remove("warn-red", "fuel-hold", "repair-hold", "job-hold");
     island.classList.add("warn-amber");
-    diText.textContent = "🔒 Owned car req.";
+    diText.textContent = isCareerType(cl.job_type) ? "🔒 Switch car" : "🔒 Owned car req.";
     return;
   }
   if (t.status === "LIVE" && cl?.in_zone && cl.dwell_sec > 0) {
     island.classList.remove("warn-amber", "warn-red", "fuel-hold", "repair-hold");
     island.classList.add("job-hold");
-    const ico = cl.job_type === "taxi" ? "🏁" : cl.job_type === "passenger" ? "🧑" : "📦";
+    const ico =
+      cl.job_type === "taxi"
+        ? "🏁"
+        : cl.job_type === "passenger"
+        ? "🧑"
+        : isCareerType(cl.job_type)
+        ? state.contracts?.active?.icon || "🛠"
+        : "📦";
     diText.textContent = `${ico} ${cl.dwell_sec.toFixed(1)} / ${(cl.dwell_required_sec || 1.5).toFixed(1)}s`;
     return;
   }
@@ -7526,6 +8292,7 @@ function applyInitSnapshot(msg) {
   if (msg.nordschleife) mergeNordschleifeSnapshot(msg.nordschleife);
   if (msg.garage) mergeGarageSnapshot(msg.garage);
   if (msg.rentals) mergeRentalsSnapshot(msg.rentals);
+  if (msg.trial !== undefined) applyTrial(msg.trial);
   if (msg.messages) state.messages = msg.messages;
   if (msg.carplay) applyCarPlaySnapshot(msg.carplay);
   renderNearestPoiList();
@@ -7611,6 +8378,22 @@ function connectWS() {
     switch (msg.type) {
       case "init":
         applyInitSnapshot(msg);
+        break;
+      case "trial_live":
+        applyTrial(msg.trial || null);
+        break;
+      case "trial_event":
+        if (msg.summary) state.trialSummary = msg.summary;
+        applyTrial(msg.trial || null);
+        if (msg.event) {
+          showNotif(
+            msg.event.title || "Test Drive",
+            msg.event.message || "",
+            msg.event.icon || "🚗",
+            3600,
+            msg.event.variant === "danger" ? "blitzer" : msg.event.variant === "warn" ? "warn" : "default"
+          );
+        }
         break;
       case "telemetry":
         applyTelemetry(msg.telemetry);
@@ -7731,7 +8514,7 @@ function connectWS() {
       case "contract_live":
         state.contractLive = msg.contract_live || null;
         renderContractLive();
-        if (state.contracts?.active?.job_type === "taxi") {
+        if (state.contracts?.active?.job_type === "taxi" || isCareerType(state.contracts?.active?.job_type)) {
           syncJobWaypoint(false);
         }
         updateMapBottomCard();
@@ -7750,7 +8533,11 @@ function connectWS() {
         }
         renderContracts();
         renderDriverProfile();
-        syncJobWaypoint(msg.event?.kind === "contract_picked_up" || msg.event?.kind === "contract_lap_done");
+        syncJobWaypoint(
+          msg.event?.kind === "contract_picked_up" ||
+            msg.event?.kind === "contract_lap_done" ||
+            msg.event?.kind === "contract_stop_done"
+        );
         updateMapBottomCard();
         updateDynamicIsland();
         if (msg.event) {

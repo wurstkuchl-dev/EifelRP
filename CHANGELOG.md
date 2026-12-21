@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- Special Jobs app with four new job types: Roadside Assistance (timed, sometimes with towing), Test Run (three scored driving tasks on a loop), Vehicle Transfer (a dealer car from A to B, damage reduces pay, 30 damage fails the job) and Group Ride (two or three passengers, needs enough seats, paid per passenger). They count towards rank and clean streak.
+- Dealer test drive: any car you do not own, free for 5, 10 or 15 minutes of driving. The clock only runs while you drive it. Damage and overtime are charged, then a summary offers to buy the car.
+
 ### Fixed
 - Map, phone and speed display no longer freeze for good after an error in the telemetry loop. One failing step used to stop the stream silently until a restart. The loop now keeps running and writes the error to `data/eifelrp_errors.txt`.
 

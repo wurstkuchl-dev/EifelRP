@@ -124,6 +124,7 @@
               <button class="hw-chip" id="hw-garage" data-open="garage" title="Owned vehicles &amp; odometer">🚗 0/77</button>
             </div>
             <button class="hc-job-strip hidden" id="home-job-strip" data-open="jobs"></button>
+            <button class="hc-job-strip trial hidden" id="home-trial-strip" data-open="garage" data-open-tab="dealer"></button>
           </div>
 
           <!-- First-Launch Quick-Start Checklist (auto-hides once started or dismissed) -->
@@ -252,6 +253,17 @@
                 </svg>
               </div>
               <span>Messages</span>
+            </button>
+
+            <button class="app-tile nav-item" data-open="gigs" data-idx="9">
+              <div class="app-icon ic-gigs">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14.7 6.3a4 4 0 0 0-5.4 5.1L3.6 17.1a1.9 1.9 0 0 0 2.7 2.7l5.7-5.7a4 4 0 0 0 5.1-5.4l-2.5 2.5-2.1-.5-.5-2.1z" fill="currentColor" fill-opacity="0.18"/>
+                  <circle cx="5.2" cy="18.3" r="0.9" fill="currentColor" stroke="none"/>
+                  <polygon points="18.4 2.6 19.1 4.2 20.8 4.4 19.5 5.5 19.9 7.2 18.4 6.3 16.9 7.2 17.3 5.5 16 4.4 17.7 4.2" fill="currentColor" stroke="none"/>
+                </svg>
+              </div>
+              <span>Special Jobs</span>
             </button>
           </div>
 
@@ -647,6 +659,60 @@
           </div>
         </section>
 
+        <!-- SCREEN: SPECIAL JOBS (rescue / test run / transfer / group) -->
+        <section class="screen" id="screen-gigs">
+          <div class="app-header">
+            <button class="back-btn" data-nav-action="back">‹</button>
+            <h1>Special Jobs</h1>
+            <span class="hdr-pill jobs-pill" id="gigs-done-pill">0 done</span>
+          </div>
+
+          <div class="job-lock-banner hidden" id="gigs-lock-banner">
+            <span class="jlb-msg" id="gigs-lock-msg">Switch to an owned car to take special jobs.</span>
+            <button class="jlb-btn nav-item" data-open="garage">Garage ›</button>
+          </div>
+          <div class="job-lock-banner other-active hidden" id="gigs-other-banner">
+            <span class="jlb-msg" id="gigs-other-msg">Courier delivery currently in progress.</span>
+            <button class="jlb-btn nav-item" id="gigs-other-btn" data-open="jobs">Courier ›</button>
+          </div>
+
+          <!-- Active Special Job -->
+          <div class="job-active gig-active hidden" id="gig-active-card">
+            <div class="ja-top">
+              <span class="ja-stage" id="ga-stage">STEP 1/3</span>
+              <span class="ja-pay" id="ga-pay">€0</span>
+            </div>
+            <div class="ja-cargo" id="ga-title">Special Job</div>
+            <div class="ga-cargo-sub" id="ga-cargo"></div>
+            <div class="qa-stops" id="ga-stops"></div>
+            <div class="ga-live" id="ga-live"></div>
+            <div class="ja-chips" id="ga-chips"></div>
+            <div class="ja-dwell hidden" id="ga-dwell-wrap">
+              <div class="ja-dwell-lbl" id="ga-dwell-lbl">Working…</div>
+              <div class="veh-bar"><div class="veh-bar-fill job-dwell" id="ga-dwell-bar"></div></div>
+            </div>
+            <p class="ja-hint" id="ga-hint"></p>
+            <div class="ja-actions">
+              <button class="bact-btn nav-item job-go" id="gig-route-btn">➤ Open Map</button>
+              <button class="bact-btn nav-item" id="gig-cancel-btn">Cancel</button>
+            </div>
+          </div>
+
+          <div class="job-board-wrap" id="gig-board-wrap">
+            <div class="jobs-bar">
+              <div class="bank-tabs jobs-tabs" role="tablist">
+                <button class="btab nav-item active" id="gtab-gig-offers" data-gigs-tab="offers">Available</button>
+                <button class="btab nav-item" id="gtab-gig-history" data-gigs-tab="history">History</button>
+              </div>
+              <button class="job-refresh-btn nav-item" id="gig-refresh-btn" title="Roll new special jobs">↻ New</button>
+            </div>
+            <div class="jobs-summary hidden" id="gigs-summary"></div>
+            <div class="jobs-feed" id="gigs-feed">
+              <div class="mini-empty">Looking for special jobs…</div>
+            </div>
+          </div>
+        </section>
+
         <!-- SCREEN: PASSENGER RIDES (PHASE 4B) -->
         <section class="screen" id="screen-rides">
           <div class="app-header">
@@ -884,6 +950,8 @@
             <div class="gcc-sub" id="gcc-sub">Import your live car into your virtual garage:</div>
             <div class="gcc-tiers" id="gcc-tiers"></div>
           </div>
+
+          <div class="trial-card hidden" id="gar-trial-card"></div>
 
           <div class="gar-feed" id="gar-feed">
             <div class="mini-empty">Loading virtual garage…</div>
