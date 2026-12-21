@@ -194,6 +194,9 @@ class EconomyEngine:
     def __init__(self, db: EifelDatabase) -> None:
         self.db = db
         self._config: dict[str, Any] = db.get_economy_config()
+        # Career Edition: returns True for a car that is not yours (dealer test drive, transfer job).
+        # Its damage is settled by that job, so a Car Reset in it must not bill you a repair as well.
+        self.repair_exempt: Callable[[dict[str, Any]], bool] | None = None
         self._session_key: tuple[str, str] | None = None
         self._grace_until: float = 0.0
         self._disconnected_since: float | None = None
@@ -452,7 +455,7 @@ class EconomyEngine:
         if suppress_blitzer and self._pending_blitzer is not None:
             self._clear_pending_blitzer()
         fuel_enabled = True
-        repair_enabled = True
+        repair_enabled = not (self.repair_exempt is not None and self.repair_exempt(telemetry))
         cooldown_sec = float(cfg.get("blitzer_cooldown_sec", 45.0))
         grace_sec = max(0.0, float(cfg.get("blitzer_grace_sec", DEFAULT_BLITZER_GRACE_SEC)))
 
@@ -698,8 +701,8 @@ class EconomyEngine:
             physics_ok = telemetry.get("physics_valid", True) is not False
             if not physics_ok:
                 self._clear_repair_pending()
-            elif not repair_enabled:
-                self._ref_damage = damage
+            elif not repair_enabled and self._ref_damage is not None and damage <= self._ref_damage:
+                self._ref_damage = damage  # repaired in a car that is not yours: no bill, new baseline
                 self._clear_repair_pending()
             elif self._ref_damage is None or damage > self._ref_damage:
                 if self._ref_damage is not None and (damage - self._ref_damage) >= HEAVY_WRECK_SPIKE_PTS:

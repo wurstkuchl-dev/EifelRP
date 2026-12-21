@@ -16,6 +16,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 - Map, phone and speed display no longer freeze for good after an error in the telemetry loop. One failing step used to stop the stream silently until a restart. The loop now keeps running and writes the error to `data/eifelrp_errors.txt`.
+- German interface: "Pick up at …" on courier jobs is translated as "Abholen: …" again, and the tow stop of a roadside job reads "Bring … zur Werkstatt".
+- Special Jobs: crawling through the "steady pace" section of a test run no longer scores full points, a roadside job accepted right next to the stranded car has no time bonus to collect, and a Car Reset in the dealer's test drive car or a transfer car no longer bills a repair on top of the job's own damage charge.
 
 ## [0.3.0.2] - 2026-12-20 - Career Edition
 

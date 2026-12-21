@@ -1416,6 +1416,7 @@
     ["STEP {n}/{n2}", "SCHRITT {n}/{n2}"],
     ["Pick up {p}", "{p} abholen"],
     ["Drop off {p}", "{p} absetzen"],
+    ["Take {p} to the workshop · {x}", "Bring {p} zur Werkstatt · {x}"],
     ["Take {p} to the workshop", "Bring {p} zur Werkstatt"],
     ["Start at {p}", "Start bei {p}"],
     ["Checkpoint {n}", "Kontrollpunkt {n}"],
@@ -1925,7 +1926,7 @@
     n: "[-+−~<]?\\d[\\d.,:]*",
     e: "[-+−~]?€\\d[\\d.,]*k?",
     k: "[A-Z][A-Z0-9+]*",
-    p: "(?:(?! at )[^·:])+?",
+    p: "(?!at )(?:(?! at )[^·:])+?",
   };
 
   const rules = PATTERNS.map(([en, de]) => {

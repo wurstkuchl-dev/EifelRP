@@ -77,6 +77,7 @@ RESCUE_CUSTOMERS = (
 )
 RESCUE_AVG_KMH = 65.0
 RESCUE_BUFFER_SEC = 45.0
+RESCUE_MIN_APPROACH_M = 1000.0  # accepted closer than this: no race against the clock, no time bonus
 
 # --- Test run ---
 TEST_TASKS = {
@@ -585,6 +586,12 @@ class CareerJobs:
                 dist = float(offer.get("approach_km") or 2.0) * 1000.0
             active["target_sec"] = int(round(dist / (RESCUE_AVG_KMH / 3.6) + RESCUE_BUFFER_SEC))
             active["distance_km"] = round((dist + float(offer.get("distance_m") or 0)) / 1000.0, 2)
+            if pos is not None and dist < RESCUE_MIN_APPROACH_M:
+                # Already next to the stranded car (e.g. cancelled and accepted again on the spot):
+                # nothing to hurry for, so there is no time bonus to collect.
+                active["target_sec"] = None
+                active["time_bonus_eur"] = 0.0
+                active["max_eur"] = base + bonus
         if offer["job_type"] == "group":
             active["onboard"] = 0
             active["satisfaction"] = 100.0
@@ -693,6 +700,10 @@ class CareerJobs:
         if near_stop or speed < TEST_COUNT_MIN_KMH:
             if key == "limit":
                 return speed <= TEST_LIMIT_KMH
+            if key == "steady" and not near_stop:
+                # Crawling is not a steady 60-100 km/h: count it as missed, or a crawl scores 100.
+                acc["total"] += dt
+                return False
             return None
         if key == "smooth":
             ok = _extract_horiz_g(car) < TEST_SMOOTH_G
@@ -1463,6 +1474,16 @@ def install(app: Any) -> None:
             return rental_active(telemetry) or jobs.is_foreign_car(model) or trial.is_trial_car(model)
 
         insurance._rental_active = foreign_or_rental
+
+    # Repairs: damage to these cars is settled by the job or the test drive, not billed again.
+    economy = getattr(app, "economy", None)
+    if economy is not None:
+
+        def not_your_car(telemetry: dict[str, Any]) -> bool:
+            model = str((telemetry.get("driver") or {}).get("car_model") or "")
+            return jobs.is_foreign_car(model) or trial.is_trial_car(model)
+
+        economy.repair_exempt = not_your_car
 
     async def broadcast_contracts() -> dict[str, Any]:
         snap = contracts.get_snapshot()
