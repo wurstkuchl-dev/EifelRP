@@ -38,6 +38,15 @@
     "No time bonus: the breakdown is less than 1 km away.": "Kein Zeitbonus: Die Panne ist weniger als 1 km entfernt.",
     "No time bonus: you were already close when you accepted.": "Kein Zeitbonus: Du warst beim Annehmen schon nah dran.",
     "damage will be charged": "Schaden wird berechnet",
+    // --- Angebote mit Kontext, App "In der Nähe" (backend/nearby.py, js/phone/nearby_jobs.js) ---
+    "Nearby Jobs": "In der Nähe",
+    "Pay": "Lohn",
+    "Position unknown: best paid jobs first.": "Position unbekannt: bestbezahlte Aufträge zuerst.",
+    "No open jobs right now.": "Gerade keine offenen Aufträge.",
+    "Open jobs: shown": "Offene Aufträge: sichtbar",
+    "Open jobs: hidden": "Offene Aufträge: aus",
+    "incl. streak": "inkl. Serie",
+    "Gone": "Weg",
     // --- Sonderaufträge und Probefahrt (backend/career_jobs.py, Handy-App "Special Jobs") ---
     "Special Jobs": "Sonderaufträge",
     "Special Job": "Sonderauftrag",
@@ -1451,6 +1460,13 @@
     ["{e} (incl. {n}×)", "{e} (inkl. {n}×)"],
     ["Time bonus +{e} if you arrive in time", "Zeitbonus +{e}, wenn du pünktlich bist"],
 
+    // --- Angebote mit Kontext, App "In der Nähe" ---
+    ["{e} with approach", "{e} mit Anfahrt"],
+    ["{e}/km incl. streak", "{e}/km inkl. Serie"],
+    ["Approach {n} km", "Anfahrt {n} km"],
+    ["Follow-up: {x} {n} m", "Anschluss: {x} {n} m"],
+    ["Limit {n}", "Frist {n}"],
+    ["{n} open", "{n} offen"],
     // --- Sonderaufträge und Probefahrt ---
     ["STEP {n}/{n2}", "SCHRITT {n}/{n2}"],
     ["Pick up {p}", "{p} abholen"],

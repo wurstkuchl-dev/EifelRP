@@ -32,7 +32,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend import APP_VERSION
-from backend import career_jobs, console_de, driving_record, extras, pairing, single_instance
+from backend import career_jobs, console_de, driving_record, extras, nearby, pairing, single_instance
 console_de.install()
 
 from backend.car_catalog import CAR_BY_ID, match_catalog_car
@@ -241,6 +241,7 @@ class EifelCompanionApp:
         self._stop_event = asyncio.Event()
         driving_record.install(self)
         career_jobs.install(self)
+        nearby.install(self)
         extras.install(self)
 
     def _register_routes(self) -> None:
@@ -711,17 +712,8 @@ class EifelCompanionApp:
         )
         return 200, {"contracts": snap}
 
-    async def _api_accept_contract(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
-        body = req.json()
-        offer_id = str(body.get("offer_id") or "")
-        if self.messages.active_quest:
-            raise ValueError(
-                f"Finish or cancel active quest '{self.messages.active_quest['title']}' first."
-            )
-        offer = self.contracts.find_offer(offer_id)
-        g_cur = self.garage.get_current(self.latest_telemetry)
-        if self.trial.state is not None:
-            raise ValueError(f"Finish the test drive of the {self.trial.state['car_name']} first.")
+    def _check_accept(self, offer: dict[str, Any] | None, g_cur: dict[str, Any]) -> None:
+        """Raise ValueError with a message for the phone if this car or driver cannot take the offer."""
         is_career = bool(offer and offer.get("job_type") in career_jobs.CAREER_TYPES)
         if is_career:
             self.career.check_accept(offer, g_cur)
@@ -744,6 +736,16 @@ class EifelCompanionApp:
             raise ValueError(g_cur["reason"] or "Switch to an owned vehicle in ACE first.")
         if offer and offer.get("job_type") == "passenger" and g_cur.get("has_passenger_seat") is False and g_cur.get("enforce_garage", True):
             raise ValueError("No passenger seat in this single-seater — switch to a 2+ seat car in ACE.")
+
+    async def _api_accept_contract(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+        body = req.json()
+        offer_id = str(body.get("offer_id") or "")
+        self._require_no_quest()  # before get_current, which updates the garage's current car
+        offer = self.contracts.find_offer(offer_id)
+        g_cur = self.garage.get_current(self.latest_telemetry)
+        self._require_no_trial()
+        self._check_accept(offer, g_cur)
+        is_career = bool(offer and offer.get("job_type") in career_jobs.CAREER_TYPES)
         active = self.contracts.accept_offer(
             offer_id,
             payout_mult=float(g_cur.get("payout_mult") or 1.0),
@@ -792,6 +794,12 @@ class EifelCompanionApp:
             flush=True,
         )
         return 200, {"contract": {k: v for k, v in active.items() if k != "_offer_backup"}, "contracts": snap}
+
+    def _require_no_quest(self) -> None:
+        if self.messages.active_quest:
+            raise ValueError(
+                f"Finish or cancel active quest '{self.messages.active_quest['title']}' first."
+            )
 
     def _require_no_trial(self) -> None:
         if self.trial.state is not None:
@@ -1628,6 +1636,7 @@ class EifelCompanionApp:
             ("contracts / special jobs", self._step_contracts),
             ("messages", self._step_messages),
             ("test drive", self._step_trial),
+            ("nearby jobs", self._step_nearby),
         ):
             try:
                 await step(frame, t0, ctx)

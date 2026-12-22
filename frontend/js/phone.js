@@ -52,6 +52,7 @@ import { createAudioAlertsController } from "./phone/audio_alerts.js";
 import { createGpsVoiceController } from "./phone/gps_voice.js";
 import { createFmRadioController } from "./phone/fm_radio.js";
 import { createScreenNavigator } from "./phone/transitions.js";
+import { createNearbyJobsController } from "./phone/nearby_jobs.js";
 
 const params = new URLSearchParams(window.location.search);
 const isShell = params.get("shell") === "1";
@@ -375,6 +376,17 @@ const {
   renderCarPlay,
   bindCarPlayEvents,
 } = fmRadio;
+
+const nearbyJobs = createNearbyJobsController({
+  state,
+  isShell,
+  openScreen: (...args) => openScreen(...args),
+  openMessageThread: (...args) => openMessageThread(...args),
+  acceptOffer: (...args) => acceptContractOffer(...args),
+  acceptQuest: (...args) => acceptSpecialQuest(...args),
+  renderFocus: () => renderFocus(),
+});
+const { contextRow: offerContextRow, refresh: refreshNearbyJobs, drawMarks: drawJobMarks } = nearbyJobs;
 
 // --- Notification Banner & Blitzer Camera Flash ---
 const elNotif = document.getElementById("notif-banner");
@@ -3779,6 +3791,23 @@ function renderJobLockBanner() {
     activeIsTaxi ? "taxi" : activeIsRide ? "rides" : activeIsCourier ? "jobs" : "messages",
     activeIsTaxi ? "NurbTaxi ›" : activeIsRide ? "Rides ›" : activeIsCourier ? "Courier ›" : "Messages ›"
   );
+  setOtherBanner(
+    "nearby-other-banner",
+    "nearby-other-msg",
+    "nearby-other-btn",
+    Boolean(active || activeQuest),
+    activeIsTaxi
+      ? "NurbTaxi lap currently in progress."
+      : activeIsRide
+      ? "Passenger ride currently in progress."
+      : activeIsCourier
+      ? "Courier delivery currently in progress."
+      : activeIsCareer
+      ? "Special job in progress."
+      : "Special quest currently in progress.",
+    activeIsTaxi ? "taxi" : activeIsRide ? "rides" : activeIsCourier ? "jobs" : activeIsCareer ? "gigs" : "messages",
+    activeIsTaxi ? "NurbTaxi ›" : activeIsRide ? "Rides ›" : activeIsCourier ? "Courier ›" : activeIsCareer ? "Special Jobs ›" : "Messages ›"
+  );
   if (trialOnly) {
     // One banner is enough: "switch to an owned car" is no help during a test drive.
     for (const id of ["job-lock-banner", "ride-lock-banner", "taxi-lock-banner", "gigs-lock-banner"]) {
@@ -4062,7 +4091,7 @@ function renderTaxi() {
     cta.textContent = !unlocked ? `🔒 ${Math.min(valid, req)}/${req} Laps` : hasOther ? "Busy" : lockReason ? "Locked" : "Accept ›";
     foot.append(meta, cta);
 
-    btn.append(top, rider, quote, foot);
+    btn.append(top, rider, quote, offerContextRow("taxi", o.id), foot);
     btn.addEventListener("click", () => acceptContractOffer(o.id, "taxi"));
     feed.appendChild(btn);
   }
@@ -4073,6 +4102,7 @@ function renderContractLive() {
   const active = state.contracts?.active;
   const cl = state.contractLive;
   renderJobLockBanner();
+  refreshNearbyJobs();
   const isRide = Boolean(active && active.job_type === "passenger");
   const isTaxi = Boolean(active && active.job_type === "taxi");
   const isCareer = Boolean(active && isCareerType(active.job_type));
@@ -4358,6 +4388,7 @@ function renderContracts() {
   const activeCard = document.getElementById("job-active-card");
   const boardWrap = document.getElementById("job-board-wrap");
   renderJobLockBanner();
+  refreshNearbyJobs();
   renderGigs();
   if (activeCourier && activeCard && boardWrap) {
     activeCard.classList.remove("hidden");
@@ -4509,14 +4540,13 @@ function renderContracts() {
     const foot = document.createElement("div");
     foot.className = "jc-foot";
     const meta = document.createElement("span");
-    const appTxt = o.has_approach ? ` · ${Number(o.approach_km || 0).toFixed(1)} km away` : "";
-    meta.textContent = `${Number(o.distance_km || 0).toFixed(1)} km road${appTxt}`;
+    meta.textContent = `${Number(o.distance_km || 0).toFixed(1)} km road`;
     const cta = document.createElement("span");
     cta.className = "jc-cta";
     cta.textContent = state.trial ? "Busy" : jobAllowed ? "Accept ›" : "Locked";
     foot.append(meta, cta);
 
-    btn.append(top, cargo, stops, foot);
+    btn.append(top, cargo, stops, offerContextRow("jobs", o.id), foot);
     btn.addEventListener("click", () => acceptContractOffer(o.id, "courier"));
     feed.appendChild(btn);
   }
@@ -4579,7 +4609,7 @@ function updateGigRefreshButton() {
   btn.classList.toggle("cooldown", cooling && !state.gigRefreshBusy);
 }
 
-function buildGigCard(o, { pMult, allowed, busy }) {
+function buildGigCard(o, { pMult, allowed, busy, contextRow }) {
   const btn = document.createElement("button");
   btn.className = `job-card gig-card nav-item${!allowed || state.trial ? " locked" : ""}`;
   btn.disabled = Boolean(state.trial);
@@ -4654,13 +4684,8 @@ function buildGigCard(o, { pMult, allowed, busy }) {
   const foot = document.createElement("div");
   foot.className = "jc-foot";
   const meta = document.createElement("span");
-  const appKm = `${Number(o.approach_km || 0).toFixed(1)} km away`;
-  if (o.job_type === "rescue" && !o.tow) {
-    // The drive to the breakdown is the whole job: only the distance from here counts.
-    meta.textContent = o.has_approach ? appKm : "";
-  } else {
-    meta.textContent = `${Number(o.distance_km || 0).toFixed(1)} km road${o.has_approach ? ` · ${appKm}` : ""}`;
-  }
+  // The drive to the breakdown is the whole job: only the approach in the context line counts.
+  meta.textContent = o.job_type === "rescue" && !o.tow ? "" : `${Number(o.distance_km || 0).toFixed(1)} km road`;
   const cta = document.createElement("span");
   cta.className = "jc-cta";
   cta.textContent = busy ? "Busy" : allowed ? "Accept ›" : "Locked";
@@ -4677,6 +4702,7 @@ function buildGigCard(o, { pMult, allowed, busy }) {
     btn.appendChild(tb);
   }
   if (brief.textContent) btn.appendChild(brief);
+  if (contextRow) btn.appendChild(contextRow);
   btn.appendChild(foot);
   btn.addEventListener("click", () => acceptContractOffer(o.id, "career"));
   return btn;
@@ -4775,7 +4801,7 @@ function renderGigs() {
   const busy = Boolean(active || state.messages?.active_quest || state.trial);
   for (const o of offers) {
     const allowed = o.job_type === "transfer" ? true : gCur.allowed_for_jobs !== false;
-    feed.appendChild(buildGigCard(o, { pMult, allowed, busy }));
+    feed.appendChild(buildGigCard(o, { pMult, allowed, busy, contextRow: offerContextRow("gigs", o.id) }));
   }
   if (state.screen === "gigs") renderFocus();
 }
@@ -5171,7 +5197,7 @@ function renderQuestLive() {
   if (aq.min_tier_label || aq.min_tier) addChip(aq.min_tier_label || String(aq.min_tier).toUpperCase());
 }
 
-function buildQuestOfferCard(q) {
+function buildQuestOfferCard(q, contextRow) {
   const card = document.createElement("div");
   card.className = `msg-quest-card${q.completed ? " completed" : !q.can_accept && !q.active ? " locked" : ""}`;
 
@@ -5226,7 +5252,9 @@ function buildQuestOfferCard(q) {
     btn.addEventListener("click", () => acceptSpecialQuest(q.id));
   }
 
-  card.append(top, brief, chips, btn);
+  card.append(top, brief, chips);
+  if (contextRow) card.appendChild(contextRow);
+  card.appendChild(btn);
   return card;
 }
 
@@ -5272,6 +5300,7 @@ function openMessageThread(contactId) {
 
 function closeMessageThread() {
   state.selectedContactId = null;
+  nearbyJobs.syncWatch();
   renderMessages();
   if (state.screen === "messages") renderFocus();
 }
@@ -5279,6 +5308,7 @@ function closeMessageThread() {
 function renderMessages() {
   updateMessageUnreadBadge();
   renderJobLockBanner();
+  refreshNearbyJobs();
   renderQuestLive();
 
   const data = state.messages || {};
@@ -5413,13 +5443,13 @@ function renderMessages() {
       const q = quests.find((item) => item.id === m.quest_id);
       if (q && !renderedQuestIds.has(q.id)) {
         renderedQuestIds.add(q.id);
-        bubblesEl.appendChild(buildQuestOfferCard(q));
+        bubblesEl.appendChild(buildQuestOfferCard(q, offerContextRow("messages", q.id)));
       }
     }
   }
   for (const q of quests) {
     if (!renderedQuestIds.has(q.id)) {
-      bubblesEl.appendChild(buildQuestOfferCard(q));
+      bubblesEl.appendChild(buildQuestOfferCard(q, offerContextRow("messages", q.id)));
     }
   }
 }
@@ -5591,14 +5621,13 @@ function renderRides() {
     const foot = document.createElement("div");
     foot.className = "jc-foot";
     const meta = document.createElement("span");
-    const appTxt = o.has_approach ? ` · ${Number(o.approach_km || 0).toFixed(1)} km away` : "";
-    meta.textContent = `${Number(o.distance_km || 0).toFixed(1)} km road${appTxt}`;
+    meta.textContent = `${Number(o.distance_km || 0).toFixed(1)} km road`;
     const cta = document.createElement("span");
     cta.className = "jc-cta";
     cta.textContent = hasOther ? "Busy" : lockReason ? "Locked" : "Accept ›";
     foot.append(meta, cta);
 
-    btn.append(top, rider, quote, stops, foot);
+    btn.append(top, rider, quote, stops, offerContextRow("rides", o.id), foot);
     btn.addEventListener("click", () => acceptContractOffer(o.id, "passenger"));
     feed.appendChild(btn);
   }
@@ -6213,6 +6242,8 @@ function drawPhoneMap() {
     }
   }
 
+  drawJobMarks(mapCtx, worldToPhoneScreen, w, hPx);
+
   if (labelCandidates.length) {
     const lblScale = Math.max(0.85, Math.min(1.28, mapTextScale));
     labelCandidates.sort((a, b) => b.prio - a.prio);
@@ -6465,6 +6496,7 @@ function onScreenEnter(name) {
     closeCareerResetModal();
     closeKeybindModal();
   }
+  nearbyJobs.onScreenEnter(name);
   renderFocus();
 }
 
@@ -8623,6 +8655,7 @@ function connectWS() {
   ws.addEventListener("open", () => {
     opened = true;
     wsSocketOpen = true;
+    state.wsSend = (obj) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(obj));
     clearTimeout(fallbackGuard);
     state.wsConnected = true;
     stopHttpFallback();
@@ -8645,6 +8678,10 @@ function connectWS() {
     switch (msg.type) {
       case "init":
         applyInitSnapshot(msg);
+        nearbyJobs.onConnected();
+        break;
+      case "jobs_nearby":
+        nearbyJobs.apply(msg.nearby);
         break;
       case "trial_live":
         if (msg.reset) state.trialSummary = null;
@@ -8906,6 +8943,7 @@ function connectWS() {
         if (msg.hotkeys) state.hotkeys = { ...state.hotkeys, ...msg.hotkeys };
         if (msg.overlay) state.overlayCfg = { ...state.overlayCfg, ...msg.overlay };
         updateSettingsUI();
+        nearbyJobs.onOverlayMode(msg.mode);
         break;
       case "carplay_updated":
         if (msg.carplay) {
@@ -9008,6 +9046,7 @@ function connectWS() {
     clearTimeout(fallbackGuard);
     clearInterval(watchdog);
     wsSocketOpen = false;
+    state.wsSend = null;
     state.wsConnected = false;
     startHttpFallback();
     setTimeout(connectWS, state.wsRetryMs || 1500);
@@ -9019,6 +9058,7 @@ function connectWS() {
 bindSpeedTrapControls();
 bindGpsVoiceControls();
 bindCarPlayEvents();
+nearbyJobs.bind();
 openScreen("home", { instant: true });
 renderEconomy();
 renderGarage();
