@@ -727,16 +727,17 @@ const RECEIPT_MISSING = "No breakdown was saved for this payout, only the total.
 
 // [label, amount] lines of a saved receipt. A job without that part has no line.
 function receiptLines(rc, jobType) {
+  const works = jobType === "test" || jobType === "test_run"; // their extra comes from the works contract
   const rows = [];
   const add = (label, val) => {
     if (val != null) rows.push([label, Number(val)]);
   };
   add("Base pay", rc.base_eur);
   add(`Stop surcharge +${rc.stop_pct}%`, rc.stop_eur);
-  add(`Regular guest +${rc.regular_pct}%`, rc.regular_eur);
+  add(`${works ? "Works contract" : "Regular guest"} +${rc.regular_pct}%`, rc.regular_eur);
   add(`Car class ${rc.class_mult}×`, rc.class_eur);
   add("Time bonus", rc.time_bonus_eur);
-  add(["ride", "passenger", "taxi", "group"].includes(jobType) ? "Tip" : jobType === "test" || jobType === "test_run" ? "Performance bonus" : "Clean bonus", rc.clean_bonus_eur);
+  add(["ride", "passenger", "taxi", "group"].includes(jobType) ? "Tip" : works ? "Performance bonus" : "Clean bonus", rc.clean_bonus_eur);
   add(`Streak +${rc.streak_pct}%`, rc.streak_eur);
   if (rc.deduction_eur != null) add("Damage deduction", -Number(rc.deduction_eur));
   return rows;
@@ -763,6 +764,7 @@ function receiptNote(text) {
 
 function receiptNodes(rc, jobType, total) {
   if (!rc) return [receiptRow("Total", formatEur(total, 2), "pos"), receiptNote(RECEIPT_MISSING)];
+  const works = jobType === "test" || jobType === "test_run";
   const nodes = receiptLines(rc, jobType).map(([label, val]) => receiptRow(label, formatEur(val, 2), val < 0 ? "warn" : ""));
   nodes.push(receiptRow("Total", formatEur(rc.total_eur, 2), "pos"));
   if (rc.tour_total_eur != null) {
@@ -771,11 +773,15 @@ function receiptNodes(rc, jobType, total) {
   } else if (jobType === "chain") {
     nodes.push(receiptNote("One delivery of a tour. Bonuses come with the last one."));
   } else if (rc.regular_eur || rc.class_eur || rc.streak_eur) {
-    nodes.push(receiptNote("Regular guest, then car class, then streak, each on the result so far without bonuses, rounded to €10."));
+    nodes.push(receiptNote(works
+      ? "Works contract, then car class, then streak, each on the result so far without bonuses, rounded to €10."
+      : "Regular guest, then car class, then streak, each on the result so far without bonuses, rounded to €10."));
   }
   // bonuses are booked with these extras already in them
   if ((rc.class_eur || rc.regular_eur) && (rc.time_bonus_eur || rc.clean_bonus_eur)) {
-    nodes.push(receiptNote("Bonuses already include the car class and regular guest extra."));
+    nodes.push(receiptNote(works
+      ? "Bonuses already include the car class and works contract extra."
+      : "Bonuses already include the car class and regular guest extra."));
   }
   return nodes;
 }
@@ -1205,8 +1211,11 @@ function renderEconomy() {
 }
 
 // --- Phase 4A: Virtual Garage & Dealership ---
+// Halves go to the even ten like Python's round() in the backend, so the card shows what is paid.
 function round10(val) {
-  return Math.round((Number(val) || 0) / 10) * 10;
+  const tens = (Number(val) || 0) / 10;
+  const up = Math.round(tens);
+  return (up - tens === 0.5 && up % 2 ? up - 1 : up) * 10;
 }
 
 function mergeGarageSnapshot(snap) {
@@ -3556,7 +3565,7 @@ function updateRideRefreshButton() {
     btn.classList.add("cooldown");
     if (hint) {
       hint.textContent = `Next manual refresh in ${mmss} in-game`;
-      hint.classList.remove("hidden");
+      hint.classList.toggle("hidden", state.ridesTab === "regulars");
     }
   } else {
     btn.disabled = false;
@@ -4785,6 +4794,7 @@ function buildGigCard(o, { pMult, allowed, busy, contextRow }) {
     c.textContent = txt;
     req.appendChild(c);
   };
+  if (o.guest_bonus_pct > 0) addReq(`${o.job_type === "test_run" ? "Works contract" : "Regular"} +${o.guest_bonus_pct}%`); // already in the pay
   const rq = o.requirements || {};
   if (rq.seats_needed) addReq(`Needs ${rq.seats_needed} seats`);
   if (rq.car_name) addReq(`Car: ${rq.car_name}${rq.car_tier_label ? ` (${rq.car_tier_label})` : ""}`);
@@ -5012,6 +5022,7 @@ function renderGigsLive() {
   const clean = cl ? Boolean(cl.clean) : active.clean !== false;
   const cb = Number(active.clean_bonus_eur || 0); // already includes the car tier
   if (cb > 0 || !clean) addChip(clean ? `Clean +${formatEur(cb, 0)}` : "Clean Lost", clean ? "ok" : "lost");
+  if (active.guest_bonus_pct > 0) addChip(`${jt === "test_run" ? "Works contract" : "Regular"} +${active.guest_bonus_pct}%`, "ok");
   const elapsed = Number(cl?.elapsed_sec ?? active.elapsed_sec ?? 0);
   if (elapsed > 0) addChip(formatClockSec(elapsed), "exp");
 
@@ -5571,6 +5582,47 @@ function renderMessages() {
   }
 }
 
+// Rides > Regulars: everyone who has rated you (state.contracts.regulars, app.guests.snapshot()).
+function renderRegulars(feed, regulars) {
+  const add = (parent, tag, cls, ...content) => {
+    const el = document.createElement(tag);
+    el.className = cls;
+    el.append(...content);
+    parent.appendChild(el);
+    return el;
+  };
+  if (regulars && !regulars.enabled) {
+    add(feed, "div", "mini-empty", "Regular guests are switched off in Settings.");
+    return;
+  }
+  const guests = regulars?.guests || [];
+  const works = regulars?.works || [];
+  if (!guests.length && !works.length) {
+    add(feed, "div", "mini-empty", "No regulars yet. Riders who rate you and makers you test for show up here.");
+    return;
+  }
+  const row = (icon, name, entry, last, blocked) => {
+    const el = add(feed, "div", "tx-row nav-item");
+    add(el, "div", "tx-badge income", icon);
+    const body = add(el, "div", "tx-body");
+    add(body, "div", "tx-title", name);
+    const sub = add(body, "div", "tx-sub");
+    add(sub, "span", "", `Level ${entry.level} (+${entry.bonus_pct}%)`);
+    sub.append(" · ");
+    add(sub, "span", "", last[0]);
+    for (const line of last.slice(1)) add(body, "div", "tx-sub", line);
+    const n = Number(entry.block_left || 0);
+    if (n > 0) add(body, "div", "tx-sub", `${blocked} for ${n} more ${n === 1 ? "job" : "jobs"}`);
+  };
+  if (guests.length) add(feed, "div", "section-lbl", "Guests");
+  for (const g of guests) row("★", noI18n(g.name), g, [`Last ride ${Number(g.stars).toFixed(1)}★`], "Blocked");
+  if (works.length) add(feed, "div", "section-lbl", "Manufacturers");
+  for (const w of works) {
+    const last = w.aborted ? ["Last run broken off"] : [`Last run ${w.points} points`, `Average ${w.avg_points} points`];
+    row("🧪", w.name, w, last, "Paused");
+  }
+}
+
 function renderRides() {
   const data = state.contracts || {};
   const active = data.active && data.active.job_type === "passenger" ? data.active : null;
@@ -5614,6 +5666,9 @@ function renderRides() {
   activeCard.classList.add("hidden");
   boardWrap.classList.remove("hidden");
   updateRideRefreshButton();
+  const onRegulars = state.ridesTab === "regulars";
+  document.getElementById("ride-refresh-btn")?.classList.toggle("hidden", onRegulars);
+  if (onRegulars) document.getElementById("ride-refresh-hint")?.classList.add("hidden");
   document.querySelectorAll(".btab[data-rides-tab]").forEach((b) =>
     b.classList.toggle("active", b.dataset.ridesTab === state.ridesTab)
   );
@@ -5621,6 +5676,13 @@ function renderRides() {
   const feed = document.getElementById("rides-feed");
   if (!feed) return;
   feed.innerHTML = "";
+
+  if (onRegulars) {
+    sumEl?.classList.add("hidden");
+    renderRegulars(feed, data.regulars);
+    if (state.screen === "rides") renderFocus();
+    return;
+  }
 
   if (state.ridesTab === "history") {
     const hist = data.ride_history || [];
@@ -7975,9 +8037,11 @@ document.getElementById("gig-route-btn").addEventListener("click", () => {
 function cancelConfirmText() {
   const active = state.contracts?.active;
   const cl = state.contractLive?.job_type === active?.job_type ? state.contractLive : null;
-  if (!active || (cl?.stage || active.stage) !== "to_dropoff" || ["taxi", "test_run"].includes(active.job_type)) return "Confirm?";
+  if (!active || (cl?.stage || active.stage) !== "to_dropoff" || active.job_type === "taxi") return "Confirm?";
+  // A running test run costs nothing, but the client counts it as a bad one
+  if (active.job_type === "test_run") return state.contracts?.regulars?.enabled ? "Confirm? Client pauses for 5 jobs" : "Confirm?";
   const parts = ["Confirm? Streak lost"];
-  if (active.job_type === "passenger") parts.push("1.0★ rating");
+  if (["passenger", "group", "rescue"].includes(active.job_type)) parts.push("1.0★ rating");
   if (isTourType(active.job_type)) {
     const open = tourPay(active, state.contractLive).pays.slice(Math.max(1, Number(active.stop_idx || 0)));
     const sum = open.reduce((a, b) => a + b, 0);

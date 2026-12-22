@@ -181,7 +181,8 @@ class JobBoard:
         if bonus_dropped:
             parts.append("No time bonus from here")
         if offer.get("guest_level"):
-            parts.append(f"Regular +{offer['guest_bonus_pct']}%")
+            what = "Works contract" if offer.get("job_type") == "test_run" else "Regular"
+            parts.append(f"{what} +{offer['guest_bonus_pct']}%")
         if offer.get("deliveries"):
             parts.append(f"{offer['deliveries']} stops")
         if offer.get("target_sec"):
