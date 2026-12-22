@@ -29,7 +29,6 @@ import ctypes
 import os
 from pathlib import Path
 import queue
-import socket
 import sys
 import threading
 import time
@@ -106,15 +105,6 @@ EXTRA_TOGGLE_KEYS = {k: v[0] for k, v in HOTKEY_SPECS.items()}
 def _ease_out_cubic(t: float) -> float:
     inv = 1.0 - max(0.0, min(1.0, t))
     return 1.0 - inv * inv * inv
-
-
-def _get_lan_ip() -> str:
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("8.8.8.8", 80))
-            return str(s.getsockname()[0])
-    except OSError:
-        return "127.0.0.1"
 
 
 def _wait_for_backend(port: int, timeout_sec: float = 8.0) -> bool:
@@ -791,7 +781,7 @@ def main() -> int:
     print(f"  Phone UI  : [{controller.phone_key}] Slide Up/Hide | [{controller.mouse_key}] Mouse/Drive Mode{pin_tag}", flush=True)
     print(f"  Display   : {controller.geom['detected_mode']} (anchor: {controller.cfg['anchor_mode']})", flush=True)
     if app.host == "0.0.0.0":
-        print(f"  Real Phone: http://{_get_lan_ip()}:{actual_port}/phone.html  (same Wi-Fi / LAN)", flush=True)
+        print(f"  Real Phone: {app._build_lan_info()['phone_url']}  (same Wi-Fi / LAN)", flush=True)
     else:
         print(f"  Overlay UI: http://127.0.0.1:{actual_port}/phone.html  (PC only; enable Real Phone QR in Settings)", flush=True)
     print("=" * 72, flush=True)

@@ -23,6 +23,8 @@ import struct
 from typing import Any, Awaitable, Callable
 from urllib.parse import parse_qs, urlsplit
 
+from backend import pairing
+
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 STATUS_TEXT = {
@@ -30,8 +32,10 @@ STATUS_TEXT = {
     201: "Created",
     204: "No Content",
     400: "Bad Request",
+    403: "Forbidden",
     404: "Not Found",
     405: "Method Not Allowed",
+    415: "Unsupported Media Type",
     500: "Internal Server Error",
 }
 
@@ -43,6 +47,7 @@ class HttpRequest:
     query: dict[str, list[str]]
     headers: dict[str, str]
     body: bytes
+    is_local: bool = False  # sent by this PC (loopback)
 
     def json(self) -> Any:
         if not self.body:
@@ -178,6 +183,7 @@ class LocalAppServer:
         self.on_ws_connect = on_ws_connect
         self.on_ws_message = on_ws_message
         self.clients: set[WebSocketClient] = set()
+        self.pair_token = ""  # empty = no other device gets in
         self._routes: list[tuple[str, list[str], RouteHandler]] = []
         self._server: asyncio.AbstractServer | None = None
         self._rebind_lock: asyncio.Lock | None = None
@@ -297,6 +303,12 @@ class LocalAppServer:
                 pass
             self._server = None
 
+    async def drop_remote_clients(self) -> None:
+        """Close the live streams of all other devices (rebinding alone keeps them open)."""
+        remote = [c for c in self.clients if not pairing.is_loopback(pairing.peer_ip(c.peer))]
+        if remote:
+            await asyncio.wait([asyncio.create_task(c.close()) for c in remote], timeout=2.0)
+
     def has_shell_client(self) -> bool:
         """Return True when a desktop PC overlay shell (?shell=1) is connected over WebSocket."""
         return any(
@@ -348,9 +360,16 @@ class LocalAppServer:
         path = parsed_url.path or "/"
         query = parse_qs(parsed_url.query)
 
+        is_local = pairing.is_loopback(pairing.peer_ip(writer.get_extra_info("peername")))
+        is_upgrade = path == "/ws" and "websocket" in headers.get("upgrade", "").lower()
+        denied = pairing.access_error(
+            self.pair_token, method, query, headers, local=is_local, websocket=is_upgrade
+        )
+
         # WebSocket upgrade on /ws
         if (
-            method == "GET"
+            denied is None
+            and method == "GET"
             and path == "/ws"
             and "websocket" in headers.get("upgrade", "").lower()
             and "sec-websocket-key" in headers
@@ -368,9 +387,20 @@ class LocalAppServer:
                 writer.close()
                 return
 
-        req = HttpRequest(method=method, path=path, query=query, headers=headers, body=body)
+        if denied is not None:
+            await self._send_denied(writer, path, denied)
+            return
+        # Browsers can only send JSON to another origin after a preflight, which gets no permission here
+        ctype = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if body and method in pairing.STATE_CHANGING and ctype != "application/json":
+            await self._send_response(
+                writer, 415, b'{"error":"Content-Type must be application/json"}', "application/json; charset=utf-8"
+            )
+            return
 
-        # CORS preflight support
+        req = HttpRequest(method=method, path=path, query=query, headers=headers, body=body, is_local=is_local)
+
+        # Preflight: answered without any CORS permission, so other origins stay locked out
         if method == "OPTIONS":
             await self._send_response(writer, 204, b"", "text/plain")
             return
@@ -415,12 +445,29 @@ class LocalAppServer:
 
         # Static frontend asset serving
         if method in ("GET", "HEAD"):
-            await self._serve_static(writer, path, head_only=(method == "HEAD"), allow_gzip=accept_gzip)
+            pair_now = not is_local and pairing.query_token_ok(self.pair_token, query)
+            await self._serve_static(
+                writer,
+                path,
+                head_only=(method == "HEAD"),
+                allow_gzip=accept_gzip,
+                extra_headers=pairing.cookie_header(self.pair_token) if pair_now else "",
+            )
             return
 
         await self._send_response(
             writer, 404, b'{"error":"Not found"}', "application/json; charset=utf-8"
         )
+
+    async def _send_denied(self, writer: asyncio.StreamWriter, path: str, reason: str) -> None:
+        if path.startswith("/api/") or path == "/ws":
+            body = json.dumps({"error": reason}).encode("utf-8")
+            await self._send_response(writer, 403, body, "application/json; charset=utf-8")
+            return
+        text = reason
+        if reason == pairing.ERR_PAIRING:
+            text += "\nDieses Gerät ist nicht gekoppelt. Scanne den QR-Code am PC neu."
+        await self._send_response(writer, 403, text.encode("utf-8"), "text/plain; charset=utf-8")
 
     async def _handle_websocket(
         self,
@@ -491,6 +538,7 @@ class LocalAppServer:
         url_path: str,
         head_only: bool = False,
         allow_gzip: bool = False,
+        extra_headers: str = "",
     ) -> None:
         rel = "index.html" if url_path in ("/", "") else url_path.lstrip("/")
         target = (self.static_dir / rel).resolve()
@@ -520,6 +568,7 @@ class LocalAppServer:
             ctype,
             content_length=len(data),
             allow_gzip=(allow_gzip and compressible and not head_only),
+            extra_headers=extra_headers,
         )
 
     async def _send_response(
@@ -531,6 +580,7 @@ class LocalAppServer:
         content_length: int | None = None,
         allow_gzip: bool = False,
         content_encoding: str | None = None,
+        extra_headers: str = "",
     ) -> None:
         reason = STATUS_TEXT.get(status, "OK")
         enc = content_encoding
@@ -547,9 +597,7 @@ class LocalAppServer:
             f"{enc_line}"
             f"Content-Length: {clen}\r\n"
             "Cache-Control: no-store\r\n"
-            "Access-Control-Allow-Origin: *\r\n"
-            "Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
-            "Access-Control-Allow-Headers: Content-Type\r\n"
+            f"{extra_headers}"
             "Connection: close\r\n\r\n"
         )
         try:
