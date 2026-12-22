@@ -8,6 +8,8 @@ Special jobs run through the normal contract slot (one job at a time) but use a 
   test_run   Test Run: a loop of three sections from a workshop, each with a driving task.
   transfer   Vehicle Transfer: bring a specific dealer car from A to B without damage.
   group      Group Ride: collect two or three passengers, drive them to one destination.
+  chain      Tour: one pickup, two or three deliveries. Shown in the Courier app, every delivery is
+             paid at once (key `job_id#stop`), bonuses, streak and rank come with the last one.
 
 Dealer test drive: any catalog car you do not own, free for 5, 10 or 15 minutes of driving.
 
@@ -22,15 +24,18 @@ from __future__ import annotations
 import json
 import math
 import random
+import threading
 import time
 import uuid
 from typing import Any
 
 from backend.car_catalog import CAR_BY_ID, CAR_CATALOG, CAR_TIERS, SINGLE_SEATER_IDS, match_catalog_car, normalize_car_name
 from backend.contracts import (
+    CARGO_BY_DEST_CATEGORY,
     CLEAN_DAMAGE_LIMIT,
     CLEAN_STREAK_MAX,
     CLEAN_STREAK_STEP_PCT,
+    EXPRESS_AVG_KMH,
     RIDE_REFRESH_COOLDOWN_SEC,
     STOP_MAX_SPEED_KMH,
     STOP_MIN_RADIUS_M,
@@ -46,8 +51,7 @@ from backend.contracts import (
 from backend.rentals import compute_deductible, compute_rental_quote
 from backend.telemetry import is_eifel_free_roam
 
-CAREER_TYPES = ("rescue", "test_run", "transfer", "group")
-OFFER_COUNT = 4
+CAREER_TYPES = ("rescue", "test_run", "transfer", "group", "chain")
 OFFERS_META_KEY = "career_offers"
 REFRESH_META_KEY = "career_refresh_state"
 REFRESH_COOLDOWN_SEC = RIDE_REFRESH_COOLDOWN_SEC
@@ -59,13 +63,15 @@ TITLES = {
     "test_run": "Test Run",
     "transfer": "Vehicle Transfer",
     "group": "Group Ride",
+    "chain": "Tour",
 }
-ICONS = {"rescue": "🛠", "test_run": "🧪", "transfer": "🚚", "group": "👥"}
+ICONS = {"rescue": "🛠", "test_run": "🧪", "transfer": "🚚", "group": "👥", "chain": "📮"}
 BRIEFS = {
     "rescue": "Get there fast and help the stranded driver.",
     "test_run": "Drive the test loop and score each section.",
     "transfer": "Deliver the customer's car without a scratch.",
     "group": "Collect everyone, then drive them smoothly to the destination.",
+    "chain": "One pickup, every further delivery pays more.",
 }
 
 # --- Roadside assistance ---
@@ -128,6 +134,17 @@ GROUP_RIDERS = (
     ("Paul G.", "Student", "Splitting the fare, right?"),
 )
 GROUP_MULT = 1.1
+
+# --- Tour (courier job with several deliveries) ---
+TOUR_EXTRA_PCT = (0, 15, 30)  # surcharge of the 1st, 2nd and 3rd delivery
+TOUR_FEE_EUR, TOUR_KM_EUR, TOUR_APPROACH_KM_EUR = 100.0, 135.0, 40.0  # per delivery, km rates like a courier run
+TOUR_CLEAN_PCT, TOUR_TIME_PCT = 20, 15  # of the pay of all deliveries, like courier and express
+TOUR_LEG_MIN_M, TOUR_LEG_MAX_M = 1000.0, 5000.0
+TOUR_APART_M = 500.0  # straight line between any two stops
+TOUR_MAX_DETOUR = 1.5  # way driven so far compared to the direct road from the pickup
+TOUR_MAX_ROUTES = 150  # road routes tried for one offer
+TOUR_BUFFER_SEC = 20.0  # per delivery, on top of the express pace: setting off and stopping
+TOUR_PART_TIER = "chain:part"  # history entry of a delivery that does not end the tour, not a job of its own
 
 # Seats including the driver. Cars not listed count as two-seaters, race cars as one.
 SEATS: dict[str, int] = {
@@ -194,6 +211,16 @@ def _clean_active(active: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in active.items() if k != "_offer_backup"}
 
 
+def _scale10(eur: float, mult: float) -> float:
+    """Like round10() of phone.js, so that the offer card shows the exact sum of a tour."""
+    return math.floor(float(eur) * mult / 10.0 + 0.5) * 10.0
+
+
+def tour_base(offer: dict[str, Any], mult: float) -> float:
+    """Pay of all deliveries of a tour offer without the bonuses. Each one is rounded and booked on its own."""
+    return sum(_scale10(s["pay_eur"], mult) for s in offer["stops"][1:])
+
+
 class CareerJobs:
     """Offers, live progress and payouts of the special jobs."""
 
@@ -204,6 +231,9 @@ class CareerJobs:
         self.router = app.contracts.router
         self.garage = app.garage
         self._rng = rng or random.Random()
+        self._tour_rng = random.Random()  # own source: rolling a tour leaves the dice of the special jobs alone
+        # Offers are built in worker threads: held while the list is replaced, never while saving or building
+        self._offers_lock = threading.Lock()
         self.offers: list[dict[str, Any]] = self._load_offers()
         self._refresh_rem_sec = self._load_refresh_rem()
         self._last_cd_persist_ts = 0.0
@@ -280,6 +310,7 @@ class CareerJobs:
 
     def _reset_runtime(self) -> None:
         self._dwell_since: float | None = None
+        self._tour_mult: float | None = None  # car tier multiplier a delivery would be paid with right now
         self._last_model: str | None = None
         self._last_ts: float | None = None
         self._last_damage: float | None = None
@@ -551,11 +582,81 @@ class CareerJobs:
             return self._finish_pricing(offer, base, _round10(base * 0.35))
         return None
 
+    def _tour_route(self, pois: list[dict[str, Any]], n: int) -> tuple[list[dict[str, Any]], list[float]] | None:
+        """Pickup and n deliveries that lead onwards: no stop is far back towards an earlier one."""
+        roads: dict[tuple[int, int], float | None] = {}
+
+        def road_m(a: dict[str, Any], b: dict[str, Any]) -> float | None:
+            key = (id(a), id(b))
+            if key not in roads:
+                r = self._road(float(a["x"]), float(a["z"]), float(b["x"]), float(b["z"]))
+                roads[key] = r[0] if r is not None else None
+            return roads[key]
+
+        def extend(route: list[dict[str, Any]], legs: list[float]) -> tuple[list[dict[str, Any]], list[float]] | None:
+            if len(route) == n + 1:
+                return route, legs
+            for cand in self._tour_rng.sample(pois, len(pois)):
+                if len(roads) >= TOUR_MAX_ROUTES:
+                    return None
+                gaps = [math.hypot(float(cand["x"]) - float(p["x"]), float(cand["z"]) - float(p["z"])) for p in route]
+                if min(gaps) < TOUR_APART_M or gaps[-1] > TOUR_LEG_MAX_M:
+                    continue
+                leg = road_m(route[-1], cand)
+                if leg is None or not (TOUR_LEG_MIN_M <= leg <= TOUR_LEG_MAX_M):
+                    continue
+                if legs:
+                    direct = road_m(route[0], cand)
+                    if direct is None or sum(legs) + leg > TOUR_MAX_DETOUR * direct:
+                        continue
+                found = extend(route + [cand], legs + [leg])
+                if found is not None:
+                    return found
+            return None
+
+        for start in self._tour_rng.sample(pois, len(pois)):
+            found = extend([start], [])
+            if found is not None or len(roads) >= TOUR_MAX_ROUTES:
+                return found
+        return None
+
+    def _make_chain(self, pois: list[dict[str, Any]], pos: tuple[float, float] | None) -> dict[str, Any] | None:
+        n = self._tour_rng.choice((2, 3))
+        found = self._tour_route(pois, n) or (self._tour_route(pois, 2) if n == 3 else None)
+        if found is None:
+            return None
+        route, legs = found
+        stops = [_stop(route[0], "load", "Load the cargo", 1.5)]
+        for i, (poi, leg_m) in enumerate(zip(route[1:], legs), start=1):
+            stops.append(_stop(poi, "deliver", f"Delivery {i}", 1.5))
+            stops[-1].update(
+                leg_km=round(leg_m / 1000.0, 2),
+                extra_pct=TOUR_EXTRA_PCT[i - 1],
+                target_sec=int(round(leg_m / (EXPRESS_AVG_KMH / 3.6) + TOUR_BUFFER_SEC)),
+            )
+        offer = self._base_offer("chain", stops, sum(legs), pos)
+        for i, stop in enumerate(stops[1:]):
+            approach_km = min(10.0, offer["approach_km"]) if i == 0 else 0.0
+            plain = _round10(TOUR_FEE_EUR + legs[i] / 1000.0 * TOUR_KM_EUR + approach_km * TOUR_APPROACH_KM_EUR)
+            stop["plain_eur"] = plain
+            stop["pay_eur"] = plain + _round10(plain * stop["extra_pct"] / 100.0)
+        dest_cat = str(route[-1].get("category") or "custom")
+        offer.update(
+            {
+                "tier": f"chain:{len(legs)}",
+                "cargo": self._tour_rng.choice(CARGO_BY_DEST_CATEGORY.get(dest_cat, CARGO_BY_DEST_CATEGORY["custom"])),
+                "deliveries": len(legs),
+            }
+        )
+        base = tour_base(offer, 1.0)
+        return self._finish_pricing(offer, base, _round10(base * TOUR_CLEAN_PCT / 100.0), _round10(base * TOUR_TIME_PCT / 100.0))
+
     BUILDERS = {
         "rescue": "_make_rescue",
         "test_run": "_make_test_run",
         "transfer": "_make_transfer",
         "group": "_make_group",
+        "chain": "_make_chain",
     }
 
     def _build(self, job_type: str, pois: list[dict[str, Any]], pos: tuple[float, float] | None) -> dict[str, Any] | None:
@@ -565,7 +666,38 @@ class CareerJobs:
             print(f"[Special Jobs] Could not build a {job_type} offer: {exc}", flush=True)
             return None
 
-    def generate(self, pois: list[dict[str, Any]], telemetry: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    def tours(self) -> list[dict[str, Any]]:
+        """Offers of the Courier app."""
+        return [o for o in self.offers if o["job_type"] == "chain"]
+
+    def special_offers(self) -> list[dict[str, Any]]:
+        """Offers of the Special Jobs app."""
+        return [o for o in self.offers if o["job_type"] != "chain"]
+
+    def _on_tour(self) -> bool:
+        """While a tour is running there is no other one on the board, its offer may still come back."""
+        return (self.contracts.active or {}).get("job_type") == "chain"
+
+    def ensure_tour(self, pois: list[dict[str, Any]], telemetry: dict[str, Any] | None = None) -> None:
+        if not self._on_tour():
+            self.replace_one("chain", pois, telemetry)
+
+    def reroll_tour(self, pois: list[dict[str, Any]], telemetry: dict[str, Any] | None = None) -> None:
+        """New tour together with the new courier offers. Without a route the old one stays."""
+        if self._on_tour():
+            return
+        o = self._build("chain", self._eligible(pois), self._car_pos(telemetry))
+        if o is None:
+            return
+        with self._offers_lock:
+            if self._on_tour():  # accepted while building
+                return
+            self.offers = self.special_offers() + [o]
+        self._save_offers()
+
+    def generate(
+        self, pois: list[dict[str, Any]], telemetry: dict[str, Any] | None = None, *, keep_tour: bool = False
+    ) -> list[dict[str, Any]]:
         eligible = self._eligible(pois)
         if len(eligible) < 3:
             self.offers = []
@@ -573,19 +705,28 @@ class CareerJobs:
             return []
         pos = self._car_pos(telemetry)
         offers = []
-        for jt in CAREER_TYPES[:OFFER_COUNT]:
+        for jt in CAREER_TYPES:
+            if jt == "chain" and (self._on_tour() or (keep_tour and self.tours())):
+                continue
             o = self._build(jt, eligible, pos)
             if o is not None:
                 offers.append(o)
-        self.offers = offers
+        with self._offers_lock:
+            # The tour of the board as it is now: it may have been accepted while the others were built
+            if self._on_tour():
+                offers = [o for o in offers if o["job_type"] != "chain"]
+            elif keep_tour and self.tours():
+                offers = [o for o in offers if o["job_type"] != "chain"] + self.tours()
+            self.offers = offers
         self._save_offers()
         return list(self.offers)
 
     def refresh(self, pois: list[dict[str, Any]], telemetry: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        """Manual re-roll, guarded by the same in-game cooldown as passenger rides."""
-        if self._refresh_rem_sec > 0.5 and self.offers:
+        """Manual re-roll, guarded by the same in-game cooldown as passenger rides. The tour belongs to the Courier app."""
+        if self._refresh_rem_sec > 0.5 and self.special_offers():
             raise ValueError(f"New special jobs available in {format_cooldown_mmss(self._refresh_rem_sec)} in-game.")
-        fresh = self.generate(pois, telemetry)
+        self.generate(pois, telemetry, keep_tour=True)
+        fresh = self.special_offers()
         if fresh:
             self.set_refresh_rem(REFRESH_COOLDOWN_SEC)
         return fresh
@@ -595,9 +736,13 @@ class CareerJobs:
         if job_type not in CAREER_TYPES or any(o["job_type"] == job_type for o in self.offers):
             return
         o = self._build(job_type, self._eligible(pois), self._car_pos(telemetry))
-        if o is not None:
-            self.offers = sorted(self.offers + [o], key=lambda x: CAREER_TYPES.index(x["job_type"]))  # one assignment
-            self._save_offers()
+        if o is None:
+            return
+        with self._offers_lock:
+            if any(x["job_type"] == job_type for x in self.offers) or (job_type == "chain" and self._on_tour()):
+                return
+            self.offers = sorted(self.offers + [o], key=lambda x: CAREER_TYPES.index(x["job_type"]))
+        self._save_offers()
 
     def find(self, offer_id: str) -> dict[str, Any] | None:
         oid = str(offer_id or "").strip()
@@ -665,6 +810,15 @@ class CareerJobs:
                 active["target_sec"] = None
                 active["time_bonus_eur"] = 0.0
                 active["max_eur"] = base + bonus
+        if offer["job_type"] == "chain":
+            for stop in stops[1:]:
+                stop["list_eur"] = stop["pay_eur"]
+                stop["pay_eur"] = _scale10(stop["list_eur"], mult)
+            active["base_eur"] = sum(s["pay_eur"] for s in stops[1:])
+            active["clean_bonus_eur"] = _scale10(offer["clean_bonus_eur"], mult)
+            active["time_bonus_eur"] = _scale10(offer["time_bonus_eur"], mult)
+            active["max_eur"] = active["base_eur"] + active["clean_bonus_eur"] + active["time_bonus_eur"]
+            active.update(paid_eur=0.0, leg_sec=0.0, on_time=True)
         if offer["job_type"] == "group":
             active["onboard"] = 0
             active["satisfaction"] = 100.0
@@ -677,12 +831,13 @@ class CareerJobs:
         if offer["job_type"] == "test_run":
             active["tasks"] = [dict(t, score=None, done=False) for t in offer["tasks"]]
             active["leg_acc"] = {"ok": 0.0, "total": 0.0, "dist": 0.0, "time": 0.0}
-        c.active = active
+        with self._offers_lock:
+            c.active = active
+            self.offers = [o for o in self.offers if o["id"] != offer["id"]]
         c.latest_live = None
         self._reset_runtime()
         self._last_persist_ts = time.monotonic()
         self.db.set_active_contract(active)
-        self.offers = [o for o in self.offers if o["id"] != offer["id"]]
         self._save_offers()
         return dict(active)
 
@@ -706,7 +861,7 @@ class CareerJobs:
         pos = self._car_pos(telemetry)
         return [
             {**o, "time_bonus_dropped": self.time_bonus_dropped(o, pos)} if o.get("job_type") == "rescue" else o
-            for o in self.offers
+            for o in self.special_offers()
         ]
 
     def restore_offer(self, prev: dict[str, Any] | None) -> None:
@@ -729,7 +884,7 @@ class CareerJobs:
                 return False, f"Get into a {active.get('car_name')} in ACE to start the transfer"
             return False, f"Switch back to the {active.get('car_name')} to continue"
         if not vehicle_allowed:
-            return False, None
+            return False, "Switch to an owned car to continue" if jt == "chain" else None
         if jt == "rescue" and active.get("tow") and int(active.get("stop_idx") or 0) >= 1:
             if (self.garage.latest_current or {}).get("has_passenger_seat") is False:
                 return False, None
@@ -858,6 +1013,8 @@ class CareerJobs:
         events: list[dict[str, Any]] = []
 
         ok, reason = self.vehicle_state(active, telemetry, vehicle_allowed)
+        if jt == "chain":  # in a car that is not allowed nothing is paid, so show the accepted value
+            self._tour_mult = self._delivery_mult(active, telemetry) if ok else None
         if not ok and jt != "rescue":  # a rescue keeps its deadline and damage count in any car
             self._dwell_since = None
             self._last_ts = None
@@ -873,6 +1030,8 @@ class CareerJobs:
         started = idx > 0 or jt == "rescue"  # a rescue is timed from accepting
         if started:
             active["elapsed_sec"] = float(active.get("elapsed_sec", 0.0)) + dt
+            if jt == "chain":  # each delivery has its own deadline
+                active["leg_sec"] = float(active.get("leg_sec", 0.0)) + dt
 
         model = _model(telemetry)
         if model != self._last_model:
@@ -1004,6 +1163,24 @@ class CareerJobs:
             live["damage_taken"] = int(round(float(active.get("damage_taken", 0.0))))
             live["max_damage"] = int(TRANSFER_MAX_DAMAGE)
             live["pay_now_eur"], _bonus, live["damage_fee_eur"] = self._transfer_pay(active)
+        if jt == "chain":
+            nxt = active["stops"][max(1, idx)]
+            left = int(nxt["target_sec"]) - int(active.get("leg_sec", 0.0)) if idx >= 1 else None
+            live["deadline_left_sec"] = left
+            live["on_time"] = bool(active.get("on_time")) and (left is None or left >= 0)
+            live["delivery"] = idx  # 0 = still to be loaded
+            live["deliveries"] = len(active["stops"]) - 1
+            # What would be paid in the current car. Deliveries already made keep their amount.
+            mult = self._tour_mult or float(active.get("payout_mult") or 1.0)
+            offer = active["_offer_backup"]
+            pays = [s["pay_eur"] if s.get("paid") else _scale10(s["list_eur"], mult) for s in active["stops"][1:]]
+            live["pay_mult"] = round(mult, 2)
+            live["stop_pay_eur"] = [0.0] + pays
+            live["clean_bonus_eur"] = _scale10(offer["clean_bonus_eur"], mult)
+            live["time_bonus_eur"] = _scale10(offer["time_bonus_eur"], mult)
+            live["next_pay_eur"] = live["stop_pay_eur"][max(1, idx)]
+            live["next_extra_pct"] = nxt["extra_pct"]
+            live["paid_eur"] = active["paid_eur"]
         if jt == "group" or (jt == "rescue" and active.get("tow")):
             sat = float(active.get("satisfaction", 100.0))
             live["satisfaction"] = int(round(sat))
@@ -1025,6 +1202,8 @@ class CareerJobs:
         jt = active["job_type"]
         idx = int(active["stop_idx"])
         last = idx >= len(active["stops"]) - 1
+        if jt == "chain" and idx >= 1:
+            return self._deliver(events, active, telemetry, ts)
         if jt == "test_run" and idx >= 1:
             t = active["tasks"][idx - 1]
             if not t.get("done"):  # a retried settlement must not score the emptied section again
@@ -1079,6 +1258,11 @@ class CareerJobs:
                 active["stars"] = satisfaction_to_stars(100.0)
                 self._last_damage = damage
             self._last_feedback_ts = ts - 8.0
+        elif jt == "chain":
+            title = "Cargo Loaded"
+            msg = f"{active['stops'][1]['label']} · {active['stops'][1]['name']}"
+            active.update(elapsed_sec=0.0, leg_sec=0.0, damage_taken=0.0, tickets_hit=0, clean=True)
+            self._last_damage = damage
         self._advance(active)
         events.append(
             {
@@ -1098,6 +1282,178 @@ class CareerJobs:
         live = self._live(active, nxt, d, max(float(nxt.get("radius_m") or 32.0), STOP_MIN_RADIUS_M), 0.0, ts)
         self.contracts.latest_live = live
         return events, dict(live)
+
+    def _delivery_mult(self, active: dict[str, Any], telemetry: dict[str, Any]) -> float:
+        """The lower car tier multiplier of accepting and now."""
+        return max(1.0, min(float(active.get("payout_mult") or 1.0), self.current_payout_mult(telemetry)))
+
+    def _deliver(
+        self, events: list, active: dict[str, Any], telemetry: dict[str, Any], ts: float
+    ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        """A delivery of a tour: paid at once. The last one adds bonuses and streak for all of them and ends the job."""
+        no = int(active["stop_idx"])
+        n = len(active["stops"]) - 1
+        last = no >= n
+        mult = self._delivery_mult(active, telemetry)
+        # Everything goes into a copy: if saving fails, the job stays as it was and the next tick tries again.
+        nxt = json.loads(json.dumps(active))
+        stop = nxt["stops"][no]
+        pay = _scale10(stop["list_eur"], mult)
+        in_time = float(active.get("leg_sec", 0.0)) <= float(stop["target_sec"])
+        nxt["on_time"] = bool(active.get("on_time")) and in_time
+        damage_ok = float(active.get("damage_taken", 0.0)) < CLEAN_DAMAGE_LIMIT
+        clean = damage_ok and int(active.get("tickets_hit", 0)) == 0
+
+        clean_bonus = time_bonus = streak_bonus = 0.0
+        streak_pct, new_streak = 0, None
+        if last:
+            offer = active["_offer_backup"]
+            clean_bonus = _scale10(offer["clean_bonus_eur"], mult) if clean else 0.0
+            time_bonus = _scale10(offer["time_bonus_eur"], mult) if nxt["on_time"] else 0.0
+            prev_streak = self.db.get_clean_streak()
+            streak_pct = prev_streak * CLEAN_STREAK_STEP_PCT if clean else 0
+            streak_bonus = _round10((float(active["paid_eur"]) + pay) * streak_pct / 100.0)
+            new_streak = min(CLEAN_STREAK_MAX, prev_streak + 1) if clean else 0
+        total = round(pay + clean_bonus + time_bonus + streak_bonus, 2)
+        tour_total = round(float(active["paid_eur"]) + total, 2)
+
+        tags = [f"{float(stop['leg_km']):.1f} km", f"stop {no}/{n}"]
+        if stop["extra_pct"]:
+            tags.append(f"surcharge +{stop['extra_pct']}%")
+        if mult > 1.0:
+            tags.append(f"{mult:.2g}×")
+        if clean_bonus > 0:
+            tags.append("clean")
+        if time_bonus > 0:
+            tags.append("on time")
+        if streak_bonus > 0:
+            tags.append(f"streak +{streak_pct}% (+€{streak_bonus:.0f})")
+        receipt = safe_receipt(
+            self.db,
+            {
+                "payout_mult": mult,
+                "_offer_backup": {"base_eur": stop["list_eur"]},
+                "clean_bonus_eur": active["clean_bonus_eur"] if last else 0.0,
+                "time_bonus_eur": active["time_bonus_eur"] if last else 0.0,
+            },
+            base=pay, time_bonus=time_bonus, clean_bonus=clean_bonus, total=total, streak_bonus=streak_bonus, streak_pct=streak_pct,
+        )
+        if receipt is not None:
+            receipt["base_eur"] = stop["plain_eur"]
+            if stop["extra_pct"]:
+                receipt["stop_pct"] = stop["extra_pct"]
+                receipt["stop_eur"] = round(stop["list_eur"] - stop["plain_eur"], 2)
+            if last:
+                receipt["tour_total_eur"] = tour_total
+        car_model = str((telemetry.get("driver") or {}).get("car_model") or "")
+        clock = _clock(telemetry)
+        booking = dict(
+            kind="income",
+            category="wage",
+            amount=total,
+            title=f"Tour · {active['cargo']}",
+            detail=f"{stop['name']} ({' · '.join(tags)})",
+            car_model=car_model,
+            game_clock=clock,
+        )
+        history = dict(
+            cargo=f"{active['cargo']} · stop {no}/{n}",
+            tier=str(active["tier"]) if last else TOUR_PART_TIER,
+            pickup_name=str(active["stops"][no - 1]["name"]),
+            dropoff_name=str(stop["name"]),
+            distance_km=float(stop["leg_km"]),
+            base_eur=pay,
+            clean_bonus_eur=clean_bonus,
+            time_bonus_eur=time_bonus,
+            total_eur=total,
+            receipt=receipt,
+            clean=clean,
+            on_time=nxt["on_time"] if last else in_time,
+            elapsed_sec=round(float(active.get("leg_sec", 0.0)), 1),
+            car_model=car_model,
+            game_clock=clock,
+        )
+        c = self.contracts
+        # Payout, history and the next stop are saved together, once per delivery: an error here is retried next
+        # tick, and a save that still names a paid stop moves on without paying again.
+        with self.db.transaction():
+            tx, rec = self.db.settle_contract(f"{active['id']}#{no}", transaction=booking, record=history, clean_streak=new_streak)
+            if last:
+                self.db.set_active_contract(None)
+            else:
+                nxt["on_time"] = bool(active.get("on_time")) and rec["on_time"]
+                stop["pay_eur"] = rec["total_eur"]
+                stop["paid"] = True
+                stop["mult"] = round(mult, 2)
+                nxt["paid_eur"] = round(float(active["paid_eur"]) + rec["total_eur"], 2)
+                nxt["base_eur"] = sum(s["pay_eur"] for s in nxt["stops"][1:])
+                nxt["max_eur"] = nxt["base_eur"] + nxt["clean_bonus_eur"] + nxt["time_bonus_eur"]
+                nxt["leg_sec"] = 0.0
+                self._advance(nxt)
+
+        if last:
+            c.active = None
+            c.latest_live = None
+            self._reset_runtime()
+            if tx is None:  # was paid before: close it quietly
+                events.append({"kind": "contract_already_settled", "job_type": "chain"})
+                return events, None
+            events.append(
+                {
+                    "kind": "contract_completed",
+                    "job_type": "chain",
+                    "ride_style": "",
+                    "passenger_name": "",
+                    "amount": total,
+                    "tour_total_eur": tour_total,
+                    "base_eur": pay,
+                    "clean_bonus_eur": clean_bonus,
+                    "time_bonus_eur": time_bonus,
+                    "clean": clean,
+                    "on_time": nxt["on_time"],
+                    "stars": None,
+                    "btg_sec": None,
+                    "car_model": car_model,
+                    "title": f"Tour Complete · +€{total:,.0f}",
+                    "message": f"{active['cargo']} · Whole tour €{tour_total:,.0f}",
+                    "icon": ICONS["chain"],
+                    "streak_bonus_eur": streak_bonus,
+                    "clean_streak": self.db.get_clean_streak(),
+                    "record": rec,
+                    "transaction": tx,
+                }
+            )
+            return events, None
+
+        c.active = nxt
+        coming = nxt["stops"][no + 1]
+        ev = {
+            "kind": "contract_stop_done",
+            "job_type": "chain",
+            "title": f"Stop {no} of {n} Delivered" + (f" · +€{total:,.0f}" if tx is not None else ""),
+            "message": f"{coming['label']} · {coming['name']}",
+            "icon": ICONS["chain"],
+            "stop_idx": no,
+            "stop_name": str(stop["name"]),
+            "contract": _clean_active(nxt),
+        }
+        if tx is not None:  # otherwise paid before
+            ev.update(amount=total, record=rec, transaction=tx)
+        events.append(ev)
+        car = telemetry.get("car") or {}
+        d = math.hypot(float(car.get("x", 0.0)) - float(coming["x"]), float(car.get("z", 0.0)) - float(coming["z"]))
+        live = self._live(nxt, coming, d, max(float(coming.get("radius_m") or 32.0), STOP_MIN_RADIUS_M), 0.0, ts)
+        c.latest_live = live
+        return events, dict(live)
+
+    @staticmethod
+    def cancel_note(active: dict[str, Any]) -> str:
+        """What giving up a tour on the way means, for the message on the phone."""
+        if active.get("job_type") != "chain":
+            return ""
+        n = len(active["stops"]) - 1
+        text = f" · {n - int(active['stop_idx']) + 1} of {n} deliveries dropped"
+        return text + (f" · €{float(active['paid_eur']):,.0f} already paid" if active["paid_eur"] else "")
 
     def _transfer_pay(self, active: dict[str, Any]) -> tuple[float, float, float]:
         """(total, condition bonus, damage deduction) if the car were handed over now."""
@@ -1625,6 +1981,7 @@ def install(app: Any) -> None:
     def snapshot_any() -> dict[str, Any]:
         snap = get_snapshot()
         snap["career_offers"] = jobs.offers_for_phone(app.latest_telemetry)
+        snap["chain_offers"] = jobs.tours()
         snap["career_refresh_remaining_sec"] = jobs.refresh_remaining_sec
         snap["career_refresh_cooldown_sec"] = int(REFRESH_COOLDOWN_SEC)
         snap["career_history"] = app.db.list_contract_history(limit=20, kind="career")
@@ -1701,10 +2058,10 @@ def install(app: Any) -> None:
     async def career_ensure() -> None:
         import asyncio
 
-        if jobs.offers:
+        if jobs.special_offers():
             return
         try:
-            await asyncio.to_thread(jobs.generate, list(app._cached_pois), dict(app.latest_telemetry))
+            await asyncio.to_thread(jobs.generate, list(app._cached_pois), dict(app.latest_telemetry), keep_tour=True)
             await broadcast_contracts()
         except Exception as exc:
             print(f"[Special Jobs] Offer generation failed: {exc}", flush=True)

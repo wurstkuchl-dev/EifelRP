@@ -127,7 +127,7 @@ _CATEGORY_BY_KIND = {
     "rental": "rent",
     "purchase": "purchase",
 }
-_WAGE_TITLES = {"Job", "Ride", "NurbTaxi", "Ring-Taxi", "Quest", "Rescue", "Test Run", "Transfer", "Group Ride"}
+_WAGE_TITLES = {"Job", "Ride", "NurbTaxi", "Ring-Taxi", "Quest", "Rescue", "Test Run", "Transfer", "Group Ride", "Tour"}
 
 
 def category_from_kind(kind: str, title: str) -> str:
@@ -1600,10 +1600,10 @@ class EifelDatabase:
         where = self._contract_kind_where(kind)
         row = self._conn.execute(
             f"""
-            SELECT COUNT(*) AS completed,
+            SELECT COALESCE(SUM(tier <> 'chain:part'), 0) AS completed, -- a tour counts once, with its last delivery
                    COALESCE(SUM(total_eur), 0.0) AS earned,
                    COALESCE(SUM(distance_km), 0.0) AS total_km,
-                   COALESCE(SUM(clean), 0) AS clean_count
+                   COALESCE(SUM(clean AND tier <> 'chain:part'), 0) AS clean_count
               FROM contract_history
               {where}
             """

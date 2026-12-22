@@ -589,6 +589,7 @@ class EifelCompanionApp:
             telem_copy = dict(self.latest_telemetry)
             if need_courier:
                 await asyncio.to_thread(self.contracts.generate_offers, pois_copy, telem_copy)
+                await asyncio.to_thread(self.career.ensure_tour, pois_copy, telem_copy)
             if need_rides:
                 await asyncio.to_thread(self.contracts.generate_ride_offers, pois_copy, telem_copy)
             if need_taxi:
@@ -608,7 +609,7 @@ class EifelCompanionApp:
     async def _api_get_contracts(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         if (not self.contracts.offers or not self.contracts.ride_offers) and not self._refreshing_offers:
             await self._refresh_offers_background(only_if_empty=True, kind="both")
-        if not self.career.offers:
+        if not self.career.special_offers():
             await self._career_ensure()
         return 200, {
             "contracts": self.contracts.get_snapshot(),
@@ -619,6 +620,7 @@ class EifelCompanionApp:
         pois_copy = list(self._cached_pois)
         telem_copy = dict(self.latest_telemetry)
         await asyncio.to_thread(self.contracts.generate_offers, pois_copy, telem_copy)
+        await asyncio.to_thread(self.career.reroll_tour, pois_copy, telem_copy)
         snap = self.contracts.get_snapshot()
         await self.server.broadcast_json(
             {"type": "contracts_updated", "contracts": snap, "contract_live": self.contracts.latest_live}
@@ -831,6 +833,7 @@ class EifelCompanionApp:
             if fee > 0:
                 ev["message"] += f" · Damage charged: €{fee:,.0f}"
                 await self.server.broadcast_json({"type": "economy_updated", "economy": self.db.get_economy_snapshot()})
+            ev["message"] += self.career.cancel_note(prev)
             if prev.get("streak_lost"):
                 ev["message"] += " · Clean streak lost"
             if is_ride:
@@ -1983,6 +1986,9 @@ class EifelCompanionApp:
                 play_radar_warn_sound(enabled=self.enable_beep)
                 if str(cev.get("job_type") or "") in career_jobs.CAREER_TYPES:
                     asyncio.create_task(self._career_refill(str(cev.get("job_type"))))
+            elif ckind == "contract_stop_done" and cev.get("transaction"):  # a tour pays every delivery at once
+                payload["economy"] = self.db.get_economy_snapshot()
+                play_payout_sound(enabled=self.enable_beep)
             else:
                 play_prompt_sound(enabled=self.enable_beep)
             await self.server.broadcast_json(payload)

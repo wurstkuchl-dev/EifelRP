@@ -420,7 +420,8 @@ class GarageEngine:
         total_fines = round(sum(float(r.get("fine_eur") or 0.0) for r in tickets), 2)
         ticket_points = sum(int(r.get("points") or 0) for r in tickets)
         total_earned = round(sum(float(r.get("total_eur") or 0.0) for r in contracts), 2)
-        clean_jobs = sum(1 for r in contracts if bool(r.get("clean")))
+        jobs = [r for r in contracts if r.get("tier") != "chain:part"]  # a tour counts once, with its last delivery
+        clean_jobs = sum(1 for r in jobs if bool(r.get("clean")))
         fuel_spent = round(sum(abs(float(r.get("amount") or 0.0)) for r in expenses if r.get("kind") == "fuel"), 2)
         repair_spent = round(sum(abs(float(r.get("amount") or 0.0)) for r in expenses if r.get("kind") == "repair"), 2)
 
@@ -499,7 +500,7 @@ class GarageEngine:
             "clean_km": clean_km,
             "clean_pct": max(0, min(100, clean_pct)),
             "max_speed_kmh": int(round(float(enriched.get("max_speed_kmh") or 0.0))),
-            "jobs_completed": max(int(enriched.get("jobs_completed") or 0), len(contracts)),
+            "jobs_completed": max(int(enriched.get("jobs_completed") or 0), len(jobs)),
             "clean_jobs": clean_jobs,
             "total_earned_eur": total_earned,
             "ticket_count": len(tickets),

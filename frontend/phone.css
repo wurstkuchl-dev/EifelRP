@@ -6028,6 +6028,12 @@ body.shell-mode .status-bar:hover .dynamic-island {
   background: rgba(20, 184, 166, 0.22);
   color: #99f6e4;
 }
+/* Tour: courier job with several deliveries */
+.jc-tier.tour { background: rgba(168, 85, 247, 0.28); color: #e9d5ff; }
+.jc-stops .tour-pay { color: #e9d5ff; margin-left: 4px; white-space: nowrap; }
+#ja-pay { white-space: nowrap; flex-shrink: 0; }
+#ja-tour-stops .qa-stop-txt { flex: 1; min-width: 0; }
+#ja-tour-stops .tour-pay { white-space: nowrap; font-family: var(--mono); }
 .jc-req {
   display: flex;
   flex-wrap: wrap;

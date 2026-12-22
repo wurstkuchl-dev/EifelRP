@@ -48,6 +48,19 @@
     "Open jobs: hidden": "Offene Aufträge: aus",
     "incl. streak": "inkl. Serie",
     "Gone": "Weg",
+    // --- Tour: Kurierauftrag mit mehreren Zustellungen (backend/career_jobs.py, Kurier-App) ---
+    "Tour": "Tour",
+    "Load the cargo": "Fracht einladen",
+    "One pickup, every further delivery pays more.": "Einmal abholen, jede weitere Zustellung zahlt mehr.",
+    "Time for this delivery": "Zeit für diese Zustellung",
+    "Next delivery pays": "Nächste Zustellung zahlt",
+    "Already paid": "Schon bezahlt",
+    "Time bonus lost": "Zeitbonus weg",
+    "Tour Complete": "Tour geschafft",
+    "no tour bonus": "kein Tour-Bonus",
+    "One delivery of a tour. Bonuses come with the last one.": "Eine Zustellung einer Tour. Die Boni kommen mit der letzten.",
+    "Bonuses and streak count for all deliveries of the tour and are paid with the last one.": "Boni und Serie gelten für alle Zustellungen der Tour und werden mit der letzten bezahlt.",
+
     // --- Sonderaufträge und Probefahrt (backend/career_jobs.py, Handy-App "Special Jobs") ---
     "Special Jobs": "Sonderaufträge",
     "Special Job": "Sonderauftrag",
@@ -1499,6 +1512,19 @@
     ["Follow-up: {x} {n} m", "Anschluss: {x} {n} m"],
     ["Limit {n}", "Frist {n}"],
     ["{n} open", "{n} offen"],
+    // --- Tour: Kurierauftrag mit mehreren Zustellungen ---
+    ["Delivery {n}", "Zustellung {n}"],
+    ["Stop surcharge +{n}%", "Zuschlag für den Stopp +{n} %"],
+    ["surcharge {n}%", "Zuschlag {n} %"],
+    ["{e} (+{n}%)", "{e} (+{n} %)"],
+    ["stop {n}/{n2}", "Stopp {n}/{n2}"],
+    ["Stop {n} of {n2} Delivered", "Stopp {n} von {n2} geliefert"],
+    ["Whole tour {e}", "Ganze Tour {e}"],
+    ["Time bonus +{e}", "Zeitbonus +{e}"],
+    ["{n} open: {e} lost", "{n} offen: {e} verloren"],
+    ["{n} of {n2} deliveries dropped", "{n} von {n2} Zustellungen entfallen"],
+    ["{e} already paid", "{e} schon bezahlt"],
+
     // --- Sonderaufträge und Probefahrt ---
     ["STEP {n}/{n2}", "SCHRITT {n}/{n2}"],
     ["Pick up {p}", "{p} abholen"],
