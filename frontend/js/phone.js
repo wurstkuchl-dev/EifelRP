@@ -704,7 +704,7 @@ function formatSignedEur(val, forceDecimals = null) {
 
 // --- Pay breakdown of a settled job (Bank and History) ---
 const RE_JOB_PAYOUT = /^(Job|Ride|NurbTaxi|Ring-Taxi|Rescue|Test Run|Transfer|Group Ride) ·/;
-const RECEIPT_MISSING = "No breakdown was saved for this older payout, only the total.";
+const RECEIPT_MISSING = "No breakdown was saved for this payout, only the total.";
 
 // [label, amount] lines of a saved receipt. A job without that part has no line.
 function receiptLines(rc, jobType) {
@@ -714,7 +714,7 @@ function receiptLines(rc, jobType) {
   };
   add("Base pay", rc.base_eur);
   add(`Regular guest +${rc.regular_pct}%`, rc.regular_eur);
-  add(`Car class ${rc.class_mult}× (on base pay)`, rc.class_eur);
+  add(`Car class ${rc.class_mult}×`, rc.class_eur);
   add("Time bonus", rc.time_bonus_eur);
   add(["ride", "passenger", "taxi", "group"].includes(jobType) ? "Tip" : jobType === "test" || jobType === "test_run" ? "Performance bonus" : "Clean bonus", rc.clean_bonus_eur);
   add(`Streak +${rc.streak_pct}%`, rc.streak_eur);
@@ -745,6 +745,9 @@ function receiptNodes(rc, jobType, total) {
   if (!rc) return [receiptRow("Total", formatEur(total, 2), "pos"), receiptNote(RECEIPT_MISSING)];
   const nodes = receiptLines(rc, jobType).map(([label, val]) => receiptRow(label, formatEur(val, 2), val < 0 ? "warn" : ""));
   nodes.push(receiptRow("Total", formatEur(rc.total_eur, 2), "pos"));
+  if (rc.regular_eur || rc.class_eur || rc.streak_eur) {
+    nodes.push(receiptNote("Regular guest, then car class, then streak, each on the result so far without bonuses, rounded to €10."));
+  }
   // bonuses are booked with these extras already in them
   if ((rc.class_eur || rc.regular_eur) && (rc.time_bonus_eur || rc.clean_bonus_eur)) {
     nodes.push(receiptNote("Bonuses already include the car class and regular guest extra."));

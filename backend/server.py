@@ -152,6 +152,7 @@ class EifelCompanionApp:
             db_path=data_dir / ("eifel_rpg_demo.db" if demo_mode else "eifel_rpg.db"),
             pois_json_path=data_dir / ("pois_demo.json" if demo_mode else "pois.json"),
         )
+        self.db.report_error = self._report_loop_error
         saved_ov = self.db.get_overlay_config()
         if self.host == "127.0.0.1" and bool(saved_ov.get("lan_enabled", False)):
             self.host = "0.0.0.0"

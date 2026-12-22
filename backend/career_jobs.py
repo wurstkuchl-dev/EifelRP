@@ -36,11 +36,11 @@ from backend.contracts import (
     STOP_MIN_RADIUS_M,
     _extract_damage,
     _extract_horiz_g,
-    build_receipt,
     _poi_stop,
     _round10,
     cap_payout_mult,
     format_cooldown_mmss,
+    safe_receipt,
     satisfaction_to_stars,
 )
 from backend.rentals import compute_deductible, compute_rental_quote
@@ -1226,8 +1226,8 @@ class CareerJobs:
             clean_bonus_eur=bonus,
             time_bonus_eur=time_bonus,
             total_eur=total,
-            receipt=build_receipt(
-                active, base=float(active["base_eur"]), time_bonus=time_bonus, clean_bonus=bonus, total=total,
+            receipt=safe_receipt(
+                self.db, active, base=float(active["base_eur"]), time_bonus=time_bonus, clean_bonus=bonus, total=total,
                 streak_bonus=streak_bonus, streak_pct=streak_pct, deduction=deduction,
             ),
             clean=clean,

@@ -425,6 +425,7 @@ def build_receipt(
     """Split a settled job into the lines of its pay breakdown. Changes no amount.
 
     `base` is the booked base pay before deductions, car tier and regular guest extra included.
+    Each step applies to the result so far, rounded to 10: base pay, regular guest, car tier, streak.
     Lines a job does not have are left out: base + regular + class + time + clean + streak - deduction == total.
     """
     out: dict[str, Any] = {}
@@ -455,6 +456,16 @@ def build_receipt(
         out["deduction_eur"] = round(deduction, 2)
     out["total_eur"] = round(total, 2)
     return out
+
+
+def safe_receipt(db: EifelDatabase, active: dict[str, Any], **amounts: Any) -> dict[str, Any] | None:
+    """build_receipt for a payout: an error is logged and leaves the breakdown empty, the job is still paid."""
+    try:
+        return build_receipt(active, **amounts)
+    except Exception:
+        if db.report_error is not None:
+            db.report_error("pay breakdown")
+        return None
 
 
 def cap_payout_mult(active: dict[str, Any], current_mult: float) -> None:
@@ -1917,8 +1928,8 @@ class ContractEngine:
                             clean_bonus_eur=clean_bonus,
                             time_bonus_eur=time_bonus,
                             total_eur=total_eur,
-                            receipt=build_receipt(
-                                active, base=base_eur, time_bonus=time_bonus, clean_bonus=clean_bonus, total=total_eur
+                            receipt=safe_receipt(
+                                self.db, active, base=base_eur, time_bonus=time_bonus, clean_bonus=clean_bonus, total=total_eur
                             ),
                             clean=clean,
                             on_time=on_time,
@@ -1971,8 +1982,8 @@ class ContractEngine:
                             clean_bonus_eur=clean_bonus,
                             time_bonus_eur=time_bonus,
                             total_eur=total_eur,
-                            receipt=build_receipt(
-                                active, base=base_eur, time_bonus=time_bonus, clean_bonus=clean_bonus,
+                            receipt=safe_receipt(
+                                self.db, active, base=base_eur, time_bonus=time_bonus, clean_bonus=clean_bonus,
                                 total=total_eur, streak_bonus=streak_bonus, streak_pct=streak_pct,
                             ),
                             clean=clean,
@@ -2020,8 +2031,8 @@ class ContractEngine:
                             clean_bonus_eur=clean_bonus,
                             time_bonus_eur=time_bonus,
                             total_eur=total_eur,
-                            receipt=build_receipt(
-                                active, base=base_eur, time_bonus=time_bonus, clean_bonus=clean_bonus,
+                            receipt=safe_receipt(
+                                self.db, active, base=base_eur, time_bonus=time_bonus, clean_bonus=clean_bonus,
                                 total=total_eur, streak_bonus=streak_bonus, streak_pct=streak_pct,
                             ),
                             clean=clean,

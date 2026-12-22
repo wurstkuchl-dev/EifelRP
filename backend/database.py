@@ -19,7 +19,7 @@ from pathlib import Path
 import sqlite3
 import threading
 from types import FunctionType
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 CALIBRATION_VERSION = 2
 
@@ -146,6 +146,7 @@ class EifelDatabase:
     def __init__(self, db_path: Path, pois_json_path: Path) -> None:
         self.db_path = db_path
         self.pois_json_path = pois_json_path
+        self.report_error: Callable[[str], None] | None = None  # logs the current exception, set by the server
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, factory=_Connection)
@@ -1113,6 +1114,17 @@ class EifelDatabase:
                     t["receipt"] = receipts[t["id"]]
         return out
 
+    def _receipt_json(self, receipt: dict[str, Any] | None) -> str | None:
+        """The breakdown as text. If that fails it is logged and left empty, it must never block the payout."""
+        if not receipt:
+            return None
+        try:
+            return json.dumps(receipt, allow_nan=False)
+        except Exception:
+            if self.report_error is not None:
+                self.report_error("pay breakdown")
+            return None
+
     @staticmethod
     def _parse_receipt(raw: Any) -> dict[str, Any] | None:
         try:
@@ -1561,7 +1573,7 @@ class EifelDatabase:
                 game_clock.strip(),
                 now,
                 job_id or None,
-                json.dumps(receipt) if receipt else None,
+                self._receipt_json(receipt),
                 tx_id,
             ),
         )
