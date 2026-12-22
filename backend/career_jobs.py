@@ -43,6 +43,7 @@ from backend.contracts import (
     safe_receipt,
     satisfaction_to_stars,
 )
+from backend.driving_record import roadside_stars
 from backend.rentals import compute_deductible, compute_rental_quote
 from backend.telemetry import is_eifel_free_roam
 
@@ -204,6 +205,7 @@ class CareerJobs:
         self.router = app.contracts.router
         self.garage = app.garage
         self._rng = rng or random.Random()
+        self.regulars = app.guests  # regular guests and works contracts (driving_record.py)
         self.offers: list[dict[str, Any]] = self._load_offers()
         self._refresh_rem_sec = self._load_refresh_rem()
         self._last_cd_persist_ts = 0.0
@@ -365,7 +367,7 @@ class CareerJobs:
                 bx = float(a["x"]) + (float(b["x"]) - float(a["x"])) * frac
                 bz = float(a["z"]) + (float(b["z"]) - float(a["z"])) * frac
             problem = self._rng.choice(RESCUE_PROBLEMS)
-            name, role = self._rng.choice(RESCUE_CUSTOMERS)
+            name, role = self.regulars.pick(self._rng, RESCUE_CUSTOMERS)[0]
             spot = {
                 "poi_id": None,
                 "name": f"{a['name']} ↔ {b['name']}",
@@ -440,7 +442,7 @@ class CareerJobs:
             total_m = sum(legs)
             offer = self._base_offer("test_run", stops, total_m, pos)
             base = _round10(260.0 + (total_m / 1000.0) * 110.0)
-            client = self._rng.choice(TEST_CLIENTS)
+            client = self.regulars.pick(self._rng, [(c,) for c in TEST_CLIENTS], works=True)[0][0]
             offer.update(
                 {
                     "tier": "test:" + "-".join(keys),
@@ -523,8 +525,7 @@ class CareerJobs:
                 legs.insert(0, r[0])
             if len(chain) < n + 1:
                 continue
-            riders = list(GROUP_RIDERS)
-            self._rng.shuffle(riders)
+            riders = self.regulars.pick(self._rng, GROUP_RIDERS, n)
             passengers = []
             stops = []
             base = 0.0
@@ -560,7 +561,8 @@ class CareerJobs:
 
     def _build(self, job_type: str, pois: list[dict[str, Any]], pos: tuple[float, float] | None) -> dict[str, Any] | None:
         try:
-            return getattr(self, self.BUILDERS[job_type])(pois, pos)
+            offer = getattr(self, self.BUILDERS[job_type])(pois, pos)
+            return self.regulars.price_special(offer) if offer is not None else None
         except Exception as exc:  # one broken builder must not empty the whole board
             print(f"[Special Jobs] Could not build a {job_type} offer: {exc}", flush=True)
             return None
@@ -598,6 +600,11 @@ class CareerJobs:
         if o is not None:
             self.offers = sorted(self.offers + [o], key=lambda x: CAREER_TYPES.index(x["job_type"]))  # one assignment
             self._save_offers()
+
+    def reprice_offers(self) -> None:
+        """Regular guests switched on or off, or offers of an older version: same offers, matching pay."""
+        self.offers = self.regulars.switch_special(self.offers)
+        self._save_offers()
 
     def find(self, offer_id: str) -> dict[str, Any] | None:
         oid = str(offer_id or "").strip()
@@ -670,6 +677,7 @@ class CareerJobs:
             active["satisfaction"] = 100.0
             active["stars"] = satisfaction_to_stars(100.0)
             active["mood_text"] = ""
+            active["passengers"] = [dict(p) for p in offer["passengers"]]  # they get their own mood, the offer stays
         if offer["job_type"] == "rescue" and offer.get("tow"):
             active["satisfaction"] = 100.0
             active["stars"] = satisfaction_to_stars(100.0)
@@ -716,7 +724,8 @@ class CareerJobs:
             return
         if any(o["id"] == backup["id"] or o["job_type"] == backup["job_type"] for o in self.offers):
             return
-        self.offers = sorted(self.offers + [dict(backup)], key=lambda x: CAREER_TYPES.index(x["job_type"]))
+        back = self.regulars.switch_special([dict(backup)])  # the setting may have changed since
+        self.offers = sorted(self.offers + back, key=lambda x: CAREER_TYPES.index(x["job_type"]))
         self._save_offers()
 
     # ------------------------------------------------------------------ live progress
@@ -761,9 +770,28 @@ class CareerJobs:
             return bool(active.get("tow")) and int(active.get("stop_idx") or 0) >= 1
         return False
 
+    @staticmethod
+    def _riders_on_board(active: dict[str, Any]) -> list[dict[str, Any]]:
+        """Passengers of a group ride who are in the car. They get in in the order of the list."""
+        return (active.get("passengers") or [])[: int(active.get("onboard") or 0)] if active.get("job_type") == "group" else []
+
+    def _shift_riders(self, active: dict[str, Any], delta: float) -> None:
+        """Each passenger rates only what happened since getting in, the group meter covers the whole ride."""
+        for p in self._riders_on_board(active):
+            have = float(p.get("satisfaction", active.get("satisfaction", 100.0)))
+            p["satisfaction"] = round(max(0.0, min(100.0, have + delta)), 2)
+
+    def note_set_down(self, active: dict[str, Any]) -> None:
+        """Cancelled on the way: everyone in the car leaves 1.0★, like a passenger ride."""
+        names = [p["name"] for p in self._riders_on_board(active)]
+        if active.get("job_type") == "rescue" and self._has_riders(active):
+            names = [str(active.get("customer_name") or "")]
+        for name in names:
+            self.contracts._note_abandoned_guest(name)
+
     def _comfort(self, active: dict[str, Any], car: dict[str, Any], speed: float, dt: float, ts: float, events: list) -> None:
         cfg = GROUP_STYLE
-        sat = float(active.get("satisfaction", 100.0))
+        sat = before = float(active.get("satisfaction", 100.0))
         g = _extract_horiz_g(car)
         drained = False
         if g > cfg["g_limit"]:
@@ -778,6 +806,7 @@ class CareerJobs:
                 self._emit_feedback(events, active, ts, "Too fast — slow down a bit!", "😬")
         if not drained and g < 0.45 and 25.0 <= speed <= 125.0:
             sat += cfg["recover_rate"] * dt
+        self._shift_riders(active, sat - before)
         sat = max(0.0, min(100.0, sat))
         active["satisfaction"] = round(sat, 2)
         active["stars"] = satisfaction_to_stars(sat)
@@ -890,6 +919,7 @@ class CareerJobs:
                 self._dmg_accum += delta
                 if self._dmg_accum >= 2.0:
                     self._dmg_accum = 0.0
+                    self._shift_riders(active, -GROUP_STYLE["damage_pen"])
                     sat = max(0.0, float(active.get("satisfaction", 100.0)) - GROUP_STYLE["damage_pen"])
                     active["satisfaction"] = round(sat, 2)
                     active["stars"] = satisfaction_to_stars(sat)
@@ -1071,6 +1101,7 @@ class CareerJobs:
             msg = f"{p['name'] if p else 'Passenger'} · {active['stops'][idx + 1]['label']}"
             if p:
                 active["mood_text"] = p["quote"]
+                p["satisfaction"] = 100.0
             if idx == 0:
                 active["elapsed_sec"] = 0.0
                 active["damage_taken"] = 0.0
@@ -1172,7 +1203,12 @@ class CareerJobs:
             elif time_bonus > 0:
                 tags.append("a bit late")
             title_word = "Rescue"
-            cargo = str(active.get("cargo") or "Roadside Assistance")
+            if stars is None:
+                in_time = on_time or active.get("target_sec") is None  # no deadline: you were next to the car
+                rating = roadside_stars("on_time" if in_time else "late" if active.get("late_ok") else "too_late", clean)
+            else:
+                rating = stars
+            cargo = f"{active.get('cargo') or 'Roadside Assistance'} · {rating:.1f}★"  # read by RegularGuests
         elif jt == "test_run":
             scores = [int(t.get("score") or 0) for t in active.get("tasks") or []]
             avg = sum(scores) / len(scores) if scores else 0.0
@@ -1198,7 +1234,11 @@ class CareerJobs:
             tags.append(f"{stars:.1f}★")
             tags.append(f"{len(active.get('passengers') or [])} passengers")
             title_word = "Group Ride"
-            cargo = f"{active.get('passenger_name', 'Group')} · {stars:.1f}★"
+            who = str(active.get("passenger_name", "Group"))
+            own = [(p["name"], satisfaction_to_stars(p.get("satisfaction", sat))) for p in active.get("passengers") or []]
+            if any(s != stars for _name, s in own):  # someone got in later and saw less of it
+                who = " & ".join(f"{name} {s:.1f}★" for name, s in own)
+            cargo = f"{who} · {stars:.1f}★"  # read by RegularGuests
 
         prev_streak = self.db.get_clean_streak()
         streak_pct = prev_streak * CLEAN_STREAK_STEP_PCT if clean else 0
@@ -1285,6 +1325,7 @@ class CareerJobs:
     def note_ticket(self, active: dict[str, Any]) -> None:
         """Called after the generic ticket handling: passengers of special jobs get upset too."""
         if self._has_riders(active):
+            self._shift_riders(active, -GROUP_STYLE["ticket_pen"])
             sat = max(0.0, float(active.get("satisfaction", 100.0)) - GROUP_STYLE["ticket_pen"])
             active["satisfaction"] = round(sat, 2)
             active["stars"] = satisfaction_to_stars(sat)
@@ -1581,7 +1622,8 @@ def install(app: Any) -> None:
     trial = TrialDrive(app)
     contracts = app.contracts
     app.career, app.trial = jobs, trial
-    contracts.career = jobs
+    contracts.career = app.guests.career = jobs
+    jobs.reprice_offers()  # offers restored from the save game
 
     find_offer, accept_offer, update = contracts.find_offer, contracts.accept_offer, contracts.update
     cancel_active, get_snapshot, note_ticket = contracts.cancel_active, contracts.get_snapshot, contracts.note_blitzer_ticket
@@ -1611,6 +1653,8 @@ def install(app: Any) -> None:
                     jobs.hand_back(prev)
                     if not out.get("cancel_failed"):
                         jobs.restore_offer(prev)
+                    elif prev["job_type"] in ("rescue", "group"):
+                        jobs.note_set_down(prev)
                     elif prev["job_type"] == "transfer":
                         out["cancel_fee_eur"] = jobs.charge_cancelled_transfer(prev, app.latest_telemetry)
         except BaseException:
