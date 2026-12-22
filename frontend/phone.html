@@ -154,7 +154,19 @@
 
           <!-- 3-Column App Grid -->
           <div class="app-grid" id="home-app-grid">
-            <button class="app-tile nav-item" data-open="maps" data-idx="0">
+            <button class="app-tile nav-item" data-open="nearby" data-idx="0">
+              <div class="app-icon ic-nearby">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="8.6" opacity="0.45"/>
+                  <circle cx="12" cy="12" r="4.8" fill="currentColor" fill-opacity="0.18"/>
+                  <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>
+                  <circle cx="18.6" cy="6.6" r="1.9" fill="currentColor" stroke="none"/>
+                </svg>
+              </div>
+              <span>Nearby Jobs</span>
+            </button>
+
+            <button class="app-tile nav-item" data-open="maps" data-idx="1">
               <div class="app-icon ic-maps">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M4 18.5c2.2-1.2 4.3-.4 6.2.8 1.9 1.1 3.7 1.3 5.8.1L20 17" opacity="0.45"/>
@@ -165,7 +177,7 @@
               <span>Maps</span>
             </button>
 
-            <button class="app-tile nav-item" data-open="vehicle" data-idx="1">
+            <button class="app-tile nav-item" data-open="vehicle" data-idx="2">
               <div class="app-icon ic-vehicle">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M19 16.5h1.8l.6-2.3a1.9 1.9 0 0 0-1.8-2.4H18l-2.1-3.8a1.6 1.6 0 0 0-1.4-.8H9.5a1.6 1.6 0 0 0-1.4.8L6 11.8H4.4a1.9 1.9 0 0 0-1.8 2.4l.6 2.3H5" fill="currentColor" fill-opacity="0.16"/>
@@ -177,7 +189,7 @@
               <span>Vehicle</span>
             </button>
 
-            <button class="app-tile nav-item" data-open="bank" data-idx="2">
+            <button class="app-tile nav-item" data-open="bank" data-idx="3">
               <div class="app-icon ic-bank">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <rect x="2.5" y="5" width="19" height="14" rx="3" fill="currentColor" fill-opacity="0.14"/>
@@ -189,7 +201,7 @@
               <span>Bank</span>
             </button>
 
-            <button class="app-tile nav-item" data-open="jobs" data-idx="3">
+            <button class="app-tile nav-item" data-open="jobs" data-idx="4">
               <div class="app-icon ic-jobs">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M20.5 16.2V7.8a1.8 1.8 0 0 0-.9-1.56l-6.7-3.85a1.8 1.8 0 0 0-1.8 0L4.4 6.24A1.8 1.8 0 0 0 3.5 7.8v8.4a1.8 1.8 0 0 0 .9 1.56l6.7 3.85a1.8 1.8 0 0 0 1.8 0l6.7-3.85a1.8 1.8 0 0 0 .9-1.56z" fill="currentColor" fill-opacity="0.15"/>
@@ -201,7 +213,7 @@
               <span>Courier</span>
             </button>
 
-            <button class="app-tile nav-item" data-open="garage" data-idx="4">
+            <button class="app-tile nav-item" data-open="garage" data-idx="5">
               <div class="app-icon ic-garage">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round">
                   <path d="M3 10.2L12 3.8l9 6.4V20h-2.4v-7.8H5.4V20H3z" fill="currentColor" fill-opacity="0.14"/>
@@ -214,7 +226,7 @@
               <span>Garage</span>
             </button>
 
-            <button class="app-tile nav-item" data-open="settings" data-idx="5">
+            <button class="app-tile nav-item" data-open="settings" data-idx="6">
               <div class="app-icon ic-settings">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <circle cx="12" cy="12" r="3.1" fill="currentColor" fill-opacity="0.22"/>
@@ -224,7 +236,7 @@
               <span>Settings</span>
             </button>
 
-            <button class="app-tile nav-item" data-open="rides" data-idx="6">
+            <button class="app-tile nav-item" data-open="rides" data-idx="7">
               <div class="app-icon ic-rides">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <circle cx="10.5" cy="8.2" r="3.2" fill="currentColor" fill-opacity="0.18"/>
@@ -235,7 +247,7 @@
               <span>Rides</span>
             </button>
 
-            <button class="app-tile nav-item" data-open="taxi" data-idx="7">
+            <button class="app-tile nav-item" data-open="taxi" data-idx="8">
               <div class="app-icon ic-taxi">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M4.5 20.5V4"/>
@@ -247,7 +259,7 @@
               <span>NurbTaxi</span>
             </button>
 
-            <button class="app-tile nav-item" data-open="messages" data-idx="8">
+            <button class="app-tile nav-item" data-open="messages" data-idx="9">
               <div class="app-icon ic-msgs">
                 <span class="msg-unread-badge hidden" id="msg-unread-badge">0</span>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -260,7 +272,7 @@
               <span>Messages</span>
             </button>
 
-            <button class="app-tile nav-item" data-open="gigs" data-idx="9">
+            <button class="app-tile nav-item" data-open="gigs" data-idx="10">
               <div class="app-icon ic-gigs">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M14.7 6.3a4 4 0 0 0-5.4 5.1L3.6 17.1a1.9 1.9 0 0 0 2.7 2.7l5.7-5.7a4 4 0 0 0 5.1-5.4l-2.5 2.5-2.1-.5-.5-2.1z" fill="currentColor" fill-opacity="0.18"/>
@@ -269,18 +281,6 @@
                 </svg>
               </div>
               <span>Special Jobs</span>
-            </button>
-
-            <button class="app-tile nav-item" data-open="nearby" data-idx="10">
-              <div class="app-icon ic-nearby">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="8.6" opacity="0.45"/>
-                  <circle cx="12" cy="12" r="4.8" fill="currentColor" fill-opacity="0.18"/>
-                  <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>
-                  <circle cx="18.6" cy="6.6" r="1.9" fill="currentColor" stroke="none"/>
-                </svg>
-              </div>
-              <span>Nearby Jobs</span>
             </button>
           </div>
 

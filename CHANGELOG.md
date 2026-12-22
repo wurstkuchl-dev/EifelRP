@@ -16,12 +16,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Pay uses the lower car tier multiplier of accepting and arriving, so accepting in a GT and driving in the starter car no longer pays GT rates.
 - While a dealer test drive is open, quests and rentals are refused as well. All accept buttons are disabled and a banner leads to the garage, also in Garage → Rentals.
 - Vehicle transfers: if the customer refuses the car at 30 damage or more, the damage is charged like a cancellation after the pickup (3 % of base pay per point, up to the base pay). Wrecking the car is no longer cheaper than cancelling.
-- Special jobs show the pay as "€520 (incl. 2×)". Roadside Assistance shows the time bonus on its own line, and the line follows your position: from less than 1 km away there is none.
+- An accepted job shows the pay as "€520 (incl. 2×)" in every app (special jobs, courier, passengers, NurbTaxi). Roadside Assistance shows the time bonus on its own line, and the line follows your position: from less than 1 km away there is none.
 - Track rentals: a confirmed Nordschleife lap uses up a paid lap even if it is aborted (leaving the track, teleport, ending the exam, restarting EifelRP). With no laps left, the next lap is billed as overtime, including consecutive exam laps.
 
 ### Added
 - Offers show pay per km (with your current car tier and clean streak, marked "incl. streak"), the approach from your position and a follow-up job that starts within 600 m of the destination.
-- New app Nearby Jobs: all open jobs of every app in one list, sorted by distance, pay or pay per km, with a filter for each kind. The map can mark the starting points of all open jobs (Places & Legend).
+- New app Nearby Jobs: all open jobs of every app in one list, sorted by distance, pay or pay per km, with a filter for each kind. It is the first app on the home screen. The map can mark the starting points of all open jobs (Places & Legend).
 - Pay breakdown for every finished job: tap an entry in History or open the payout in EifelBank. Payouts from before this version show the total only. The save format changes to schema 10.
 - Diagnostics page (Settings > Diagnostics): age of the last tick, last error, connected devices, version, save format and size, with a "Copy error report" button that strips user names, paths and the pairing token. If the server stops ticking for about 10 seconds, the cause is written to `data/eifelrp_errors.txt`.
 - Automatic save backups in `data/backups/`: once a day at the first start, before a career reset and before an update. The last five are kept. If the backup before a reset fails, nothing is reset.

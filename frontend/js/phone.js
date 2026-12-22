@@ -3916,7 +3916,7 @@ function renderTaxi() {
     }
     const aMult = Number(active.payout_mult || 1);
     document.getElementById("ta-pay").textContent =
-      aMult > 1 ? `${formatEur(active.base_eur, 0)} · ${aMult}×` : formatEur(active.base_eur, 0);
+      aMult > 1 ? `${formatEur(active.base_eur, 0)} (incl. ${aMult}×)` : formatEur(active.base_eur, 0);
     document.getElementById("ta-name").textContent = active.passenger_name || "VIP Guest";
     document.getElementById("ta-role").textContent = active.passenger_role || "NurbTaxi Co-Driver";
     const sKey = active.ride_style || "tourist";
@@ -4399,7 +4399,7 @@ function renderContracts() {
     stg.classList.toggle("deliver", isDrop);
     const aMult = Number(activeCourier.payout_mult || 1);
     document.getElementById("ja-pay").textContent =
-      aMult > 1 ? `${formatEur(activeCourier.base_eur, 0)} · ${aMult}×` : formatEur(activeCourier.base_eur, 0);
+      aMult > 1 ? `${formatEur(activeCourier.base_eur, 0)} (incl. ${aMult}×)` : formatEur(activeCourier.base_eur, 0);
     document.getElementById("ja-cargo").textContent = activeCourier.cargo || "Courier Parcel";
     setPlaceName(document.getElementById("ja-pick-name"), activeCourier.pickup?.name, "—");
     setPlaceName(document.getElementById("ja-drop-name"), activeCourier.dropoff?.name, "—");
@@ -5475,7 +5475,7 @@ function renderRides() {
     stg.classList.toggle("deliver", isDrop);
     const aMult = Number(active.payout_mult || 1);
     document.getElementById("ra-pay").textContent =
-      aMult > 1 ? `${formatEur(active.base_eur, 0)} · ${aMult}×` : formatEur(active.base_eur, 0);
+      aMult > 1 ? `${formatEur(active.base_eur, 0)} (incl. ${aMult}×)` : formatEur(active.base_eur, 0);
     document.getElementById("ra-name").textContent = active.passenger_name || active.cargo || "Passenger";
     document.getElementById("ra-role").textContent = active.passenger_role || "EifelRide Guest";
     const stTag = document.getElementById("ra-style-tag");
