@@ -32,6 +32,8 @@
     "No open jobs right now.": "Gerade keine offenen Aufträge.",
     "Open jobs: shown": "Offene Aufträge: sichtbar",
     "Open jobs: hidden": "Offene Aufträge: aus",
+    "incl. streak": "inkl. Serie",
+    "Gone": "Weg",
     // --- Sonderaufträge und Probefahrt (backend/career_jobs.py, Handy-App "Special Jobs") ---
     "Special Jobs": "Sonderaufträge",
     "Special Job": "Sonderauftrag",
@@ -1441,6 +1443,7 @@
   const PATTERNS = [
     // --- Angebote mit Kontext, App "In der Nähe" ---
     ["{e} with approach", "{e} mit Anfahrt"],
+    ["{e}/km incl. streak", "{e}/km inkl. Serie"],
     ["Approach {n} km", "Anfahrt {n} km"],
     ["Follow-up: {x} {n} m", "Anschluss: {x} {n} m"],
     ["Limit {n}", "Frist {n}"],

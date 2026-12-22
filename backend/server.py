@@ -712,13 +712,7 @@ class EifelCompanionApp:
         return 200, {"contracts": snap}
 
     def _check_accept(self, offer: dict[str, Any] | None, g_cur: dict[str, Any]) -> None:
-        """Raise ValueError with a message for the phone if this offer cannot be accepted right now."""
-        if self.messages.active_quest:
-            raise ValueError(
-                f"Finish or cancel active quest '{self.messages.active_quest['title']}' first."
-            )
-        if self.trial.state is not None:
-            raise ValueError(f"Finish the test drive of the {self.trial.state['car_name']} first.")
+        """Raise ValueError with a message for the phone if this car or driver cannot take the offer."""
         is_career = bool(offer and offer.get("job_type") in career_jobs.CAREER_TYPES)
         if is_career:
             self.career.check_accept(offer, g_cur)
@@ -745,8 +739,10 @@ class EifelCompanionApp:
     async def _api_accept_contract(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         body = req.json()
         offer_id = str(body.get("offer_id") or "")
+        self._require_no_quest()  # before get_current, which updates the garage's current car
         offer = self.contracts.find_offer(offer_id)
         g_cur = self.garage.get_current(self.latest_telemetry)
+        self._require_no_trial()
         self._check_accept(offer, g_cur)
         is_career = bool(offer and offer.get("job_type") in career_jobs.CAREER_TYPES)
         active = self.contracts.accept_offer(
@@ -797,6 +793,12 @@ class EifelCompanionApp:
             flush=True,
         )
         return 200, {"contract": {k: v for k, v in active.items() if k != "_offer_backup"}, "contracts": snap}
+
+    def _require_no_quest(self) -> None:
+        if self.messages.active_quest:
+            raise ValueError(
+                f"Finish or cancel active quest '{self.messages.active_quest['title']}' first."
+            )
 
     def _require_no_trial(self) -> None:
         if self.trial.state is not None:

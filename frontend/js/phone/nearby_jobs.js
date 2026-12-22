@@ -11,17 +11,22 @@ import { apiReq, formatEur, setPlaceName } from "./formatters.js";
 const MARKS_KEY = "eifelrp.jobMarks";
 const APP_COLORS = { jobs: "#a855f7", rides: "#f59e0b", taxi: "#ef4444", gigs: "#14b8a6", messages: "#2563eb" };
 const ACCEPT_TYPE = { jobs: "courier", rides: "passenger", taxi: "taxi", gigs: "career" };
+const HOLD_MS = 8000; // rows keep their place this long after a touch or a scroll
 const TAB_KEY = { jobs: "jobsTab", rides: "ridesTab", taxi: "taxiTab", gigs: "gigsTab" };
 
 const perKm = (v) => `${formatEur(v, 2)}/km`;
+const keyOf = (job) => `${job.app}:${job.id}`;
 
-/** "€4.10/km (€2.30 with approach) · Approach 1.2 km", only the parts that are known. */
+/**
+ * "€4.10/km (€2.30 with approach) · Approach 1.2 km", only the parts that are known.
+ * With a running streak "€4.10/km incl. streak": the amount on the card is without it.
+ */
 export function contextText(job) {
   const parts = [];
   if (job?.eur_per_km != null) {
     const far = job.approach_km != null && job.distance_km != null && job.approach_km > job.distance_km / 2;
     const total = far && job.eur_per_km_total != null ? ` (${formatEur(job.eur_per_km_total, 2)} with approach)` : "";
-    parts.push(perKm(job.eur_per_km) + total);
+    parts.push(perKm(job.eur_per_km) + total + (job.streak_pct > 0 ? " incl. streak" : ""));
   }
   if (job?.approach_km != null) parts.push(`Approach ${job.approach_km.toFixed(1)} km`);
   return parts.join(" · ");
@@ -44,6 +49,17 @@ export function sortJobs(jobs, sort, hasPosition) {
   return [...jobs].sort((a, b) => cmp(key(a), key(b)) || b.pay_eur - a.pay_eur);
 }
 
+/** Current values in the order on screen: jobs that are gone keep their place, new ones go to the end. */
+export function keepOrder(before, jobs) {
+  const left = new Map(jobs.map((j) => [keyOf(j), j]));
+  const rows = before.map((old) => {
+    const job = left.get(keyOf(old));
+    left.delete(keyOf(old));
+    return job || { ...old, gone: true, blocked: true };
+  });
+  return [...rows, ...left.values()];
+}
+
 export function createNearbyJobsController({ state, isShell, openScreen, openMessageThread, acceptOffer, acceptQuest, renderFocus }) {
   let sort = "approach";
   let kind = "all";
@@ -62,7 +78,6 @@ export function createNearbyJobsController({ state, isShell, openScreen, openMes
     return e;
   };
   const board = () => state.contracts?.nearby || { has_position: false, jobs: [] };
-  const keyOf = (job) => `${job.app}:${job.id}`;
   const findJob = (key) => board().jobs.find((j) => keyOf(j) === key);
   const isBusy = () => Boolean(state.trial || state.contracts?.active || state.messages?.active_quest);
 
@@ -122,23 +137,69 @@ export function createNearbyJobsController({ state, isShell, openScreen, openMes
     const ctx = [contextText(job), followUpText(job)].filter(Boolean).join(" · ");
     if (ctx) body.append(el("span", "nb-ctx", ctx));
     // One reason for all jobs stands in the banner, only the special ones belong into the row
-    if (job.blocked && !isBusy() && job.blocked_reason !== state.garage?.current?.reason) {
+    if (job.blocked && !job.gone && !isBusy() && job.blocked_reason !== state.garage?.current?.reason) {
       body.append(el("span", "nb-reason", job.blocked_reason));
     }
     main.append(icon, body);
-    main.addEventListener("click", () => openJob(job));
+    main.addEventListener("click", () => job.gone || openJob(job));
 
     const side = el("div", "nb-side");
-    const go = el("button", "nb-accept nav-item", isBusy() ? "Busy" : job.blocked ? "Locked" : "Accept ›");
+    const go = el("button", "nb-accept nav-item", job.gone ? "Gone" : isBusy() ? "Busy" : job.blocked ? "Locked" : "Accept ›");
     go.disabled = job.blocked;
-    go.addEventListener("click", () => accept(job));
-    side.append(el("span", "jc-pay", formatEur(job.pay_eur, 0)), go);
+    go.addEventListener("pointerdown", () => (pressed = job));
+    go.addEventListener("click", () => accept(pressed || job)); // the job that stood there when the finger came down
+    const pay = el("span", "nb-pay");
+    pay.append(el("span", "jc-pay", formatEur(job.pay_eur, 0)));
+    if (job.streak_pct > 0) pay.append(el("span", "nb-streak", "incl. streak"));
+    side.append(pay, go);
     row.append(main, side);
     return row;
   }
 
   let shown = "";
+  let shownKinds = "";
+  let shownList = [];
+  let shownTop = 0;
   let pressing = false;
+  let pressed = null;
+  let releaseTimer = 0;
+  let holdTimer = 0; // set: the order of the rows stays as it is
+
+  function letGo() {
+    clearTimeout(holdTimer);
+    holdTimer = 0;
+  }
+
+  function hold() {
+    letGo();
+    holdTimer = setTimeout(() => {
+      holdTimer = 0;
+      renderNearby();
+    }, HOLD_MS);
+  }
+
+  function renderKinds(kinds) {
+    const now = JSON.stringify(kinds.map(([k, j]) => [k, j.icon, j.kind_label]));
+    const box = $("nearby-kinds");
+    if (now !== shownKinds) {
+      shownKinds = now;
+      box.replaceChildren(
+        ...[["all", "All", "All"], ...kinds.map(([k, j]) => [k, j.icon, j.kind_label])].map(([k, text, title]) => {
+          const b = el("button", "nb-kind nav-item", text);
+          b.title = title;
+          b.dataset.kind = k;
+          b.addEventListener("click", () => {
+            kind = k;
+            letGo();
+            renderNearby();
+          });
+          return b;
+        })
+      );
+    }
+    for (const b of box.children) b.classList.toggle("active", b.dataset.kind === kind);
+  }
+
   function renderNearby() {
     if (state.screen !== "nearby" || pressing) return;
     const cur = state.garage?.current || {};
@@ -150,12 +211,17 @@ export function createNearbyJobsController({ state, isShell, openScreen, openMes
     const { has_position: hasPosition, jobs } = board();
     const kinds = new Map(jobs.map((j) => [j.kind, j]));
     if (!kinds.has(kind)) kind = "all";
-    const list = sortJobs(kind === "all" ? jobs : jobs.filter((j) => j.kind === kind), sort, hasPosition);
+    const sorted = sortJobs(kind === "all" ? jobs : jobs.filter((j) => j.kind === kind), sort, hasPosition);
+    const list = holdTimer ? keepOrder(shownList, sorted) : sorted;
+    // Fixed order: the jobs come nearest first, the filters must not move while driving
+    const apps = Object.keys(APP_COLORS);
+    const kindList = [...kinds].sort(([a, x], [b, y]) => apps.indexOf(x.app) - apps.indexOf(y.app) || (a < b ? -1 : 1));
     // Rebuild only on changes and never under a finger, a replaced button swallows the tap
-    const now = JSON.stringify([list, sort, kind, [...kinds.keys()], hasPosition, isBusy(), cur.reason]);
+    const now = JSON.stringify([list, sort, kind, kindList.map(([k]) => k), jobs.length, hasPosition, isBusy(), cur.reason]);
     const feed = $("nearby-feed");
     if (!feed || (now === shown && feed.childElementCount)) return;
     shown = now;
+    shownList = list;
 
     $("nearby-count-pill").textContent = `${jobs.length} open`;
     $("nearby-nopos").classList.toggle("hidden", hasPosition);
@@ -163,20 +229,11 @@ export function createNearbyJobsController({ state, isShell, openScreen, openMes
       b.disabled = b.dataset.nearbySort === "approach" && !hasPosition;
       b.classList.toggle("active", b.dataset.nearbySort === (sort === "approach" && !hasPosition ? "pay" : sort));
     });
-    $("nearby-kinds").replaceChildren(
-      ...[["all", "All", "All"], ...[...kinds].map(([k, j]) => [k, j.icon, j.kind_label])].map(([k, text, title]) => {
-        const b = el("button", `nb-kind nav-item${k === kind ? " active" : ""}`, text);
-        b.title = title;
-        b.addEventListener("click", () => {
-          kind = k;
-          renderNearby();
-        });
-        return b;
-      })
-    );
+    renderKinds(kindList);
     const top = feed.scrollTop;
     feed.replaceChildren(...(list.length ? list.map(buildRow) : [el("div", "mini-empty", "No open jobs right now.")]));
     feed.scrollTop = top;
+    shownTop = feed.scrollTop;
     renderFocus();
   }
 
@@ -216,6 +273,7 @@ export function createNearbyJobsController({ state, isShell, openScreen, openMes
   function onScreenEnter(name) {
     syncWatch();
     if (name === "nearby") {
+      letGo();
       renderNearby();
       const c = state.contracts || {};
       const missing = ["offers", "ride_offers", "career_offers"].some((k) => !(c[k] || []).length);
@@ -289,15 +347,28 @@ export function createNearbyJobsController({ state, isShell, openScreen, openMes
     document.querySelectorAll("[data-nearby-sort]").forEach((b) =>
       b.addEventListener("click", () => {
         sort = b.dataset.nearbySort;
+        letGo();
         renderNearby();
       })
     );
-    $("nearby-feed")?.addEventListener("pointerdown", () => (pressing = true));
+    const feed = $("nearby-feed");
+    feed?.addEventListener("pointerdown", () => {
+      clearTimeout(releaseTimer);
+      pressing = true;
+      hold();
+    });
+    feed?.addEventListener("scroll", () => {
+      if (Math.abs(feed.scrollTop - shownTop) < 1) return; // set by renderNearby itself
+      shownTop = feed.scrollTop;
+      hold();
+    });
     for (const ev of ["pointerup", "pointercancel"]) {
       window.addEventListener(ev, () => {
         if (!pressing) return;
-        setTimeout(() => {
+        clearTimeout(releaseTimer);
+        releaseTimer = setTimeout(() => {
           pressing = false;
+          pressed = null;
           renderNearby();
         }, 60); // the click comes first
       });

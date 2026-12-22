@@ -6260,6 +6260,8 @@ body.shell-mode .status-bar:hover .dynamic-island {
   flex-shrink: 0;
   font-family: var(--mono);
 }
+.nb-pay { display: flex; flex-direction: column; align-items: flex-end; }
+.nb-streak { font-size: calc(8.4px * var(--text-scale, 1)); color: #c7d2fe; white-space: nowrap; }
 .nb-accept {
   padding: 5px 7px;
   border-radius: 8px;
