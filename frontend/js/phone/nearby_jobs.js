@@ -37,6 +37,17 @@ export function followUpText(job) {
   return f ? `Follow-up: ${f.kind_label} ${f.distance_m} m` : "";
 }
 
+/** Time bonus line of a roadside offer: what accepting at the current position would give. */
+export function setTimeBonus(line, dropped) {
+  line.classList.toggle("dropped", Boolean(dropped));
+  const text = dropped
+    ? "No time bonus from here: too close to the breakdown."
+    : `From here: time bonus +${formatEur(Number(line.dataset.eur), 0)} if you arrive in time`;
+  if (line.dataset.shown === text) return; // on screen it may be translated
+  line.dataset.shown = text;
+  line.textContent = text;
+}
+
 /** Without a position there is no approach, then the best paid comes first. Unknown values go last. */
 export function sortJobs(jobs, sort, hasPosition) {
   const by = {
@@ -84,6 +95,8 @@ export function createNearbyJobsController({ state, isShell, openScreen, openMes
   // --- Context line on the offer cards ---
   function fillContext(row) {
     const job = findJob(row.dataset.jobCtx);
+    const bonus = row.parentElement?.querySelector(".jc-timebonus");
+    if (bonus && job) setTimeBonus(bonus, job.time_bonus_dropped);
     const text = contextText(job);
     const next = followUpText(job);
     if (row.dataset.shown === `${text}|${next}`) return;
@@ -245,6 +258,11 @@ export function createNearbyJobsController({ state, isShell, openScreen, openMes
   function apply(nearby) {
     if (!nearby || !state.contracts) return;
     state.contracts.nearby = nearby;
+    // A card built again from its offer must not fall back to the state from loading the list
+    for (const o of state.contracts.career_offers || []) {
+      const job = findJob(`gigs:${o.id}`);
+      if (job) o.time_bonus_dropped = job.time_bonus_dropped;
+    }
     refresh();
   }
 

@@ -22,7 +22,6 @@ import math
 import time
 from typing import Any, Callable
 
-from backend.career_jobs import RESCUE_MIN_APPROACH_M
 from backend.contracts import CLEAN_STREAK_STEP_PCT, _round10
 from backend.garage import _extract_model
 from backend.messages import QUEST_BY_ID, TIER_ORDER, resolve_named_stop
@@ -173,20 +172,12 @@ class JobBoard:
             return str(exc), lasting
         return refusal(g_cur), lasting
 
-    def _time_bonus_dropped(self, offer: dict[str, Any], pos: tuple[float, float] | None) -> bool:
-        """Would accepting this breakdown here drop its time bonus? Same distance as CareerJobs.accept."""
-        stop = offer["stops"][0]
-        x, z = float(stop["x"]), float(stop["z"])
-        # A road is never shorter than the straight line: far away needs no route
-        if pos is None or math.hypot(pos[0] - x, pos[1] - z) >= RESCUE_MIN_APPROACH_M:
-            return False
-        road = self.app.career._road(pos[0], pos[1], x, z)
-        return (road[0] if road is not None else math.hypot(pos[0] - x, pos[1] - z) * 1.3) < RESCUE_MIN_APPROACH_M
-
     @staticmethod
-    def _offer_hint(offer: dict[str, Any]) -> str:
+    def _offer_hint(offer: dict[str, Any], bonus_dropped: bool) -> str:
         req = offer.get("requirements") or {}
         parts = []
+        if bonus_dropped:
+            parts.append("No time bonus from here")
         if offer.get("guest_level"):
             parts.append(f"Regular +{offer['guest_bonus_pct']}%")
         if offer.get("target_sec"):
@@ -218,6 +209,7 @@ class JobBoard:
                     km = float(o.get("distance_m") or 0.0) / 1000.0 or None
                 else:
                     km = float(o["distance_km"])
+                bonus_dropped = kind == "rescue" and self.app.career.time_bonus_dropped(o, pos)
                 entry = self._entry(
                     kind=kind,
                     job_id=str(o["id"]),
@@ -229,14 +221,14 @@ class JobBoard:
                     end=_place(o["dropoff"]),
                     distance_km=km,
                     pay_eur=pay + streak_eur,
-                    hint=self._offer_hint(o),
+                    hint=self._offer_hint(o, bonus_dropped),
                     blocked_reason=blocked_reason,
                     lasting_block=lasting,
                     pos=pos,
                     streak_pct=streak_pct if streak_eur > 0 else 0,
                 )
                 if kind == "rescue":
-                    entry["time_bonus_dropped"] = self._time_bonus_dropped(o, pos)
+                    entry["time_bonus_dropped"] = bonus_dropped
                 out.append(entry)
         return out
 

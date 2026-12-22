@@ -52,7 +52,7 @@ import { createAudioAlertsController } from "./phone/audio_alerts.js";
 import { createGpsVoiceController } from "./phone/gps_voice.js";
 import { createFmRadioController } from "./phone/fm_radio.js";
 import { createScreenNavigator } from "./phone/transitions.js";
-import { createNearbyJobsController } from "./phone/nearby_jobs.js";
+import { createNearbyJobsController, setTimeBonus } from "./phone/nearby_jobs.js";
 
 const params = new URLSearchParams(window.location.search);
 const isShell = params.get("shell") === "1";
@@ -4695,10 +4695,9 @@ function buildGigCard(o, { pMult, allowed, busy, contextRow }) {
   if (req.childNodes.length) btn.appendChild(req);
   if (isRescue && Number(o.time_bonus_eur || 0) > 0) {
     const tb = document.createElement("div");
-    tb.className = `jc-timebonus${o.time_bonus_dropped ? " dropped" : ""}`;
-    tb.textContent = o.time_bonus_dropped
-      ? "No time bonus: the breakdown is less than 1 km away."
-      : `Time bonus +${formatEur(scale(o.time_bonus_eur), 0)} if you arrive in time`;
+    tb.className = "jc-timebonus";
+    tb.dataset.eur = scale(o.time_bonus_eur);
+    setTimeBonus(tb, o.time_bonus_dropped); // follows the car while the list is open, see fillContext
     btn.appendChild(tb);
   }
   if (brief.textContent) btn.appendChild(brief);

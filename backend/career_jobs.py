@@ -659,7 +659,7 @@ class CareerJobs:
                 dist = float(offer.get("approach_km") or 2.0) * 1000.0
             active["target_sec"] = int(round(dist / (RESCUE_AVG_KMH / 3.6) + RESCUE_BUFFER_SEC))
             active["distance_km"] = round((dist + float(offer.get("distance_m") or 0)) / 1000.0, 2)
-            if pos is not None and dist < RESCUE_MIN_APPROACH_M:
+            if self.time_bonus_dropped(offer, pos):
                 # Already next to the stranded car (e.g. cancelled and accepted again on the spot):
                 # nothing to hurry for, so there is no time bonus to collect.
                 active["target_sec"] = None
@@ -691,19 +691,23 @@ class CareerJobs:
         r = self._road(pos[0], pos[1], float(stop["x"]), float(stop["z"]))
         return r[0] if r is not None else math.hypot(pos[0] - stop["x"], pos[1] - stop["z"]) * 1.3
 
+    def time_bonus_dropped(self, offer: dict[str, Any], pos: tuple[float, float] | None) -> bool:
+        """Is this roadside offer accepted at `pos` without a time bonus? The one rule for accepting and every hint."""
+        if pos is None:
+            return False
+        stop = offer["stops"][0]
+        # A road is never shorter than the straight line, so far away needs no route.
+        if math.hypot(pos[0] - stop["x"], pos[1] - stop["z"]) >= RESCUE_MIN_APPROACH_M:
+            return False
+        return self._approach_m(pos, stop) < RESCUE_MIN_APPROACH_M
+
     def offers_for_phone(self, telemetry: dict[str, Any] | None) -> list[dict[str, Any]]:
         """The board, with roadside offers marked whose time bonus would be dropped if accepted here and now."""
         pos = self._car_pos(telemetry)
-        out = []
-        for offer in self.offers:
-            if offer.get("job_type") == "rescue":
-                stop = offer["stops"][0]
-                # A road is never shorter than the straight line, so far away needs no route.
-                near = pos is not None and math.hypot(pos[0] - stop["x"], pos[1] - stop["z"]) < RESCUE_MIN_APPROACH_M
-                dropped = bool(near and self._approach_m(pos, stop) < RESCUE_MIN_APPROACH_M)
-                offer = {**offer, "time_bonus_dropped": dropped}
-            out.append(offer)
-        return out
+        return [
+            {**o, "time_bonus_dropped": self.time_bonus_dropped(o, pos)} if o.get("job_type") == "rescue" else o
+            for o in self.offers
+        ]
 
     def restore_offer(self, prev: dict[str, Any] | None) -> None:
         """Put a cancelled special job back on the board."""

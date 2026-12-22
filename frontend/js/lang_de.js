@@ -35,7 +35,8 @@
     "Regular guest, then car class, then streak, each on the result so far without bonuses, rounded to €10.": "Erst Stammgast, dann Klassenfaktor, dann Serie, jeweils auf das bisherige Ergebnis ohne Boni, auf 10 € gerundet.",
     "Bonuses already include the car class and regular guest extra.": "In den Boni sind Klassenfaktor und Stammgast-Zuschlag schon enthalten.",
     "No breakdown was saved for this payout, only the total.": "Für diese Zahlung wurde keine Aufschlüsselung gespeichert, nur die Summe.",
-    "No time bonus: the breakdown is less than 1 km away.": "Kein Zeitbonus: Die Panne ist weniger als 1 km entfernt.",
+    "No time bonus from here: too close to the breakdown.": "Von hier kein Zeitbonus: zu nah an der Panne.",
+    "No time bonus from here": "Von hier kein Zeitbonus",
     "No time bonus: you were already close when you accepted.": "Kein Zeitbonus: Du warst beim Annehmen schon nah dran.",
     "damage will be charged": "Schaden wird berechnet",
     // --- Angebote mit Kontext, App "In der Nähe" (backend/nearby.py, js/phone/nearby_jobs.js) ---
@@ -1458,7 +1459,7 @@
     ["Regular guest +{n}%", "Stammgast +{n} %"],
     ["Car class {n}×", "Klassenfaktor {n}×"],
     ["{e} (incl. {n}×)", "{e} (inkl. {n}×)"],
-    ["Time bonus +{e} if you arrive in time", "Zeitbonus +{e}, wenn du pünktlich bist"],
+    ["From here: time bonus +{e} if you arrive in time", "Von hier: Zeitbonus +{e}, wenn du pünktlich bist"],
 
     // --- Angebote mit Kontext, App "In der Nähe" ---
     ["{e} with approach", "{e} mit Anfahrt"],
