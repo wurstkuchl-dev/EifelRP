@@ -699,6 +699,22 @@ class EifelDatabase:
             ).fetchall()
         return [[round(float(r["x"]), 2), round(float(r["y"]), 2), round(float(r["z"]), 2)] for r in rows]
 
+    def prune_trail(self, keep: int = 20000) -> int:
+        """Drop trail points older than the newest `keep` of each track. Nothing that is still shown is lost."""
+        removed = 0
+        tracks = [r["track"] for r in self._conn.execute("SELECT DISTINCT track FROM trail_points").fetchall()]
+        for track in tracks:
+            row = self._conn.execute(
+                "SELECT id FROM trail_points WHERE track = ? ORDER BY id DESC LIMIT 1 OFFSET ?",
+                (track, max(0, int(keep) - 1)),
+            ).fetchone()
+            if row is None:
+                continue
+            cur = self._conn.execute("DELETE FROM trail_points WHERE track = ? AND id < ?", (track, row["id"]))
+            removed += cur.rowcount
+        self._conn.commit()
+        return removed
+
     def clear_trail(self, track: str | None = None) -> int:
         if track:
             cur = self._conn.execute("DELETE FROM trail_points WHERE track = ?", (track,))

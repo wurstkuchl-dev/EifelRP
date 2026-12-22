@@ -356,15 +356,6 @@ class RentalEngine:
 
         game_clock = str(((telemetry or {}).get("clock") or {}).get("formatted") or "")
         noun = "lap" if lap_count == 1 else "laps"
-        self.db.record_transaction(
-            kind="rental",
-            amount=-fee,
-            title=f"EifelRentals · {car['name']}",
-            detail=f"{lap_count} {noun} · Touristenfahrten Track Rental",
-            car_model=car["name"],
-            game_clock=game_clock,
-        )
-
         # Check whether player is ALREADY seated in this car inside Touristenfahrten Lot / Track!
         immediate_active = False
         init_dmg = 0.0
@@ -380,9 +371,7 @@ class RentalEngine:
 
         t_meta = tier_info(car["tier"])
         now_iso = _utc_now()
-        self._reset_runtime()
-        self.last_receipt = None
-        self.active = {
+        booked = {
             "catalog_id": cid,
             "car_name": car["name"],
             "make": str(car.get("make") or ""),
@@ -406,10 +395,22 @@ class RentalEngine:
             "booked_at": now_iso,
             "started_at": now_iso if immediate_active else "",
         }
+        with self.db.transaction():  # fee and rental together, never a paid rental that is not there
+            self.db.record_transaction(
+                kind="rental",
+                amount=-fee,
+                title=f"EifelRentals · {car['name']}",
+                detail=f"{lap_count} {noun} · Touristenfahrten Track Rental",
+                car_model=car["name"],
+                game_clock=game_clock,
+            )
+            self.db.set_active_rental(booked)
+        self._reset_runtime()
+        self.last_receipt = None
+        self.active = booked
         if immediate_active:
             self._last_damage = init_dmg
             self._last_in_lot = True
-        self._persist_active()
         self.latest_live = self._build_live_status(in_lot=immediate_active)
 
         if immediate_active:
@@ -446,18 +447,19 @@ class RentalEngine:
 
         refund = float(act.get("rental_fee_eur") or 0.0)
         game_clock = str(((telemetry or {}).get("clock") or {}).get("formatted") or "")
-        self.db.record_transaction(
-            kind="rental_refund",
-            amount=refund,
-            title=f"EifelRentals Refund · {act['car_name']}",
-            detail="Cancelled before pickup (100% refund)",
-            car_model=str(act.get("car_name") or ""),
-            game_clock=game_clock,
-        )
+        with self.db.transaction():  # refund and removal together, never a second refund
+            self.db.record_transaction(
+                kind="rental_refund",
+                amount=refund,
+                title=f"EifelRentals Refund · {act['car_name']}",
+                detail="Cancelled before pickup (100% refund)",
+                car_model=str(act.get("car_name") or ""),
+                game_clock=game_clock,
+            )
+            self.db.set_active_rental(None)
         car_name = str(act["car_name"])
         self.active = None
         self._reset_runtime()
-        self._persist_active()
         self.latest_live = self._build_live_status()
         return {
             "kind": "rental_cancelled",
@@ -480,18 +482,21 @@ class RentalEngine:
             raise ValueError(f"Need €{need:,.0f} more in EifelBank to add an extra lap.")
 
         game_clock = str(((telemetry or {}).get("clock") or {}).get("formatted") or "")
-        self.db.record_transaction(
-            kind="rental",
-            amount=-fee,
-            title=f"EifelRentals +1 Lap · {act['car_name']}",
-            detail="Additional Touristenfahrten lap pack",
-            car_model=str(act.get("car_name") or ""),
-            game_clock=game_clock,
-        )
-        act["laps_booked"] = int(act.get("laps_booked") or 1) + 1
-        act["laps_remaining"] = int(act.get("laps_remaining") or 0) + 1
-        act["rental_fee_eur"] = round(float(act.get("rental_fee_eur") or 0.0) + fee, 2)
-        self._persist_active()
+        new = dict(act)
+        new["laps_booked"] = int(act.get("laps_booked") or 1) + 1
+        new["laps_remaining"] = int(act.get("laps_remaining") or 0) + 1
+        new["rental_fee_eur"] = round(float(act.get("rental_fee_eur") or 0.0) + fee, 2)
+        with self.db.transaction():  # fee and lap together
+            self.db.record_transaction(
+                kind="rental",
+                amount=-fee,
+                title=f"EifelRentals +1 Lap · {act['car_name']}",
+                detail="Additional Touristenfahrten lap pack",
+                car_model=str(act.get("car_name") or ""),
+                game_clock=game_clock,
+            )
+            self.db.set_active_rental(new)
+        act.update(new)
         self.latest_live = self._build_live_status()
         ev = {
             "kind": "rental_lap_added",
@@ -507,8 +512,12 @@ class RentalEngine:
         return_reason: str,
         charge_recovery: bool,
         game_clock: str,
+        act: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        act = self.active
+        """Charge and close the rental. Fees, receipt and removal are saved together, so a failure
+        leaves the rental as it was and a retry cannot charge twice. `act` overrides `self.active`
+        for a caller that has not stored its changes yet."""
+        act = act if act is not None else self.active
         assert act is not None
         tier = str(act.get("tier") or "street")
         car_name = str(act.get("car_name") or "Rental Car")
@@ -516,54 +525,55 @@ class RentalEngine:
         deductible = compute_deductible(tier, dmg_pts)
         recovery_fee = RECOVERY_TOW_FEE_EUR if charge_recovery else 0.0
 
-        if deductible > 0.0:
-            self.db.record_transaction(
-                kind="rental_damage",
-                amount=-deductible,
-                title=f"EifelRentals Damage · {car_name}",
-                detail=f"{dmg_pts:.0f} dmg pts (max cap €{float(act.get('deductible_cap_eur') or 0):,.0f})",
-                car_model=car_name,
-                game_clock=game_clock,
-            )
-        if recovery_fee > 0.0:
-            self.db.record_transaction(
-                kind="rental_fine",
-                amount=-recovery_fee,
-                title=f"EifelRentals Recovery · {car_name}",
-                detail="Returned outside Touristenfahrten Parking Lot",
-                car_model=car_name,
-                game_clock=game_clock,
-            )
-
         rental_fee = float(act.get("rental_fee_eur") or 0.0)
         overtime_fee = float(act.get("overtime_fee_eur") or 0.0)
         fines_eur = float(act.get("fines_eur") or 0.0)
         total_cost = round(rental_fee + overtime_fee + deductible + fines_eur + recovery_fee, 2)
 
-        receipt = self.db.record_rental_history(
-            {
-                "catalog_id": act.get("catalog_id"),
-                "car_name": car_name,
-                "tier": tier,
-                "laps_booked": act.get("laps_booked"),
-                "laps_completed": act.get("laps_completed"),
-                "overtime_laps": act.get("overtime_laps"),
-                "rental_fee_eur": rental_fee,
-                "overtime_fee_eur": overtime_fee,
-                "damage_pts": dmg_pts,
-                "deductible_eur": deductible,
-                "fines_eur": fines_eur,
-                "recovery_fee_eur": recovery_fee,
-                "total_cost_eur": total_cost,
-                "best_lap_sec": act.get("best_lap_sec"),
-                "return_reason": return_reason,
-                "started_at": act.get("started_at") or act.get("booked_at") or _utc_now(),
-            }
-        )
+        with self.db.transaction():
+            if deductible > 0.0:
+                self.db.record_transaction(
+                    kind="rental_damage",
+                    amount=-deductible,
+                    title=f"EifelRentals Damage · {car_name}",
+                    detail=f"{dmg_pts:.0f} dmg pts (max cap €{float(act.get('deductible_cap_eur') or 0):,.0f})",
+                    car_model=car_name,
+                    game_clock=game_clock,
+                )
+            if recovery_fee > 0.0:
+                self.db.record_transaction(
+                    kind="rental_fine",
+                    amount=-recovery_fee,
+                    title=f"EifelRentals Recovery · {car_name}",
+                    detail="Returned outside Touristenfahrten Parking Lot",
+                    car_model=car_name,
+                    game_clock=game_clock,
+                )
+
+            receipt = self.db.record_rental_history(
+                {
+                    "catalog_id": act.get("catalog_id"),
+                    "car_name": car_name,
+                    "tier": tier,
+                    "laps_booked": act.get("laps_booked"),
+                    "laps_completed": act.get("laps_completed"),
+                    "overtime_laps": act.get("overtime_laps"),
+                    "rental_fee_eur": rental_fee,
+                    "overtime_fee_eur": overtime_fee,
+                    "damage_pts": dmg_pts,
+                    "deductible_eur": deductible,
+                    "fines_eur": fines_eur,
+                    "recovery_fee_eur": recovery_fee,
+                    "total_cost_eur": total_cost,
+                    "best_lap_sec": act.get("best_lap_sec"),
+                    "return_reason": return_reason,
+                    "started_at": act.get("started_at") or act.get("booked_at") or _utc_now(),
+                }
+            )
+            self.db.set_active_rental(None)
         self.last_receipt = receipt
         self.active = None
         self._reset_runtime()
-        self._persist_active()
         self.latest_live = self._build_live_status()
 
         parts: list[str] = []
@@ -636,18 +646,21 @@ class RentalEngine:
             return []
 
         fee = float(act.get("overtime_lap_eur") or 250.0)
-        self.db.record_transaction(
-            kind="rental",
-            amount=-fee,
-            title=f"EifelRentals Overtime Lap · {act['car_name']}",
-            detail="Unpaid extra lap started (+25% overtime rate)",
-            car_model=str(act.get("car_name") or ""),
-            game_clock=game_clock,
-        )
-        act["overtime_laps"] = int(act.get("overtime_laps") or 0) + 1
-        act["overtime_fee_eur"] = round(float(act.get("overtime_fee_eur") or 0.0) + fee, 2)
-        act["laps_remaining"] = 1
-        self._persist_active()
+        new = dict(act)
+        new["overtime_laps"] = int(act.get("overtime_laps") or 0) + 1
+        new["overtime_fee_eur"] = round(float(act.get("overtime_fee_eur") or 0.0) + fee, 2)
+        new["laps_remaining"] = 1
+        with self.db.transaction():  # fee and lap together
+            self.db.record_transaction(
+                kind="rental",
+                amount=-fee,
+                title=f"EifelRentals Overtime Lap · {act['car_name']}",
+                detail="Unpaid extra lap started (+25% overtime rate)",
+                car_model=str(act.get("car_name") or ""),
+                game_clock=game_clock,
+            )
+            self.db.set_active_rental(new)
+        act.update(new)
         self.latest_live = self._build_live_status()
         return [
             {
@@ -836,29 +849,37 @@ class RentalEngine:
                 self._off_zone_countdown = max(0.0, self._off_zone_countdown - dt)
                 if self._off_zone_countdown <= 0.0:
                     strikes = int(act.get("off_zone_strikes") or 0) + 1
-                    act["off_zone_strikes"] = strikes
                     fine = OFF_ZONE_FINE_1_EUR if strikes == 1 else OFF_ZONE_FINE_REPEAT_EUR
-                    act["fines_eur"] = round(float(act.get("fines_eur") or 0.0) + fine, 2)
-                    self.db.record_transaction(
-                        kind="rental_fine",
-                        amount=-fine,
-                        title=f"EifelRentals Fine · {act['car_name']}",
-                        detail=f"Unauthorized public road use (Strike {strikes}/{OFF_ZONE_MAX_STRIKES})",
-                        car_model=str(act.get("car_name") or ""),
-                        game_clock=game_clock,
-                    )
-                    if strikes >= OFF_ZONE_MAX_STRIKES:
-                        _receipt, repo_ev = self._finalize_return(
-                            return_reason="repossessed",
-                            charge_recovery=True,
+                    new = dict(act)
+                    new["off_zone_strikes"] = strikes
+                    new["fines_eur"] = round(float(act.get("fines_eur") or 0.0) + fine, 2)
+                    repo_ev = None
+                    # Fine and its strike (or the repossession that follows) are saved together.
+                    with self.db.transaction():
+                        self.db.record_transaction(
+                            kind="rental_fine",
+                            amount=-fine,
+                            title=f"EifelRentals Fine · {act['car_name']}",
+                            detail=f"Unauthorized public road use (Strike {strikes}/{OFF_ZONE_MAX_STRIKES})",
+                            car_model=str(act.get("car_name") or ""),
                             game_clock=game_clock,
                         )
+                        if strikes >= OFF_ZONE_MAX_STRIKES:
+                            _receipt, repo_ev = self._finalize_return(
+                                return_reason="repossessed",
+                                charge_recovery=True,
+                                game_clock=game_clock,
+                                act=new,
+                            )
+                        else:
+                            self.db.set_active_rental(new)
+                    if repo_ev is not None:
                         repo_ev["economy_changed"] = True
                         events.append(repo_ev)
                         return events, self.latest_live
                     else:
+                        act.update(new)
                         self._off_zone_countdown = OFF_ZONE_REPEAT_SEC
-                        self._persist_active()
                         events.append(
                             {
                                 "kind": "rental_off_zone_fine",

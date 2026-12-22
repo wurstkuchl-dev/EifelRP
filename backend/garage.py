@@ -343,17 +343,18 @@ class GarageEngine:
             raise ValueError("Owned vehicle not found.")
         enriched = _enrich_owned(target, self._pi_overrides)
         refund = float(enriched["resale_eur"])
-        self.db.remove_garage_car(int(car_id))
         tx = None
-        if refund > 0.0:
-            tx = self.db.record_transaction(
-                kind="sale",
-                amount=refund,
-                title=f"Sold · {enriched['name']}",
-                detail=f"{int(RESALE_RATIO * 100)}% trade-in ({enriched['km_driven']:.1f} km)",
-                car_model=_extract_model(telemetry),
-                game_clock=_extract_clock(telemetry),
-            )
+        with self.db.transaction():  # car and proceeds together, never a sold car without the money
+            self.db.remove_garage_car(int(car_id))
+            if refund > 0.0:
+                tx = self.db.record_transaction(
+                    kind="sale",
+                    amount=refund,
+                    title=f"Sold · {enriched['name']}",
+                    detail=f"{int(RESALE_RATIO * 100)}% trade-in ({enriched['km_driven']:.1f} km)",
+                    car_model=_extract_model(telemetry),
+                    game_clock=_extract_clock(telemetry),
+                )
         self._reload_owned()
         self.latest_current = self.resolve_model(_extract_model(telemetry))
         ev = {

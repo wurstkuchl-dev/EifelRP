@@ -38,6 +38,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - After a test drive or transfer, damage in that car is not billed as your own and does not break the streak until you change cars. A heavy wreck during a test drive no longer clears the streak either.
 - A career reset clears a running test drive and its summary from the phone.
 - The GPS trail shows the newest points again on long careers, and old quests stay unlocked after many messages.
+- Quest rewards, rentals (booking, refund, extra and overtime laps, fines, return), test drive fees and car sales are each saved in one step with their state, so an error or crash in between can no longer pay or charge twice or lose the money of a sold car.
+- Trail points older than the newest 20,000 per map are removed at start, so the save no longer grows without limit.
 - Buying a car: a reservation is only cancelled if you can pay, and a car you are currently renting cannot be bought before you return it.
 - German interface: radio titles, station and place names are no longer translated; a few texts that stayed English are now German.
 - OpenKneeboard setup: `--remove` restores the previous VR position. The release ZIP contains only files tracked in git. Language settings appear even if the first request failed.

@@ -865,22 +865,25 @@ class MessagesEngine:
                 f"{q['contact_name']} · {q['total_stops']} stops · "
                 f"{elapsed_sec:.0f}s · {car_model or 'Eifel'}"
             )
-        tx = self.db.record_transaction(
-            kind="income",
-            amount=payout,
-            title=f"Quest · {q['title']}",
-            detail=detail,
-            car_model=car_model,
-            game_clock=game_clock,
-        )
-        state_row = self.db.mark_quest_completed(
-            str(q["quest_id"]),
-            payout_eur=payout,
-            elapsed_sec=elapsed_sec,
-            best_lap_sec=best_lap_sec,
-        )
+        # Reward, completion and clearing the active quest are saved together: a failure in between
+        # must not leave a paid quest active, or it would pay again on the next tick or after a restart.
+        with self.db.transaction():
+            tx = self.db.record_transaction(
+                kind="income",
+                amount=payout,
+                title=f"Quest · {q['title']}",
+                detail=detail,
+                car_model=car_model,
+                game_clock=game_clock,
+            )
+            state_row = self.db.mark_quest_completed(
+                str(q["quest_id"]),
+                payout_eur=payout,
+                elapsed_sec=elapsed_sec,
+                best_lap_sec=best_lap_sec,
+            )
+            self.db.set_active_quest(None)
         self.active_quest = None
-        self.db.set_active_quest(None)
 
         done_msg = (
             f"Quest complete — '{q['title']}' settled! Sent €{payout:,.0f} straight to your EifelBank account."

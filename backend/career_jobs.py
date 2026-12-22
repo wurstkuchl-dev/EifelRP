@@ -1378,24 +1378,27 @@ class TrialDrive:
         car = CAR_BY_ID[s["catalog_id"]]
         dmg_fee, over_fee = self._fees() if s["state"] != "waiting" and charge else (0.0, 0.0)
         clock = _clock(telemetry)
-        if dmg_fee > 0:
-            self.db.record_transaction(
-                kind="rental_damage",
-                amount=-dmg_fee,
-                title=f"Test drive · {s['car_name']}",
-                detail=f"Damage ({int(round(float(s.get('damage_taken', 0.0))))} pts)",
-                car_model=s["car_name"],
-                game_clock=clock,
-            )
-        if over_fee > 0:
-            self.db.record_transaction(
-                kind="rental",
-                amount=-over_fee,
-                title=f"Test drive · {s['car_name']}",
-                detail="Overtime",
-                car_model=s["car_name"],
-                game_clock=clock,
-            )
+        # Both fees and the end of the test drive are saved together, so a failure cannot charge twice.
+        with self.db.transaction():
+            if dmg_fee > 0:
+                self.db.record_transaction(
+                    kind="rental_damage",
+                    amount=-dmg_fee,
+                    title=f"Test drive · {s['car_name']}",
+                    detail=f"Damage ({int(round(float(s.get('damage_taken', 0.0))))} pts)",
+                    car_model=s["car_name"],
+                    game_clock=clock,
+                )
+            if over_fee > 0:
+                self.db.record_transaction(
+                    kind="rental",
+                    amount=-over_fee,
+                    title=f"Test drive · {s['car_name']}",
+                    detail="Overtime",
+                    car_model=s["car_name"],
+                    game_clock=clock,
+                )
+            self.db._conn.execute("DELETE FROM meta WHERE key = ?", (TRIAL_META_KEY,))
         summary = {
             "car_name": s["car_name"],
             "catalog_id": s["catalog_id"],
@@ -1412,7 +1415,6 @@ class TrialDrive:
         self.state = None
         self._last_ts = None
         self._last_damage = None
-        self._save()
         return summary
 
     def tick(self, frame: dict[str, Any], now: float) -> list[dict[str, Any]]:

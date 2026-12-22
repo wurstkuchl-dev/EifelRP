@@ -209,6 +209,8 @@ class EifelCompanionApp:
         }
         self._pin_counter = 0
 
+        # Old trail points beyond what is ever loaded only grow the save
+        self.db.prune_trail(keep=20000)
         # Track last recorded trail point to avoid spam
         existing_trail = self.db.list_trail_points(limit=20000)
         self._last_trail_xyz: tuple[float, float, float] | None = (
