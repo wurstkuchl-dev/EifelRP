@@ -236,6 +236,7 @@ class GarageEngine:
             )
             tx = self.db.record_transaction(
                 kind="purchase",
+                category="purchase",
                 amount=-price,
                 title=f"{'Starter' if is_free_starter else 'Dealer'} · {entry['name']}",
                 detail="Free starter car" if is_free_starter else f"{entry['tier_code']} {entry['tier_label']} · {entry['payout_mult']:.2g}× pay",
@@ -295,6 +296,7 @@ class GarageEngine:
             )
             tx = self.db.record_transaction(
                 kind="purchase",
+                category="purchase",
                 amount=-price,
                 title=f"{'Starter' if is_free_starter else 'Dealer'} · {raw}",
                 detail="Free starter car" if is_free_starter else f"{t['code']} {t['label']} · custom import",
@@ -349,6 +351,7 @@ class GarageEngine:
             if refund > 0.0:
                 tx = self.db.record_transaction(
                     kind="sale",
+                    category="sale",
                     amount=refund,
                     title=f"Sold · {enriched['name']}",
                     detail=f"{int(RESALE_RATIO * 100)}% trade-in ({enriched['km_driven']:.1f} km)",

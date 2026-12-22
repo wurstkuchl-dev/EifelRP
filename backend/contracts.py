@@ -1912,6 +1912,7 @@ class ContractEngine:
                             tags.append("pace bonus")
                         booking = dict(
                             kind="income",
+                            category="wage",
                             amount=total_eur,
                             title=f"NurbTaxi · {p_name}",
                             detail=f"Nordschleife BTG ({' · '.join(tags)})",
@@ -1966,6 +1967,7 @@ class ContractEngine:
                             tags.append(f"streak +{streak_pct}% (+€{streak_bonus:.0f})")
                         booking = dict(
                             kind="income",
+                            category="wage",
                             amount=total_eur,
                             title=f"Ride · {p_name}",
                             detail=f"{dropoff_name} ({' · '.join(tags)})",
@@ -2015,6 +2017,7 @@ class ContractEngine:
                             tags.append(f"streak +{streak_pct}% (+€{streak_bonus:.0f})")
                         booking = dict(
                             kind="income",
+                            category="wage",
                             amount=total_eur,
                             title=f"Job · {active['cargo']}",
                             detail=f"{dropoff_name} ({' · '.join(tags)})",

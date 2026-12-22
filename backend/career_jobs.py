@@ -1214,6 +1214,7 @@ class CareerJobs:
         dropoff_name = names[-1]
         booking = dict(
             kind="income",
+            category="wage",
             amount=total,
             title=f"{title_word} · {active.get('customer_name') or active.get('car_name') or active.get('client') or active.get('passenger_name') or ''}".rstrip(" ·"),
             detail=f"{dropoff_name} ({' · '.join(tags)})",
@@ -1300,6 +1301,7 @@ class CareerJobs:
         if fee > 0:
             self.db.record_transaction(
                 kind="transfer_damage",
+                category="repair",
                 amount=-fee,
                 title=f"Transfer · {active.get('car_name')}",
                 detail=f"Damage ({int(round(float(active.get('damage_taken', 0.0))))} pts)",
@@ -1462,6 +1464,7 @@ class TrialDrive:
             if dmg_fee > 0:
                 self.db.record_transaction(
                     kind="rental_damage",
+                    category="repair",
                     amount=-dmg_fee,
                     title=f"Test drive · {s['car_name']}",
                     detail=f"Damage ({int(round(float(s.get('damage_taken', 0.0))))} pts)",
@@ -1471,6 +1474,7 @@ class TrialDrive:
             if over_fee > 0:
                 self.db.record_transaction(
                     kind="rental",
+                    category="rent",
                     amount=-over_fee,
                     title=f"Test drive · {s['car_name']}",
                     detail="Overtime",

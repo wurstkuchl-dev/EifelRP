@@ -617,6 +617,7 @@ class NordschleifeLapTracker:
         lap_num = min(self.required_laps, int(lic["valid_laps"]) + 1)
         tx = self.db.record_transaction(
             kind="exam",
+            category="other",
             amount=-EXAM_LAP_FEE_EUR,
             title="NurbTaxi Exam · Lap Entry",
             detail=f"Exam lap {lap_num}/{self.required_laps} (Touristenfahrten gate)",
@@ -1197,6 +1198,7 @@ class NordschleifeLapTracker:
                             lap_num = min(self.required_laps, int(self._cached_license["valid_laps"]) + 1)
                             tx = self.db.record_transaction(
                                 kind="exam",
+                                category="other",
                                 amount=-EXAM_LAP_FEE_EUR,
                                 title="NurbTaxi Exam · Consecutive Lap",
                                 detail=f"Exam lap {lap_num}/{self.required_laps} (auto-renewed)",

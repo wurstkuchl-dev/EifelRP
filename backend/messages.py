@@ -870,6 +870,7 @@ class MessagesEngine:
         with self.db.transaction():
             tx = self.db.record_transaction(
                 kind="income",
+                category="wage",
                 amount=payout,
                 title=f"Quest · {q['title']}",
                 detail=detail,

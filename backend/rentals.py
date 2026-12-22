@@ -398,6 +398,7 @@ class RentalEngine:
         with self.db.transaction():  # fee and rental together, never a paid rental that is not there
             self.db.record_transaction(
                 kind="rental",
+                category="rent",
                 amount=-fee,
                 title=f"EifelRentals · {car['name']}",
                 detail=f"{lap_count} {noun} · Touristenfahrten Track Rental",
@@ -450,6 +451,7 @@ class RentalEngine:
         with self.db.transaction():  # refund and removal together, never a second refund
             self.db.record_transaction(
                 kind="rental_refund",
+                category="refund",
                 amount=refund,
                 title=f"EifelRentals Refund · {act['car_name']}",
                 detail="Cancelled before pickup (100% refund)",
@@ -489,6 +491,7 @@ class RentalEngine:
         with self.db.transaction():  # fee and lap together
             self.db.record_transaction(
                 kind="rental",
+                category="rent",
                 amount=-fee,
                 title=f"EifelRentals +1 Lap · {act['car_name']}",
                 detail="Additional Touristenfahrten lap pack",
@@ -534,6 +537,7 @@ class RentalEngine:
             if deductible > 0.0:
                 self.db.record_transaction(
                     kind="rental_damage",
+                    category="repair",
                     amount=-deductible,
                     title=f"EifelRentals Damage · {car_name}",
                     detail=f"{dmg_pts:.0f} dmg pts (max cap €{float(act.get('deductible_cap_eur') or 0):,.0f})",
@@ -543,6 +547,7 @@ class RentalEngine:
             if recovery_fee > 0.0:
                 self.db.record_transaction(
                     kind="rental_fine",
+                    category="fine",
                     amount=-recovery_fee,
                     title=f"EifelRentals Recovery · {car_name}",
                     detail="Returned outside Touristenfahrten Parking Lot",
@@ -661,6 +666,7 @@ class RentalEngine:
         with self.db.transaction():  # fee and lap together
             self.db.record_transaction(
                 kind="rental",
+                category="rent",
                 amount=-fee,
                 title=f"EifelRentals Overtime Lap · {act['car_name']}",
                 detail="Unpaid extra lap started (+25% overtime rate)",
@@ -894,6 +900,7 @@ class RentalEngine:
                     with self.db.transaction():
                         self.db.record_transaction(
                             kind="rental_fine",
+                            category="fine",
                             amount=-fine,
                             title=f"EifelRentals Fine · {act['car_name']}",
                             detail=f"Unauthorized public road use (Strike {strikes}/{OFF_ZONE_MAX_STRIKES})",
