@@ -221,26 +221,27 @@ class GarageEngine:
         live_match = match_catalog_car(raw_live) if raw_live else None
         aliases = [raw_live] if (live_match is not None and live_match["id"] == cid) else []
 
-        car = _enrich_owned(
-            self.db.add_garage_car(
-                catalog_id=cid,
-                name=entry["name"],
-                make=entry["make"],
-                tier=entry["tier"],
-                purchase_price=price,
-                is_starter=is_free_starter,
-                aliases=aliases,
-            ),
-            self._pi_overrides,
-        )
-        tx = self.db.record_transaction(
-            kind="purchase",
-            amount=-price,
-            title=f"{'Starter' if is_free_starter else 'Dealer'} · {entry['name']}",
-            detail="Free starter car" if is_free_starter else f"{entry['tier_code']} {entry['tier_label']} · {entry['payout_mult']:.2g}× pay",
-            car_model=raw_live or entry["name"],
-            game_clock=_extract_clock(telemetry),
-        )
+        with self.db.transaction():  # car and payment together or not at all
+            car = _enrich_owned(
+                self.db.add_garage_car(
+                    catalog_id=cid,
+                    name=entry["name"],
+                    make=entry["make"],
+                    tier=entry["tier"],
+                    purchase_price=price,
+                    is_starter=is_free_starter,
+                    aliases=aliases,
+                ),
+                self._pi_overrides,
+            )
+            tx = self.db.record_transaction(
+                kind="purchase",
+                amount=-price,
+                title=f"{'Starter' if is_free_starter else 'Dealer'} · {entry['name']}",
+                detail="Free starter car" if is_free_starter else f"{entry['tier_code']} {entry['tier_label']} · {entry['payout_mult']:.2g}× pay",
+                car_model=raw_live or entry["name"],
+                game_clock=_extract_clock(telemetry),
+            )
         self._reload_owned()
         self.latest_current = self.resolve_model(raw_live)
         ev = {
@@ -279,26 +280,27 @@ class GarageEngine:
             raise ValueError(f"Need €{short:,.0f} more to buy {raw}.")
 
         make = raw.split(" ", 1)[0]
-        car = _enrich_owned(
-            self.db.add_garage_car(
-                catalog_id=cid,
-                name=raw,
-                make=make,
-                tier=tkey,
-                purchase_price=price,
-                is_starter=is_free_starter,
-                aliases=[raw],
-            ),
-            self._pi_overrides,
-        )
-        tx = self.db.record_transaction(
-            kind="purchase",
-            amount=-price,
-            title=f"{'Starter' if is_free_starter else 'Dealer'} · {raw}",
-            detail="Free starter car" if is_free_starter else f"{t['code']} {t['label']} · custom import",
-            car_model=raw,
-            game_clock=_extract_clock(telemetry),
-        )
+        with self.db.transaction():  # car and payment together or not at all
+            car = _enrich_owned(
+                self.db.add_garage_car(
+                    catalog_id=cid,
+                    name=raw,
+                    make=make,
+                    tier=tkey,
+                    purchase_price=price,
+                    is_starter=is_free_starter,
+                    aliases=[raw],
+                ),
+                self._pi_overrides,
+            )
+            tx = self.db.record_transaction(
+                kind="purchase",
+                amount=-price,
+                title=f"{'Starter' if is_free_starter else 'Dealer'} · {raw}",
+                detail="Free starter car" if is_free_starter else f"{t['code']} {t['label']} · custom import",
+                car_model=raw,
+                game_clock=_extract_clock(telemetry),
+            )
         self._reload_owned()
         self.latest_current = self.resolve_model(_extract_model(telemetry))
         ev = {

@@ -11,11 +11,15 @@ garage progression) can add tables cleanly via migrations.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
+import functools
 import json
 from pathlib import Path
 import sqlite3
-from typing import Any
+import threading
+from types import FunctionType
+from typing import Any, Iterator
 
 CALIBRATION_VERSION = 2
 
@@ -95,24 +99,97 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+SCHEMA_VERSION = 9
+
+
+class _Connection(sqlite3.Connection):
+    """Connection shared by the event loop and worker threads.
+
+    The lock also covers modules that use `db._conn` directly. While a `transaction()` block is
+    open, `commit()` waits for the end of the block, so everything inside is saved together.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.lock = threading.RLock()
+        self.depth = 0
+
+    def execute(self, *args: Any) -> sqlite3.Cursor:
+        with self.lock:
+            return super().execute(*args)
+
+    def commit(self) -> None:
+        with self.lock:
+            if self.depth == 0:
+                super().commit()
+
+
+def _locked(method: Any) -> Any:
+    @functools.wraps(method)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with self.transaction():
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
+def _lock_public_methods(cls: Any) -> Any:
+    """Run every public method as one transaction under the connection lock."""
+    for name, attr in list(vars(cls).items()):
+        if isinstance(attr, FunctionType) and not name.startswith("_") and name not in ("transaction", "close"):
+            setattr(cls, name, _locked(attr))
+    return cls
+
+
+@_lock_public_methods
 class EifelDatabase:
     def __init__(self, db_path: Path, pois_json_path: Path) -> None:
         self.db_path = db_path
         self.pois_json_path = pois_json_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, factory=_Connection)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA synchronous=NORMAL;")
         self._init_schema()
         self._import_json_if_empty()
 
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Hold the lock and save everything inside together, or nothing if it raises. May be nested."""
+        conn = self._conn
+        with conn.lock:
+            conn.depth += 1
+            try:
+                yield
+            except BaseException:
+                conn.depth -= 1
+                if conn.depth == 0:
+                    conn.rollback()
+                raise
+            conn.depth -= 1
+            if conn.depth == 0:
+                try:
+                    conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+
     def close(self) -> None:
-        self._conn.close()
+        with self._conn.lock:
+            self._conn.close()
 
     def _init_schema(self) -> None:
         cur = self._conn.cursor()
+        try:
+            self._migrate(cur)
+        except BaseException:
+            self._conn.rollback()
+            raise
+        self._conn.commit()
+
+    def _migrate(self, cur: sqlite3.Cursor) -> None:
         cur.executescript(
             """
             CREATE TABLE IF NOT EXISTS meta (
@@ -296,6 +373,11 @@ class EifelDatabase:
             CREATE INDEX IF NOT EXISTS idx_rental_hist_id ON rental_history(id DESC);
             """
         )
+        # All following steps are saved together with the version number, or not at all.
+        cur.execute("BEGIN")
+        row = cur.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        saved_version = int(row["value"]) if row and str(row["value"]).isdigit() else 0
+
         # v1 -> v2 migration: preserve existing user POIs and add 'source' column if absent
         poi_cols = {str(r["name"]) for r in cur.execute("PRAGMA table_info(pois)").fetchall()}
         if "source" not in poi_cols:
@@ -309,6 +391,12 @@ class EifelDatabase:
             cur.execute("ALTER TABLE garage_cars ADD COLUMN clean_km REAL NOT NULL DEFAULT 0.0")
             cur.execute("UPDATE garage_cars SET clean_km = km_driven WHERE clean_km = 0.0 AND km_driven > 0.0")
 
+        # v8 -> v9 migration: job id in the history, so a job can never be paid twice
+        hist_cols = {str(r["name"]) for r in cur.execute("PRAGMA table_info(contract_history)").fetchall()}
+        if "job_id" not in hist_cols:
+            cur.execute("ALTER TABLE contract_history ADD COLUMN job_id TEXT")
+        cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_contract_history_job ON contract_history(job_id)")
+
         start_bal = float(DEFAULT_ECONOMY_CONFIG["starting_balance"])
         cur.execute(
             """
@@ -317,10 +405,10 @@ class EifelDatabase:
             """,
             (start_bal, start_bal, _utc_now()),
         )
-        cur.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '8')"
-        )
-        self._conn.commit()
+        if saved_version < SCHEMA_VERSION:  # a save from a newer version keeps its number
+            cur.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
+            )
 
     def _import_json_if_empty(self) -> None:
         """If DB has no POIs yet but data/pois.json exists, import it automatically."""
@@ -1362,6 +1450,7 @@ class EifelDatabase:
         elapsed_sec: float,
         car_model: str = "",
         game_clock: str = "",
+        job_id: str | None = None,
     ) -> dict[str, Any]:
         now = _utc_now()
         cur = self._conn.execute(
@@ -1369,9 +1458,9 @@ class EifelDatabase:
             INSERT INTO contract_history (
                 cargo, tier, pickup_name, dropoff_name, distance_km,
                 base_eur, clean_bonus_eur, time_bonus_eur, total_eur,
-                clean, on_time, elapsed_sec, car_model, game_clock, completed_at
+                clean, on_time, elapsed_sec, car_model, game_clock, completed_at, job_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 cargo.strip(),
@@ -1389,6 +1478,7 @@ class EifelDatabase:
                 car_model.strip(),
                 game_clock.strip(),
                 now,
+                job_id or None,
             ),
         )
         self._conn.execute("DELETE FROM meta WHERE key = 'active_contract'")
@@ -1398,6 +1488,29 @@ class EifelDatabase:
         ).fetchone()
         assert row is not None
         return self._row_to_contract_history(row)
+
+    def settle_contract(
+        self,
+        job_id: Any,
+        *,
+        transaction: dict[str, Any],
+        record: dict[str, Any],
+        clean_streak: int | None = None,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        """Book streak, payout and history of a finished job together, at most once per job id.
+
+        A job that is already in the history is not paid again: returns (None, existing record).
+        """
+        jid = str(job_id or "")
+        if jid:
+            row = self._conn.execute("SELECT * FROM contract_history WHERE job_id = ?", (jid,)).fetchone()
+            if row is not None:
+                self.set_active_contract(None)
+                return None, self._row_to_contract_history(row)
+        if clean_streak is not None:
+            self.set_clean_streak(clean_streak)
+        tx = self.record_transaction(**transaction)
+        return tx, self.record_completed_contract(**record, job_id=jid)
 
     @staticmethod
     def _contract_kind_where(kind: str) -> str:

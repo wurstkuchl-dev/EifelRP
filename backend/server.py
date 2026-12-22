@@ -1505,19 +1505,23 @@ class EifelCompanionApp:
             except Exception:
                 # Career Edition: one failing step must not stop the stream. Before, the task
                 # died silently, the map and the phone froze and only a restart helped.
-                self._report_loop_error()
+                self._report_loop_error("tick")
 
             elapsed = time.monotonic() - t0
             await asyncio.sleep(max(0.005, period - elapsed))
 
-    def _report_loop_error(self) -> None:
+    def _report_loop_error(self, step: str) -> None:
         """Print the traceback and append it to data/eifelrp_errors.txt, at most once a minute per error."""
-        text = traceback.format_exc()
+        exc_type, _, tb = sys.exc_info()
+        text = f"[{step}] {traceback.format_exc()}"
         now = time.monotonic()
-        last_text, last_at = getattr(self, "_last_loop_error", ("", -1e9))
-        if text == last_text and now - last_at < 60.0:
+        # Compare by place, not by text: the message may contain values that change every tick.
+        last = traceback.extract_tb(tb)[-1] if tb else None
+        key = (step, exc_type, last and (last.filename, last.lineno))
+        seen = self.__dict__.setdefault("_loop_errors_seen", {})
+        if now - seen.get(key, -1e9) < 60.0:
             return
-        self._last_loop_error = (text, now)
+        seen[key] = now
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
         print(f"[Telemetry] Error in update step, stream keeps running:\n{text}", flush=True)
         try:
@@ -1528,10 +1532,51 @@ class EifelCompanionApp:
             pass
 
     async def _telemetry_tick(self, t0: float) -> None:
-        """One pass of the telemetry loop: read, evaluate the game systems, broadcast."""
-        frame = self.reader.read()
+        """One pass of the telemetry loop: read, broadcast, evaluate the game systems one by one."""
+        try:
+            frame = self.reader.read()
+        except Exception:
+            self._report_loop_error("telemetry reader")
+            if t0 - self._last_idle_broadcast >= 0.5:  # still alive, the phone need not reconnect
+                self._last_idle_broadcast = t0
+                await self.server.broadcast_json({"type": "ping"})
+            return
         self.latest_telemetry = frame
 
+        # Telemetry goes out first, so map and phone keep moving whatever happens below.
+        if frame.get("connected"):
+            await self.server.broadcast_json({"type": "telemetry", "telemetry": frame})
+        elif t0 - self._last_idle_broadcast >= 0.5:
+            self._last_idle_broadcast = t0
+            await self.server.broadcast_json({"type": "telemetry", "telemetry": frame})
+
+        # Results that later steps need. The values here apply when the earlier step fails.
+        g_cur = self.garage.latest_current
+        ctx: dict[str, Any] = {
+            "g_cur": g_cur,
+            "cur_tier": str(g_cur.get("tier") or "starter"),
+            "active_type": "",
+            "active_is_taxi_lap": False,
+            "lap_events": [],
+            "lap_live": self._last_nord_live,
+        }
+        for name, step in (
+            ("trail", self._step_trail),
+            ("economy", self._step_economy),
+            ("garage", self._step_garage),
+            ("cooldowns", self._step_cooldowns),
+            ("lap tracker", self._step_laps),
+            ("rentals", self._step_rentals),
+            ("contracts / special jobs", self._step_contracts),
+            ("messages", self._step_messages),
+            ("test drive", self._step_trial),
+        ):
+            try:
+                await step(frame, t0, ctx)
+            except Exception:
+                self._report_loop_error(name)
+
+    async def _step_trail(self, frame: dict[str, Any], t0: float, ctx: dict[str, Any]) -> None:
         # Record road breadcrumb only when driving LIVE in Eifel Free Roam
         if is_eifel_free_roam(frame) and frame.get("status_code") == 2 and frame.get("car"):
             car = frame["car"]
@@ -1555,6 +1600,7 @@ class EifelCompanionApp:
                         {"type": "trail_point", "point": [round(x, 2), round(y, 2), round(z, 2)]}
                     )
 
+    async def _step_economy(self, frame: dict[str, Any], t0: float, ctx: dict[str, Any]) -> None:
         # Evaluate Phase 2 real-time economy (suppress speed-camera alerts/tickets while on the circuit)
         car_pos = frame.get("car") or {}
         on_track = bool(
@@ -1643,9 +1689,11 @@ class EifelCompanionApp:
             else:
                 await self._emit_economy_event(ev)
 
+    async def _step_garage(self, frame: dict[str, Any], t0: float, ctx: dict[str, Any]) -> None:
         # Evaluate Phase 4A virtual garage ownership & per-car odometer
         g_owned_changed, g_cur_changed, g_cur = self.garage.update(frame)
         cur_tier = str(g_cur.get("tier") or "starter")
+        ctx.update(g_cur=g_cur, cur_tier=cur_tier)
         if g_owned_changed:
             await self.server.broadcast_json(
                 {"type": "garage_updated", "garage": self.garage.get_snapshot(include_catalog=False)}
@@ -1655,6 +1703,7 @@ class EifelCompanionApp:
             await self.server.broadcast_json({"type": "garage_status", "current": g_cur})
             await self._sync_and_broadcast_messages(current_car_tier=cur_tier, always_broadcast=True)
 
+    async def _step_cooldowns(self, frame: dict[str, Any], t0: float, ctx: dict[str, Any]) -> None:
         # Advance 20-minute live in-game cooldowns for manual passenger & NurbTaxi refreshes
         cd_rem = self.contracts.advance_game_clock(frame, now=t0)
         if (cd_rem == 0 and self._last_ride_cd_rem != 0) or abs(cd_rem - self._last_ride_cd_rem) >= 1:
@@ -1669,10 +1718,14 @@ class EifelCompanionApp:
                 {"type": "taxi_cooldown", "remaining_sec": t_cd_rem}
             )
 
+    async def _step_laps(self, frame: dict[str, Any], t0: float, ctx: dict[str, Any]) -> None:
+        cur_tier = ctx["cur_tier"]
         # Evaluate Phase 4C Nordschleife BTG lap & NurbTaxi license progress
         active_type = str(self.contracts.active.get("job_type") or "") if self.contracts.active else ""
         active_is_taxi_lap = active_type == "taxi" and self.contracts.active.get("stage") == "on_lap"
+        ctx.update(active_type=active_type, active_is_taxi_lap=active_is_taxi_lap)
         lap_events, lap_live = self.lap_tracker.update(frame, is_taxi_run=active_is_taxi_lap, now=t0)
+        ctx.update(lap_events=lap_events, lap_live=lap_live)
         if lap_live != self._last_nord_live:
             self._last_nord_live = lap_live
             await self.server.broadcast_json({"type": "nordschleife_live", "live": lap_live})
@@ -1759,6 +1812,7 @@ class EifelCompanionApp:
                 ):
                     await self._emit_quest_event(qev)
 
+    async def _step_rentals(self, frame: dict[str, Any], t0: float, ctx: dict[str, Any]) -> None:
         # Evaluate v0.3.0 EifelRentals pickup, geofence warning/fines & auto-return
         r_events, r_live = self.rentals.update(frame, now=t0)
         if r_live != self._last_rental_live:
@@ -1772,6 +1826,10 @@ class EifelCompanionApp:
                 economy_changed=bool(rev.get("economy_changed")),
             )
 
+    async def _step_contracts(self, frame: dict[str, Any], t0: float, ctx: dict[str, Any]) -> None:
+        g_cur, cur_tier, lap_events, lap_live = ctx["g_cur"], ctx["cur_tier"], ctx["lap_events"], ctx["lap_live"]
+        active_type, active_is_taxi_lap = ctx["active_type"], ctx["active_is_taxi_lap"]
+        car_pos = frame.get("car") or {}
         # Evaluate Phase 3/4B/4C courier contract, passenger ride & NurbTaxi progress
         veh_ok = g_cur["allowed_for_jobs"]
         if active_type == "passenger" and g_cur.get("has_passenger_seat") is False and g_cur.get("enforce_garage", True):
@@ -1866,16 +1924,12 @@ class EifelCompanionApp:
             if ckind in ("contract_completed", "contract_failed") or taxi_msg is not None:
                 await self._sync_and_broadcast_messages(current_car_tier=cur_tier, always_broadcast=True)
 
-        for qev in self.messages.update(frame, current_car_tier=cur_tier):
+    async def _step_messages(self, frame: dict[str, Any], t0: float, ctx: dict[str, Any]) -> None:
+        for qev in self.messages.update(frame, current_car_tier=ctx["cur_tier"]):
             await self._emit_quest_event(qev)
 
+    async def _step_trial(self, frame: dict[str, Any], t0: float, ctx: dict[str, Any]) -> None:
         await self._trial_tick(frame, t0)
-
-        if frame.get("connected"):
-            await self.server.broadcast_json({"type": "telemetry", "telemetry": frame})
-        elif t0 - self._last_idle_broadcast >= 0.5:
-            self._last_idle_broadcast = t0
-            await self.server.broadcast_json({"type": "telemetry", "telemetry": frame})
 
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()

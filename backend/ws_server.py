@@ -81,7 +81,12 @@ class WebSocketClient:
                 self.writer.write(frame)
                 await asyncio.wait_for(self.writer.drain(), timeout=3.0)
             except (asyncio.TimeoutError, ConnectionError, OSError):
-                self.closed = True
+                self._abort()
+
+    def _abort(self) -> None:
+        """Cut the connection, so the browser gets a close event and reconnects."""
+        self.closed = True
+        self.writer.transport.abort()
 
     async def send_json(self, obj: Any) -> None:
         await self.send_text(json.dumps(obj, separators=(",", ":"), ensure_ascii=False))
@@ -95,9 +100,9 @@ class WebSocketClient:
                 return
             try:
                 self.writer.write(frame)
-                await self.writer.drain()
-            except (ConnectionError, OSError):
-                self.closed = True
+                await asyncio.wait_for(self.writer.drain(), timeout=3.0)
+            except (asyncio.TimeoutError, ConnectionError, OSError):
+                self._abort()
 
     async def close(self) -> None:
         if self.closed:

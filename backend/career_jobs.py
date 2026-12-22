@@ -212,11 +212,11 @@ class CareerJobs:
         return [o for o in data if isinstance(o, dict) and o.get("job_type") in CAREER_TYPES] if isinstance(data, list) else []
 
     def _save_offers(self) -> None:
-        self.db._conn.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-            (OFFERS_META_KEY, json.dumps(self.offers, ensure_ascii=False)),
-        )
-        self.db._conn.commit()
+        with self.db.transaction():
+            self.db._conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                (OFFERS_META_KEY, json.dumps(self.offers, ensure_ascii=False)),
+            )
 
     def _reset_runtime(self) -> None:
         self._dwell_since: float | None = None
@@ -1077,7 +1077,7 @@ class CareerJobs:
         prev_streak = self.db.get_clean_streak()
         streak_pct = prev_streak * CLEAN_STREAK_STEP_PCT if clean else 0
         streak_bonus = _round10(float(active["base_eur"]) * streak_pct / 100.0) if streak_pct > 0 else 0.0
-        self.db.set_clean_streak(min(CLEAN_STREAK_MAX, prev_streak + 1) if clean else 0)
+        new_streak = min(CLEAN_STREAK_MAX, prev_streak + 1) if clean else 0
         if streak_bonus > 0:
             tags.append(f"streak +{streak_pct}% (+€{streak_bonus:.0f})")
         if float(active.get("payout_mult") or 1.0) > 1.0:
@@ -1086,7 +1086,7 @@ class CareerJobs:
         car_model = str((telemetry.get("driver") or {}).get("car_model") or "")
         clock = _clock(telemetry)
         dropoff_name = names[-1]
-        tx = self.db.record_transaction(
+        booking = dict(
             kind="income",
             amount=total,
             title=f"{title_word} · {active.get('customer_name') or active.get('car_name') or active.get('client') or active.get('passenger_name') or ''}".rstrip(" ·"),
@@ -1094,7 +1094,7 @@ class CareerJobs:
             car_model=car_model,
             game_clock=clock,
         )
-        rec = self.db.record_completed_contract(
+        history = dict(
             cargo=cargo,
             tier=str(active.get("tier") or jt),
             pickup_name=names[0],
@@ -1110,6 +1110,8 @@ class CareerJobs:
             car_model=car_model,
             game_clock=clock,
         )
+        # One transaction and once per job id: an error here is retried next tick, never paid twice.
+        tx, rec = self.db.settle_contract(active.get("id"), transaction=booking, record=history, clean_streak=new_streak)
         c = self.contracts
         c.active = None
         c.latest_live = None
