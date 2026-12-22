@@ -269,6 +269,18 @@
               </div>
               <span>Special Jobs</span>
             </button>
+
+            <button class="app-tile nav-item" data-open="nearby" data-idx="10">
+              <div class="app-icon ic-nearby">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="8.6" opacity="0.45"/>
+                  <circle cx="12" cy="12" r="4.8" fill="currentColor" fill-opacity="0.18"/>
+                  <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/>
+                  <circle cx="18.6" cy="6.6" r="1.9" fill="currentColor" stroke="none"/>
+                </svg>
+              </div>
+              <span>Nearby Jobs</span>
+            </button>
           </div>
 
           <!-- Home FM Radio Mini Player Bar -->
@@ -486,6 +498,7 @@
             <div class="ps-quick">
               <button class="ps-qbtn gas" id="ps-nearest-gas">⛽ Nearest Gas</button>
               <button class="ps-qbtn repair" id="ps-nearest-garage">🔧 Nearest Garage</button>
+              <button class="ps-qbtn ps-job-marks" id="ps-job-marks">● Open jobs: shown</button>
             </div>
             <div class="ps-legend">
               <span class="ps-leg"><i class="leg-ic gas">⛽</i>Gas</span>
@@ -714,6 +727,35 @@
             <div class="jobs-feed" id="gigs-feed">
               <div class="mini-empty">Looking for special jobs…</div>
             </div>
+          </div>
+        </section>
+
+        <!-- SCREEN: NEARBY JOBS (all open jobs of every app, js/phone/nearby_jobs.js) -->
+        <section class="screen" id="screen-nearby">
+          <div class="app-header">
+            <button class="back-btn" data-nav-action="back">‹</button>
+            <h1>Nearby Jobs</h1>
+            <span class="hdr-pill jobs-pill" id="nearby-count-pill">0 open</span>
+          </div>
+
+          <div class="job-lock-banner hidden" id="nearby-lock-banner">
+            <span class="jlb-msg" id="nearby-lock-msg"></span>
+            <button class="jlb-btn nav-item" data-open="garage">Garage ›</button>
+          </div>
+          <div class="job-lock-banner other-active hidden" id="nearby-other-banner">
+            <span class="jlb-msg" id="nearby-other-msg"></span>
+            <button class="jlb-btn nav-item" id="nearby-other-btn" data-open="jobs">Courier ›</button>
+          </div>
+
+          <div class="bank-tabs nb-sort" role="tablist">
+            <button class="btab nav-item active" data-nearby-sort="approach">Distance</button>
+            <button class="btab nav-item" data-nearby-sort="pay">Pay</button>
+            <button class="btab nav-item" data-nearby-sort="per_km">€/km</button>
+          </div>
+          <div class="nb-kinds" id="nearby-kinds"></div>
+          <div class="nb-nopos hidden" id="nearby-nopos">Position unknown: best paid jobs first.</div>
+          <div class="jobs-feed" id="nearby-feed">
+            <div class="mini-empty">No open jobs right now.</div>
           </div>
         </section>
 

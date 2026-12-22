@@ -25,6 +25,13 @@
     "Confirm? Streak lost": "Wirklich? Serie geht verloren",
     "1.0★ rating": "1,0★-Bewertung",
     "damage will be charged": "Schaden wird berechnet",
+    // --- Angebote mit Kontext, App "In der Nähe" (backend/nearby.py, js/phone/nearby_jobs.js) ---
+    "Nearby Jobs": "In der Nähe",
+    "Pay": "Lohn",
+    "Position unknown: best paid jobs first.": "Position unbekannt: bestbezahlte Aufträge zuerst.",
+    "No open jobs right now.": "Gerade keine offenen Aufträge.",
+    "Open jobs: shown": "Offene Aufträge: sichtbar",
+    "Open jobs: hidden": "Offene Aufträge: aus",
     // --- Sonderaufträge und Probefahrt (backend/career_jobs.py, Handy-App "Special Jobs") ---
     "Special Jobs": "Sonderaufträge",
     "Special Job": "Sonderauftrag",
@@ -1432,6 +1439,12 @@
   };
 
   const PATTERNS = [
+    // --- Angebote mit Kontext, App "In der Nähe" ---
+    ["{e} with approach", "{e} mit Anfahrt"],
+    ["Approach {n} km", "Anfahrt {n} km"],
+    ["Follow-up: {x} {n} m", "Anschluss: {x} {n} m"],
+    ["Limit {n}", "Frist {n}"],
+    ["{n} open", "{n} offen"],
     // --- Sonderaufträge und Probefahrt ---
     ["STEP {n}/{n2}", "SCHRITT {n}/{n2}"],
     ["Pick up {p}", "{p} abholen"],
