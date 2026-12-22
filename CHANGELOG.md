@@ -16,10 +16,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Pay uses the lower car tier multiplier of accepting and arriving, so accepting in a GT and driving in the starter car no longer pays GT rates.
 - While a dealer test drive is open, quests and rentals are refused as well. All accept buttons are disabled and a banner leads to the garage, also in Garage → Rentals.
 - Vehicle transfers: if the customer refuses the car at 30 damage or more, the damage is charged like a cancellation after the pickup (3 % of base pay per point, up to the base pay). Wrecking the car is no longer cheaper than cancelling.
+- Special jobs show the pay as "€520 (incl. 2×)". Roadside Assistance shows the time bonus on its own line, and the line follows your position: from less than 1 km away there is none.
 - Track rentals: a confirmed Nordschleife lap uses up a paid lap even if it is aborted (leaving the track, teleport, ending the exam, restarting EifelRP). With no laps left, the next lap is billed as overtime, including consecutive exam laps.
 
 ### Added
-- Built-in update: when a newer release of this edition exists, a small window at startup offers Update now, Later or Skip this version (browser-only and VR start ask in the console). The ZIP comes only from this project's GitHub releases and is checked against a published SHA-256 checksum. Save and old program files are backed up to `data/update/`, a failed update is rolled back. New setting Updates (OFF, Ask, Automatic) and start option `--no-update`. Git checkouts only get the notice. Releases before this one have to be updated by hand once.
+- Offers show pay per km (with your current car tier and clean streak, marked "incl. streak"), the approach from your position and a follow-up job that starts within 600 m of the destination.
+- New app Nearby Jobs: all open jobs of every app in one list, sorted by distance, pay or pay per km, with a filter for each kind. The map can mark the starting points of all open jobs (Places & Legend).
+- Pay breakdown for every finished job: tap an entry in History or open the payout in EifelBank. Payouts from before this version show the total only. The save format changes to schema 10.
+- Diagnostics page (Settings > Diagnostics): age of the last tick, last error, connected devices, version, save format and size, with a "Copy error report" button that strips user names, paths and the pairing token. If the server stops ticking for about 10 seconds, the cause is written to `data/eifelrp_errors.txt`.
+- Automatic save backups in `data/backups/`: once a day at the first start, before a career reset and before an update. The last five are kept. If the backup before a reset fails, nothing is reset.
+- Built-in update: when a newer release of this edition exists, a small window at startup offers Update now, Later or Skip this version (browser-only and VR start ask in the console). The ZIP comes only from this project's GitHub releases and is checked against a published SHA-256 checksum. The save is backed up to `data/backups/` and the old program files to `data/update/`, a failed update is rolled back. New setting Updates (OFF, Ask, Automatic) and start option `--no-update`. Git checkouts only get the notice. Releases before this one have to be updated by hand once.
 - Special Jobs app with four new job types: Roadside Assistance (timed, sometimes with towing), Test Run (three scored driving tasks on a loop), Vehicle Transfer (a dealer car from A to B, damage reduces pay, 30 damage fails the job) and Group Ride (two or three passengers, needs enough seats, paid per passenger). They count towards rank and clean streak.
 - Dealer test drive: any car you do not own, free for 5, 10 or 15 minutes of driving. The clock only runs while you drive it. Damage and overtime are charged, then a summary offers to buy the car.
 
@@ -44,7 +50,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The GPS trail shows the newest points again on long careers, and old quests stay unlocked after many messages.
 - Quest rewards, rentals (booking, refund, extra and overtime laps, fines, return), test drive fees and car sales are each saved in one step with their state, so an error or crash in between can no longer pay or charge twice or lose the money of a sold car.
 - Trail points older than the newest 20,000 per map are removed at start, so the save no longer grows without limit.
-- The save is backed up to `data/eifel_rpg.v<old version>.db` once before a database update. If the backup fails, the update is not started.
+- The save is backed up to `data/backups/` before a database update, and the newest copy of each old format is kept. If the backup fails, the update is not started. An existing `data/eifel_rpg.v8.db` stays where it is.
 - Damage in a car you just handed back is still not billed to you after restarting EifelRP, and a job that was already paid is no longer reported or counted again.
 - Place names stay untranslated in history, bank, fuel display and notifications. Cancelling after the pickup names the consequences before you confirm, for a transfer with the amount.
 - A phone with an outdated pairing link says to scan the QR code again and asks only every 10 s. The pairing token is removed from the address bar after loading.
