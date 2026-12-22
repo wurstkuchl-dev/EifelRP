@@ -24,6 +24,18 @@
     "Pair again: scan the QR code on the PC": "Neu koppeln: QR-Code am PC scannen",
     "Confirm? Streak lost": "Wirklich? Serie geht verloren",
     "1.0★ rating": "1,0★-Bewertung",
+    // --- Abrechnungsbeleg und Zeitbonus der Pannenhilfe (phone.js) ---
+    "Pay breakdown": "Abrechnung",
+    "Base pay": "Grundlohn",
+    "Time bonus": "Zeitbonus",
+    "Clean bonus": "Sauberkeitsbonus",
+    "Tip": "Trinkgeld",
+    "Performance bonus": "Leistungsbonus",
+    "Damage deduction": "Abzug Schaden",
+    "Bonuses already include the car class and regular guest extra.": "In den Boni sind Klassenfaktor und Stammgast-Zuschlag schon enthalten.",
+    "No breakdown was saved for this older payout, only the total.": "Für diese ältere Zahlung wurde keine Aufschlüsselung gespeichert, nur die Summe.",
+    "No time bonus: the breakdown is less than 1 km away.": "Kein Zeitbonus: Die Panne ist weniger als 1 km entfernt.",
+    "No time bonus: you were already close when you accepted.": "Kein Zeitbonus: Du warst beim Annehmen schon nah dran.",
     "damage will be charged": "Schaden wird berechnet",
     // --- Sonderaufträge und Probefahrt (backend/career_jobs.py, Handy-App "Special Jobs") ---
     "Special Jobs": "Sonderaufträge",
@@ -1432,6 +1444,12 @@
   };
 
   const PATTERNS = [
+    // --- Abrechnungsbeleg und Zeitbonus der Pannenhilfe ---
+    ["Regular guest +{n}%", "Stammgast +{n} %"],
+    ["Car class {n}× (on base pay)", "Klassenfaktor {n}× (auf Grundlohn)"],
+    ["{e} (incl. {n}×)", "{e} (inkl. {n}×)"],
+    ["Time bonus +{e} if you arrive in time", "Zeitbonus +{e}, wenn du pünktlich bist"],
+
     // --- Sonderaufträge und Probefahrt ---
     ["STEP {n}/{n2}", "SCHRITT {n}/{n2}"],
     ["Pick up {p}", "{p} abholen"],

@@ -36,6 +36,7 @@ from backend.contracts import (
     STOP_MIN_RADIUS_M,
     _extract_damage,
     _extract_horiz_g,
+    build_receipt,
     _poi_stop,
     _round10,
     cap_payout_mult,
@@ -653,8 +654,7 @@ class CareerJobs:
         if offer["job_type"] == "rescue":
             pos = self._car_pos(telemetry)
             if pos is not None:
-                r = self._road(pos[0], pos[1], float(stops[0]["x"]), float(stops[0]["z"]))
-                dist = r[0] if r is not None else math.hypot(pos[0] - stops[0]["x"], pos[1] - stops[0]["z"]) * 1.3
+                dist = self._approach_m(pos, stops[0])
             else:
                 dist = float(offer.get("approach_km") or 2.0) * 1000.0
             active["target_sec"] = int(round(dist / (RESCUE_AVG_KMH / 3.6) + RESCUE_BUFFER_SEC))
@@ -685,6 +685,25 @@ class CareerJobs:
         self.offers = [o for o in self.offers if o["id"] != offer["id"]]
         self._save_offers()
         return dict(active)
+
+    def _approach_m(self, pos: tuple[float, float], stop: dict[str, Any]) -> float:
+        """Road distance from the car to the breakdown, as used for the deadline."""
+        r = self._road(pos[0], pos[1], float(stop["x"]), float(stop["z"]))
+        return r[0] if r is not None else math.hypot(pos[0] - stop["x"], pos[1] - stop["z"]) * 1.3
+
+    def offers_for_phone(self, telemetry: dict[str, Any] | None) -> list[dict[str, Any]]:
+        """The board, with roadside offers marked whose time bonus would be dropped if accepted here and now."""
+        pos = self._car_pos(telemetry)
+        out = []
+        for offer in self.offers:
+            if offer.get("job_type") == "rescue":
+                stop = offer["stops"][0]
+                # A road is never shorter than the straight line, so far away needs no route.
+                near = pos is not None and math.hypot(pos[0] - stop["x"], pos[1] - stop["z"]) < RESCUE_MIN_APPROACH_M
+                dropped = bool(near and self._approach_m(pos, stop) < RESCUE_MIN_APPROACH_M)
+                offer = {**offer, "time_bonus_dropped": dropped}
+            out.append(offer)
+        return out
 
     def restore_offer(self, prev: dict[str, Any] | None) -> None:
         """Put a cancelled special job back on the board."""
@@ -1126,6 +1145,7 @@ class CareerJobs:
         elapsed = round(float(active.get("elapsed_sec", 0.0)), 1)
         stars = None
         time_bonus = 0.0
+        deduction = 0.0
         on_time = False
         tags: list[str] = []
         names = [str(s["name"]) for s in active["stops"]]
@@ -1206,6 +1226,10 @@ class CareerJobs:
             clean_bonus_eur=bonus,
             time_bonus_eur=time_bonus,
             total_eur=total,
+            receipt=build_receipt(
+                active, base=float(active["base_eur"]), time_bonus=time_bonus, clean_bonus=bonus, total=total,
+                streak_bonus=streak_bonus, streak_pct=streak_pct, deduction=deduction,
+            ),
             clean=clean,
             on_time=on_time,
             elapsed_sec=elapsed,
@@ -1592,7 +1616,7 @@ def install(app: Any) -> None:
 
     def snapshot_any() -> dict[str, Any]:
         snap = get_snapshot()
-        snap["career_offers"] = list(jobs.offers)
+        snap["career_offers"] = jobs.offers_for_phone(app.latest_telemetry)
         snap["career_refresh_remaining_sec"] = jobs.refresh_remaining_sec
         snap["career_refresh_cooldown_sec"] = int(REFRESH_COOLDOWN_SEC)
         snap["career_history"] = app.db.list_contract_history(limit=20, kind="career")

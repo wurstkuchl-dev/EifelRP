@@ -702,6 +702,87 @@ function formatSignedEur(val, forceDecimals = null) {
   return (n > 0 ? "+" : "") + formatEur(n, dec);
 }
 
+// --- Pay breakdown of a settled job (Bank and History) ---
+const RE_JOB_PAYOUT = /^(Job|Ride|NurbTaxi|Ring-Taxi|Rescue|Test Run|Transfer|Group Ride) ·/;
+const RECEIPT_MISSING = "No breakdown was saved for this older payout, only the total.";
+
+// [label, amount] lines of a saved receipt. A job without that part has no line.
+function receiptLines(rc, jobType) {
+  const rows = [];
+  const add = (label, val) => {
+    if (val != null) rows.push([label, Number(val)]);
+  };
+  add("Base pay", rc.base_eur);
+  add(`Regular guest +${rc.regular_pct}%`, rc.regular_eur);
+  add(`Car class ${rc.class_mult}× (on base pay)`, rc.class_eur);
+  add("Time bonus", rc.time_bonus_eur);
+  add(["ride", "passenger", "taxi", "group"].includes(jobType) ? "Tip" : jobType === "test" || jobType === "test_run" ? "Performance bonus" : "Clean bonus", rc.clean_bonus_eur);
+  add(`Streak +${rc.streak_pct}%`, rc.streak_eur);
+  if (rc.deduction_eur != null) add("Damage deduction", -Number(rc.deduction_eur));
+  return rows;
+}
+
+function receiptRow(label, value, cls = "") {
+  const r = document.createElement("div");
+  r.className = "gd-row";
+  const s = document.createElement("span");
+  s.textContent = label;
+  const st = document.createElement("strong");
+  if (cls) st.className = cls;
+  st.textContent = value;
+  r.append(s, st);
+  return r;
+}
+
+function receiptNote(text) {
+  const n = document.createElement("div");
+  n.className = "receipt-note";
+  n.textContent = text;
+  return n;
+}
+
+function receiptNodes(rc, jobType, total) {
+  if (!rc) return [receiptRow("Total", formatEur(total, 2), "pos"), receiptNote(RECEIPT_MISSING)];
+  const nodes = receiptLines(rc, jobType).map(([label, val]) => receiptRow(label, formatEur(val, 2), val < 0 ? "warn" : ""));
+  nodes.push(receiptRow("Total", formatEur(rc.total_eur, 2), "pos"));
+  // bonuses are booked with these extras already in them
+  if ((rc.class_eur || rc.regular_eur) && (rc.time_bonus_eur || rc.clean_bonus_eur)) {
+    nodes.push(receiptNote("Bonuses already include the car class and regular guest extra."));
+  }
+  return nodes;
+}
+
+function historyJobType(h) {
+  return String(h.tier || "").split(":")[0];
+}
+
+// Appends a History row that opens its pay breakdown underneath on tap.
+function appendHistoryRow(feed, row, h) {
+  if (!state.openReceipts) state.openReceipts = new Set();
+  const panel = document.createElement("div");
+  panel.className = "gd-rows receipt";
+  panel.append(...receiptNodes(h.receipt, historyJobType(h), h.total_eur));
+  const chev = document.createElement("span");
+  chev.className = "tx-chev";
+  const show = (open) => {
+    panel.classList.toggle("hidden", !open);
+    chev.textContent = open ? "⌄" : "›";
+    row.setAttribute("aria-expanded", String(open));
+  };
+  show(state.openReceipts.has(h.id));
+  row.classList.add("nav-item");
+  row.setAttribute("role", "button");
+  row.append(chev);
+  row.addEventListener("click", () => {
+    const open = panel.classList.contains("hidden");
+    state.openReceipts[open ? "add" : "delete"](h.id);
+    show(open);
+  });
+  feed.append(row, panel);
+}
+// Reached through state, so each History renderer also works on its own.
+state.historyRow = appendHistoryRow;
+
 function openBankDetail(item) {
   state.selectedBankItem = item || null;
   renderBankDetail();
@@ -820,6 +901,14 @@ function renderBankDetail() {
       if (jm[3]) addRow("Notes", jm[3].trim());
     } else if (detail) {
       addRow("Details", detail);
+    }
+    if (tx.receipt || RE_JOB_PAYOUT.test(String(tx.title || ""))) {
+      const jobType = info.label === "Passenger Ride" ? "ride" : info.label === "NurbTaxi Lap" ? "taxi"
+        : String(tx.title).startsWith("Group Ride ·") ? "group" : String(tx.title).startsWith("Test Run ·") ? "test" : "courier";
+      const head = document.createElement("div");
+      head.className = "receipt-head";
+      head.textContent = "Pay breakdown";
+      rowsEl.append(head, ...receiptNodes(tx.receipt, jobType, val));
     }
   } else if (kind === "exam") {
     addRow("Entry", info.place || "Lap Entry");
@@ -3866,7 +3955,7 @@ function renderTaxi() {
         amt.className = "tx-amt pos";
         amt.textContent = `+${formatEur(h.total_eur, 0)}`;
         row.append(badge, body, amt);
-        feed.appendChild(row);
+        state.historyRow ? state.historyRow(feed, row, h) : feed.appendChild(row);
       }
     }
     if (laps.length) {
@@ -4338,7 +4427,7 @@ function renderContracts() {
       amt.className = "tx-amt pos";
       amt.textContent = `+${formatEur(h.total_eur, 0)}`;
       row.append(badge, body, amt);
-      feed.appendChild(row);
+      state.historyRow ? state.historyRow(feed, row, h) : feed.appendChild(row);
     }
     renderRides();
     renderContractLive();
@@ -4510,7 +4599,9 @@ function buildGigCard(o, { pMult, allowed, busy }) {
   const pay = document.createElement("span");
   pay.className = "jc-pay";
   pay.textContent = formatEur(scale(o.base_eur), 0);
-  const bonusSum = scale(o.clean_bonus_eur) + scale(o.time_bonus_eur);
+  // Roadside: the time bonus gets its own line below, so it is not part of this sum.
+  const isRescue = o.job_type === "rescue";
+  const bonusSum = scale(o.clean_bonus_eur) + (isRescue ? 0 : scale(o.time_bonus_eur));
   const bonus = document.createElement("span");
   bonus.className = "jc-bonus";
   bonus.textContent = bonusSum > 0 ? `+${formatEur(bonusSum, 0)}` : "";
@@ -4574,6 +4665,14 @@ function buildGigCard(o, { pMult, allowed, busy }) {
 
   btn.append(top, cargo, stopsEl);
   if (req.childNodes.length) btn.appendChild(req);
+  if (isRescue && Number(o.time_bonus_eur || 0) > 0) {
+    const tb = document.createElement("div");
+    tb.className = `jc-timebonus${o.time_bonus_dropped ? " dropped" : ""}`;
+    tb.textContent = o.time_bonus_dropped
+      ? "No time bonus: the breakdown is less than 1 km away."
+      : `Time bonus +${formatEur(scale(o.time_bonus_eur), 0)} if you arrive in time`;
+    btn.appendChild(tb);
+  }
   if (brief.textContent) btn.appendChild(brief);
   btn.appendChild(foot);
   btn.addEventListener("click", () => acceptContractOffer(o.id, "career"));
@@ -4600,8 +4699,13 @@ function renderGigs() {
     const mult = Number(activeGig.payout_mult || 1);
     const useMult = !activeGig.payout_mult_fixed && mult > 1;
     const base = Number(activeGig.base_eur || 0);
-    document.getElementById("ga-pay").textContent = useMult ? `${formatEur(base, 0)} · ${mult}×` : formatEur(base, 0);
-    document.getElementById("ga-hint").textContent = activeGig.brief || "";
+    document.getElementById("ga-pay").textContent = useMult ? `${formatEur(base, 0)} (incl. ${mult}×)` : formatEur(base, 0);
+    const hintEl = document.getElementById("ga-hint");
+    hintEl.textContent = activeGig.brief || "";
+    // accepted right next to the breakdown: there is no deadline and no time bonus
+    if (activeGig.job_type === "rescue" && !activeGig.target_sec && !Number(activeGig.time_bonus_eur || 0)) {
+      hintEl.append(" ", "No time bonus: you were already close when you accepted.");
+    }
     renderGigsLive();
     return;
   }
@@ -4652,7 +4756,7 @@ function renderGigs() {
       amt.className = "tx-amt pos";
       amt.textContent = `+${formatEur(h.total_eur, 0)}`;
       row.append(badge, body, amt);
-      feed.appendChild(row);
+      state.historyRow ? state.historyRow(feed, row, h) : feed.appendChild(row);
     }
     return;
   }
@@ -5401,7 +5505,7 @@ function renderRides() {
       amt.className = "tx-amt pos";
       amt.textContent = `+${formatEur(h.total_eur, 0)}`;
       row.append(badge, body, amt);
-      feed.appendChild(row);
+      state.historyRow ? state.historyRow(feed, row, h) : feed.appendChild(row);
     }
     return;
   }

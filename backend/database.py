@@ -99,7 +99,7 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 class _Connection(sqlite3.Connection):
@@ -433,6 +433,14 @@ class EifelDatabase:
         if "job_id" not in hist_cols:
             cur.execute("ALTER TABLE contract_history ADD COLUMN job_id TEXT")
         cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_contract_history_job ON contract_history(job_id)")
+
+        # v9 -> v10 migration: pay breakdown of a settled job and the booking it belongs to.
+        # Older rows stay empty: the app then shows their total only.
+        if "receipt" not in hist_cols:
+            cur.execute("ALTER TABLE contract_history ADD COLUMN receipt TEXT")
+        if "tx_id" not in hist_cols:
+            cur.execute("ALTER TABLE contract_history ADD COLUMN tx_id INTEGER")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_contract_history_tx ON contract_history(tx_id)")
 
         start_bal = float(DEFAULT_ECONOMY_CONFIG["starting_balance"])
         cur.execute(
@@ -1093,7 +1101,25 @@ class EifelDatabase:
             "SELECT * FROM transactions ORDER BY id DESC LIMIT ?",
             (max(1, min(200, int(limit))),),
         ).fetchall()
-        return [self._row_to_transaction(r) for r in rows]
+        out = [self._row_to_transaction(r) for r in rows]
+        if out:  # job payouts carry the pay breakdown saved with their history entry
+            found = self._conn.execute(
+                "SELECT tx_id, receipt FROM contract_history WHERE tx_id >= ? AND receipt IS NOT NULL",
+                (min(t["id"] for t in out),),
+            ).fetchall()
+            receipts = {int(r["tx_id"]): self._parse_receipt(r["receipt"]) for r in found}
+            for t in out:
+                if receipts.get(t["id"]):
+                    t["receipt"] = receipts[t["id"]]
+        return out
+
+    @staticmethod
+    def _parse_receipt(raw: Any) -> dict[str, Any] | None:
+        try:
+            data = json.loads(raw) if raw else None
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
 
     def list_tickets(self, limit: int = 30) -> list[dict[str, Any]]:
         rows = self._conn.execute(
@@ -1484,6 +1510,7 @@ class EifelDatabase:
             "car_model": str(row["car_model"]),
             "game_clock": str(row["game_clock"]),
             "completed_at": str(row["completed_at"]),
+            "receipt": EifelDatabase._parse_receipt(row["receipt"]),
         }
 
     def record_completed_contract(
@@ -1504,6 +1531,8 @@ class EifelDatabase:
         car_model: str = "",
         game_clock: str = "",
         job_id: str | None = None,
+        receipt: dict[str, Any] | None = None,
+        tx_id: int | None = None,
     ) -> dict[str, Any]:
         now = _utc_now()
         cur = self._conn.execute(
@@ -1511,9 +1540,9 @@ class EifelDatabase:
             INSERT INTO contract_history (
                 cargo, tier, pickup_name, dropoff_name, distance_km,
                 base_eur, clean_bonus_eur, time_bonus_eur, total_eur,
-                clean, on_time, elapsed_sec, car_model, game_clock, completed_at, job_id
+                clean, on_time, elapsed_sec, car_model, game_clock, completed_at, job_id, receipt, tx_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 cargo.strip(),
@@ -1532,6 +1561,8 @@ class EifelDatabase:
                 game_clock.strip(),
                 now,
                 job_id or None,
+                json.dumps(receipt) if receipt else None,
+                tx_id,
             ),
         )
         self._conn.execute("DELETE FROM meta WHERE key = 'active_contract'")
@@ -1563,7 +1594,10 @@ class EifelDatabase:
         if clean_streak is not None:
             self.set_clean_streak(clean_streak)
         tx = self.record_transaction(**transaction)
-        return tx, self.record_completed_contract(**record, job_id=jid)
+        rec = self.record_completed_contract(**record, job_id=jid, tx_id=tx["id"])
+        if rec["receipt"]:
+            tx["receipt"] = rec["receipt"]
+        return tx, rec
 
     @staticmethod
     def _contract_kind_where(kind: str) -> str:

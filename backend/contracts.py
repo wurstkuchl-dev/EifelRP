@@ -411,6 +411,52 @@ def cancel_counts_as_failure(active: dict[str, Any] | None) -> bool:
     )
 
 
+def build_receipt(
+    active: dict[str, Any],
+    *,
+    base: float,
+    time_bonus: float,
+    clean_bonus: float,
+    total: float,
+    streak_bonus: float = 0.0,
+    streak_pct: int = 0,
+    deduction: float = 0.0,
+) -> dict[str, Any]:
+    """Split a settled job into the lines of its pay breakdown. Changes no amount.
+
+    `base` is the booked base pay before deductions, car tier and regular guest extra included.
+    Lines a job does not have are left out: base + regular + class + time + clean + streak - deduction == total.
+    """
+    out: dict[str, Any] = {}
+    offer = active.get("_offer_backup") or {}
+    list_base = float(base)
+    mult = float(active.get("payout_mult") or 1.0)
+    offer_base = float(offer.get("base_eur") or 0.0)
+    if mult > 1.0 and offer_base > 0.0 and not active.get("payout_mult_fixed"):
+        out["class_mult"] = round(mult, 2)
+        out["class_eur"] = round(list_base - offer_base, 2)
+        list_base = offer_base
+    pct = int(active.get("guest_bonus_pct") or 0)
+    if pct > 0:
+        # Base pay is a multiple of 10 before the extra, so this gets it back exactly.
+        plain = _round10(list_base * 100.0 / (100 + pct))
+        out["regular_pct"] = pct
+        out["regular_eur"] = round(list_base - plain, 2)
+        list_base = plain
+    out["base_eur"] = round(list_base, 2)
+    if time_bonus > 0 or float(active.get("time_bonus_eur") or 0.0) > 0:
+        out["time_bonus_eur"] = round(time_bonus, 2)
+    if clean_bonus > 0 or float(active.get("clean_bonus_eur") or 0.0) > 0:
+        out["clean_bonus_eur"] = round(clean_bonus, 2)
+    if streak_bonus > 0:
+        out["streak_pct"] = int(streak_pct)
+        out["streak_eur"] = round(streak_bonus, 2)
+    if deduction > 0:
+        out["deduction_eur"] = round(deduction, 2)
+    out["total_eur"] = round(total, 2)
+    return out
+
+
 def cap_payout_mult(active: dict[str, Any], current_mult: float) -> None:
     """Pay the lower car tier multiplier of accepting and arriving. Transfers have a fixed price."""
     have = float(active.get("payout_mult") or 1.0)
@@ -1871,6 +1917,9 @@ class ContractEngine:
                             clean_bonus_eur=clean_bonus,
                             time_bonus_eur=time_bonus,
                             total_eur=total_eur,
+                            receipt=build_receipt(
+                                active, base=base_eur, time_bonus=time_bonus, clean_bonus=clean_bonus, total=total_eur
+                            ),
                             clean=clean,
                             on_time=on_time,
                             elapsed_sec=btg,
@@ -1922,6 +1971,10 @@ class ContractEngine:
                             clean_bonus_eur=clean_bonus,
                             time_bonus_eur=time_bonus,
                             total_eur=total_eur,
+                            receipt=build_receipt(
+                                active, base=base_eur, time_bonus=time_bonus, clean_bonus=clean_bonus,
+                                total=total_eur, streak_bonus=streak_bonus, streak_pct=streak_pct,
+                            ),
                             clean=clean,
                             on_time=on_time,
                             elapsed_sec=elapsed,
@@ -1967,6 +2020,10 @@ class ContractEngine:
                             clean_bonus_eur=clean_bonus,
                             time_bonus_eur=time_bonus,
                             total_eur=total_eur,
+                            receipt=build_receipt(
+                                active, base=base_eur, time_bonus=time_bonus, clean_bonus=clean_bonus,
+                                total=total_eur, streak_bonus=streak_bonus, streak_pct=streak_pct,
+                            ),
                             clean=clean,
                             on_time=on_time,
                             elapsed_sec=elapsed,
