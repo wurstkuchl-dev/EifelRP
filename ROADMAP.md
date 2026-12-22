@@ -23,7 +23,6 @@
 
 ## `v0.4.0` — EifelBank, Real Estate & Living Eifel
 - [ ] **Car Financing (EifelBank):** Buy dream cars on installments (activity/km-based payments so you're never punished for taking a break IRL)
-- [ ] **Dynamic Insurance:** Recurring coverage tied to your driving record, speeding tickets, and wrecks (safe-driver discounts vs. high-risk premiums)
 - [ ] **Purchasable Properties & Personal Garages:** Buy homes and private garages across Nürburg, Adenau, Meuspath, and surrounding Eifel villages
 - [ ] **More Everyday Jobs & Multi-Stop Tours:** Local town deliveries, errands, food runs, strict timed runs, and multi-stop scenic passenger tours
 - [ ] **Customizable Driver Profile & Expanded Social Texts:** Driver name/bio, richer location-based texts from Eifel contacts & car clubs, plus an opt-in **Lifestyle / Needs Mode** (strictly optional toggle, non-intrusive immersion cues)

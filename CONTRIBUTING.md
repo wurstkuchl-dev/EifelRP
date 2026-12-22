@@ -42,12 +42,12 @@ To find missing German texts, open the phone in a browser, click through the scr
 | File | Task |
 | :--- | :--- |
 | `backend/extras.py` | Version, language and switches |
-| `backend/driving_record.py` | Regular guests and insurance, all values are at the top |
+| `backend/driving_record.py` | Regular guests, all values are at the top |
 | `backend/console_de.py` | German console messages |
 | `backend/update_check.py` | Notice about new releases |
 | `backend/single_instance.py` | Prevents a second EifelRP |
 | `backend/webview_fit.py` | Fix for Windows display scaling |
-| `frontend/js/extras.js` | Extra settings and the insurance card |
+| `frontend/js/extras.js` | Extra settings |
 | `frontend/js/lang_de.js` | German interface |
 | `frontend/vr.html`, `frontend/js/vr_mode.js` | View for VR |
 | `start_vr.bat`, `tools/openkneeboard_setup.py` | VR start and setup |

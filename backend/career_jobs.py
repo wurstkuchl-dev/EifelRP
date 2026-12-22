@@ -1464,17 +1464,6 @@ def install(app: Any) -> None:
     contracts.note_blitzer_ticket = note_ticket_any
     contracts.reset_all = reset_any
 
-    # Insurance: the customer's car of a transfer and the dealer's test drive car are not yours.
-    insurance = getattr(app, "insurance", None)
-    if insurance is not None:
-        rental_active = insurance._rental_active
-
-        def foreign_or_rental(telemetry: dict[str, Any]) -> bool:
-            model = str((telemetry.get("driver") or {}).get("car_model") or "")
-            return rental_active(telemetry) or jobs.is_foreign_car(model) or trial.is_trial_car(model)
-
-        insurance._rental_active = foreign_or_rental
-
     # Repairs: damage to these cars is settled by the job or the test drive, not billed again.
     economy = getattr(app, "economy", None)
     if economy is not None:

@@ -1,5 +1,5 @@
 """
-EifelRP Career Edition - your driving counts: regular guests and insurance (not part of upstream EifelRP).
+EifelRP Career Edition - your driving counts: regular guests (not part of upstream EifelRP).
 
 install(app) is called with one line at the end of EifelCompanionApp.__init__ (server.py) and hooks
 into the finished objects, so the upstream files stay almost untouched. Texts are English like in
@@ -9,18 +9,12 @@ Regular guests: derived entirely from contract_history, nothing is stored separa
   Happy guests return more often and pay more, from level 2 on they book a long route.
   Unhappy guests only book again after BLOCK_JOBS more jobs.
 
-Insurance: state is stored in meta.versicherung. The premium is due every PERIOD_KM kilometres.
-  Without an accident the class then goes up by one, every accident costs ACCIDENT_STEPS classes at once.
-
-Both can be switched off under Settings (backend/extras.py).
+Can be switched off under Settings (backend/extras.py).
 """
 
 from __future__ import annotations
 
-from collections import deque
-import json
 import re
-import time
 from typing import Any
 
 from backend import extras
@@ -33,20 +27,6 @@ BLOCK_JOBS = 5  # jobs to finish before they book again
 MAX_LEVEL = 3
 BONUS_PER_LEVEL_PCT = 10
 
-# --- Insurance ---
-PERIOD_KM = 25.0
-PREMIUM_EUR = {"starter": 300.0, "street": 450.0, "sport": 650.0, "super": 900.0, "gt": 1250.0}
-CLASSES: tuple[tuple[str, int], ...] = (  # (name, percent of base premium), worst first
-    ("M2", 250), ("M1", 200), ("SF 0", 150), ("SF 1", 100), ("SF 2", 85),
-    ("SF 3", 70), ("SF 4", 60), ("SF 5", 50), ("SF 6", 40),
-)
-START_CLASS = 3  # SF 1
-ACCIDENT_STEPS = 1
-ACCIDENT_DMG = 40.0  # this much new damage ...
-ACCIDENT_WINDOW_SEC = 5.0  # ... within this time is an accident
-ACCIDENT_COOLDOWN_SEC = 20.0  # later hits belong to the same accident
-
-META_KEY = "versicherung"
 _RIDE_RE = re.compile(r"^(.+) · (\d(?:\.\d)?)★$")
 
 
@@ -167,179 +147,10 @@ class RegularGuests:
         return events
 
 
-class Insurance:
-    """Mandatory insurance: due by distance, price depends on driving record and car tier."""
-
-    def __init__(self, db: Any, garage: Any, rentals: Any = None) -> None:
-        self.db = db
-        self.garage = garage
-        self.rentals = rentals
-        self.in_rental = False  # rental cars have their own deductible, so no premium and no accidents
-        self.reset_detector()
-        self._session: Any = None
-        self._load()
-
-    def reset_detector(self) -> None:
-        self._ref: float | None = None
-        self._hits: deque[tuple[float, float]] = deque()
-        self._last_hit = -1e9
-        self._in_accident = False
-
-    def _load(self) -> None:
-        self.state = {"cls": START_CLASS, "km": 0.0, "clean": True, "accidents": 0, "paid": 0.0}
-        row = self.db._conn.execute("SELECT value FROM meta WHERE key = ?", (META_KEY,)).fetchone()
-        if row:
-            try:
-                saved = json.loads(row["value"])
-                self.state.update({k: type(v)(saved[k]) for k, v in self.state.items() if k in saved})
-            except (TypeError, ValueError):
-                pass
-        self.state["cls"] = max(0, min(len(CLASSES) - 1, self.state["cls"]))
-
-    def _save(self) -> None:
-        self.db._conn.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (META_KEY, json.dumps(self.state))
-        )
-        self.db._conn.commit()
-
-    def reset(self) -> None:
-        self.db._conn.execute("DELETE FROM meta WHERE key = ?", (META_KEY,))
-        self.db._conn.commit()
-        self.reset_detector()
-        self._load()
-
-    def _tier(self) -> str:
-        tier = str((self.garage.latest_current or {}).get("tier") or "starter")
-        return tier if tier in PREMIUM_EUR else "starter"
-
-    def premium(self) -> float:
-        return _round10(PREMIUM_EUR[self._tier()] * CLASSES[self.state["cls"]][1] / 100.0)
-
-    def snapshot(self) -> dict[str, Any]:
-        name, pct = CLASSES[self.state["cls"]]
-        return {
-            "enabled": extras.settings["insurance"],
-            "class": name,
-            "class_index": self.state["cls"],
-            "class_count": len(CLASSES),
-            "percent": pct,
-            "premium_eur": self.premium(),
-            "km_left": round(max(0.0, PERIOD_KM - self.state["km"]), 1),
-            "period_km": PERIOD_KM,
-            "clean": self.state["clean"],
-            "accidents": self.state["accidents"],
-            "paid_eur": round(self.state["paid"], 2),
-        }
-
-    def _rental_active(self, telemetry: dict[str, Any]) -> bool:
-        lookup = getattr(self.rentals, "is_model_active_rental", None)
-        if lookup is None:
-            return False
-        act = lookup(str((telemetry.get("driver") or {}).get("car_model") or ""))
-        return bool(act and act.get("status") == "active")
-
-    def add_km(self, km: float) -> None:
-        if not extras.settings["insurance"] or self.in_rental:
-            return
-        self.state["km"] += max(0.0, float(km))
-        self._save()
-
-    def update(self, telemetry: dict[str, Any], economy: Any, now: float) -> list[dict[str, Any]]:
-        """Call after economy.update. Returns events ready for the phone."""
-        events: list[dict[str, Any]] = []
-        if not extras.settings["insurance"]:
-            return events
-        if int(telemetry.get("status_code", 0)) != 2 or telemetry.get("physics_valid", True) is False:
-            return events
-        if economy._session_key is None:
-            return events
-        if economy._session_key != self._session:
-            self._session = economy._session_key
-            self.reset_detector()
-        damage = float(economy.latest_status.get("total_damage") or 0.0)
-        self.in_rental = self._rental_active(telemetry)
-        if self.in_rental:
-            self._ref = None  # start fresh once the rental is over
-            return events
-        if self._ref is None or now < economy._grace_until:
-            self._ref = damage
-        elif self._accident(damage, now):
-            events.append(self._report_accident())
-        if self.state["km"] >= PERIOD_KM:
-            events.append(self._settle(telemetry))
-        return events
-
-    def _accident(self, damage: float, now: float) -> bool:
-        added, self._ref = damage - float(self._ref or 0.0), damage
-        if self._in_accident and now - self._last_hit > ACCIDENT_COOLDOWN_SEC:
-            self._in_accident = False
-        if added <= 0.0:
-            return False
-        self._last_hit = now
-        if self._in_accident:
-            return False
-        self._hits.append((now, added))
-        while self._hits and now - self._hits[0][0] > ACCIDENT_WINDOW_SEC:
-            self._hits.popleft()
-        if sum(h[1] for h in self._hits) < ACCIDENT_DMG:
-            return False
-        self._hits.clear()
-        self._in_accident = True
-        return True
-
-    def _report_accident(self) -> dict[str, Any]:
-        old = CLASSES[self.state["cls"]][0]
-        self.state["cls"] = max(0, self.state["cls"] - ACCIDENT_STEPS)
-        self.state["clean"] = False
-        self.state["accidents"] += 1
-        self._save()
-        return {
-            "kind": "insurance_accident",
-            "title": f"Accident · {old} → {CLASSES[self.state['cls']][0]}",
-            "message": f"Insurance now €{self.premium():.0f} per {PERIOD_KM:.0f} km",
-            "icon": "🛡",
-            "variant": "default",
-        }
-
-    def _settle(self, telemetry: dict[str, Any]) -> dict[str, Any]:
-        cost, (name, pct), clean = self.premium(), CLASSES[self.state["cls"]], self.state["clean"]
-        tx = self.db.record_transaction(
-            kind="insurance",
-            amount=-cost,
-            title=f"Insurance · {name}",
-            detail=f"{PERIOD_KM:.0f} km · {pct}% · {'accident-free' if clean else 'with accident'}",
-            car_model=str((telemetry.get("driver") or {}).get("car_model") or ""),
-            game_clock=str((telemetry.get("clock") or {}).get("formatted") or ""),
-        )
-        if clean:
-            self.state["cls"] = min(len(CLASSES) - 1, self.state["cls"] + 1)
-        self.state["km"] = max(0.0, self.state["km"] - PERIOD_KM)
-        self.state["clean"] = True
-        self.state["paid"] += cost
-        self._save()
-        new = CLASSES[self.state["cls"]][0]
-        return {
-            "kind": "insurance",
-            "amount": -cost,
-            "title": f"Insurance Paid · -€{cost:.0f}",
-            "message": f"Accident-free, class now {new}" if clean else f"Accident on record, class stays {new}",
-            "icon": "🛡",
-            "variant": "default",
-            "transaction": tx,
-        }
-
-
-WELCOME = (
-    f"New rule on Eifel roads: every car needs insurance. Your premium is due every {PERIOD_KM:.0f} km. "
-    "Stay accident-free and it drops, crash and it climbs. Your class is in EifelBank."
-)
-
-
 def install(app: Any) -> None:
-    db, economy, contracts, messages = app.db, app.economy, app.contracts, app.messages
+    db, contracts, messages = app.db, app.contracts, app.messages
     guests = RegularGuests(db, contracts)
-    insurance = Insurance(db, app.garage, getattr(app, "rentals", None))
-    app.guests, app.insurance = guests, insurance
+    app.guests = guests
 
     # Post-process new passenger offers
     gen_all, gen_one = contracts.generate_ride_offers, contracts.replace_single_ride_offer
@@ -358,50 +169,20 @@ def install(app: Any) -> None:
     contracts.replace_single_ride_offer = replace_single_ride_offer
     guests.apply()  # offers restored from the save game
 
-    # Accidents, distance and premiums
-    eco_update, add_clean_km, reset_economy = economy.update, db.add_clean_km, db.reset_economy
-
-    def update(telemetry: Any, pois: Any, *, now: float | None = None, **kw: Any) -> Any:
-        ts = time.monotonic() if now is None else float(now)
-        events, status = eco_update(telemetry, pois, now=ts, **kw)
-        return events + insurance.update(telemetry, economy, ts), status
-
-    def add_km(delta_km: float) -> None:
-        add_clean_km(delta_km)
-        insurance.add_km(delta_km)
-
-    def reset() -> Any:
-        snapshot = reset_economy()
-        insurance.reset()
-        return snapshot
-
-    economy.update, db.add_clean_km, db.reset_economy = update, add_km, reset
-
-    # Messages from Elena and Marco
+    # Messages from Elena
     sync = messages.sync_milestones
 
     def sync_milestones(*, game_clock: str = "", **kw: Any) -> list[dict[str, Any]]:
         events = sync(game_clock=game_clock, **kw)
-        if extras.settings["insurance"]:
-            ev = messages._emit_msg(
-                msg_key="insurance_welcome", contact_id="marco", body=WELCOME, game_clock=game_clock
-            )
-            events = events + ([ev] if ev else [])
         return events + guests.new_messages(messages, game_clock)
 
     messages.sync_milestones = sync_milestones
     messages.sync_milestones(current_car_tier=str((app.garage.latest_current or {}).get("tier") or "starter"))
 
-    async def api_insurance(_req: Any, _params: dict[str, str]) -> tuple[int, Any]:
-        return 200, insurance.snapshot()
-
     async def on_extras_changed(changed: set[str]) -> None:
-        insurance.reset_detector()
         if "regular_guests" in changed:  # new offers, so bonuses appear or disappear right away
             contracts.ride_offers = []
             await app._refresh_offers_background(only_if_empty=True, kind="passenger")
-        if changed & {"regular_guests", "insurance"}:
             await app._sync_and_broadcast_messages()
 
     app.on_extras_changed = on_extras_changed
-    app.server.add_route("GET", "/api/insurance", api_insurance)

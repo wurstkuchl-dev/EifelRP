@@ -14,6 +14,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Special Jobs app with four new job types: Roadside Assistance (timed, sometimes with towing), Test Run (three scored driving tasks on a loop), Vehicle Transfer (a dealer car from A to B, damage reduces pay, 30 damage fails the job) and Group Ride (two or three passengers, needs enough seats, paid per passenger). They count towards rank and clean streak.
 - Dealer test drive: any car you do not own, free for 5, 10 or 15 minutes of driving. The clock only runs while you drive it. Damage and overtime are charged, then a summary offers to buy the car.
 
+### Removed
+- Car insurance, including its switch in Settings and the card in EifelBank. It had little effect on the economy for a lot of complexity. Old saves keep working: past premiums stay in the bank history, no new ones are charged.
+
 ### Fixed
 - Map, phone and speed display no longer freeze for good after an error in the telemetry loop. One failing step used to stop the stream silently until a restart. The loop now keeps running and writes the error to `data/eifelrp_errors.txt`.
 - German interface: "Pick up at …" on courier jobs is translated as "Abholen: …" again, and the tow stop of a roadside job reads "Bring … zur Werkstatt".
