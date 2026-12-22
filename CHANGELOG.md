@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Track rentals: a confirmed Nordschleife lap uses up a paid lap even if it is aborted (leaving the track, teleport, ending the exam, restarting EifelRP). With no laps left, the next lap is billed as overtime, including consecutive exam laps.
 
 ### Added
+- Tours in the Courier app (badge "Tour · 3 stops"): one pickup, then two or three deliveries. The second one pays 15 % more, the third 30 %. Every delivery is paid at once and has its own deadline. Clean bonus, time bonus and streak come once with the last delivery, for the whole tour, and the tour counts as one job. Cancelling on the way keeps the paid deliveries and costs the streak. "↻ New" in the Courier app also rolls a new tour.
 - Offers show pay per km (with your current car tier and clean streak, marked "incl. streak"), the approach from your position and a follow-up job that starts within 600 m of the destination.
 - New app Nearby Jobs: all open jobs of every app in one list, sorted by distance, pay or pay per km, with a filter for each kind. It is the first app on the home screen. The map can mark the starting points of all open jobs (Places & Legend).
 - Pay breakdown for every finished job: tap an entry in History or open the payout in EifelBank. Payouts from before this version show the total only. The save format changes to schema 10.

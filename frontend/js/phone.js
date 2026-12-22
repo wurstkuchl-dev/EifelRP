@@ -78,6 +78,9 @@ if (typeof CanvasRenderingContext2D !== "undefined" && !CanvasRenderingContext2D
 // Special Jobs (backend/career_jobs.py): multi-stop jobs shown in the "gigs" app.
 const CAREER_TYPES = new Set(["rescue", "test_run", "transfer", "group"]);
 const isCareerType = (t) => CAREER_TYPES.has(t);
+// Tour: courier job with several deliveries. Lives in the Courier app, its stops work like those of a special job.
+const isTourType = (t) => t === "chain";
+const hasStopList = (t) => isCareerType(t) || isTourType(t);
 
 const state = {
   wsConnected: false,
@@ -178,6 +181,7 @@ const state = {
   contracts: {
     offers: [],
     career_offers: [],
+    chain_offers: [],
     career_refresh_remaining_sec: 0,
     career_history: [],
     career_stats: { completed: 0, earned: 0, total_km: 0, clean_count: 0 },
@@ -429,7 +433,7 @@ function showNotif(title, message, icon = "★", durationMs = 3100, variant = "d
 function placeNames() {
   const c = state.contracts || {};
   const aq = state.messages?.active_quest;
-  const jobs = [c.active, ...(c.offers || []), ...(c.ride_offers || []), ...(c.taxi_offers || []), ...(c.career_offers || [])];
+  const jobs = [c.active, ...(c.offers || []), ...(c.ride_offers || []), ...(c.taxi_offers || []), ...(c.career_offers || []), ...(c.chain_offers || [])];
   return [
     ...(state.pois || []).flatMap((p) => [p.name, displayPoiName(p)]),
     ...jobs.flatMap((j) => [j?.pickup, j?.dropoff, ...(j?.stops || [])].map((s) => s?.name)),
@@ -629,7 +633,7 @@ function summarizeTransaction(tx) {
     place = subj || "Lap Entry";
     kicker = "EXAM ENTRY FEE";
   } else if (kind === "income") {
-    if (rawTitle.startsWith("Job ·")) {
+    if (rawTitle.startsWith("Job ·") || rawTitle.startsWith("Tour ·")) {
       label = "Courier Payout";
       kicker = "COURIER PAYOUT";
     } else if (rawTitle.startsWith("Ride ·")) {
@@ -715,7 +719,7 @@ function formatSignedEur(val, forceDecimals = null) {
 }
 
 // --- Pay breakdown of a settled job (Bank and History) ---
-const RE_JOB_PAYOUT = /^(Job|Ride|NurbTaxi|Ring-Taxi|Rescue|Test Run|Transfer|Group Ride) ·/;
+const RE_JOB_PAYOUT = /^(Job|Tour|Ride|NurbTaxi|Ring-Taxi|Rescue|Test Run|Transfer|Group Ride) ·/;
 const RECEIPT_MISSING = "No breakdown was saved for this payout, only the total.";
 
 // [label, amount] lines of a saved receipt. A job without that part has no line.
@@ -725,6 +729,7 @@ function receiptLines(rc, jobType) {
     if (val != null) rows.push([label, Number(val)]);
   };
   add("Base pay", rc.base_eur);
+  add(`Stop surcharge +${rc.stop_pct}%`, rc.stop_eur);
   add(`Regular guest +${rc.regular_pct}%`, rc.regular_eur);
   add(`Car class ${rc.class_mult}×`, rc.class_eur);
   add("Time bonus", rc.time_bonus_eur);
@@ -757,7 +762,12 @@ function receiptNodes(rc, jobType, total) {
   if (!rc) return [receiptRow("Total", formatEur(total, 2), "pos"), receiptNote(RECEIPT_MISSING)];
   const nodes = receiptLines(rc, jobType).map(([label, val]) => receiptRow(label, formatEur(val, 2), val < 0 ? "warn" : ""));
   nodes.push(receiptRow("Total", formatEur(rc.total_eur, 2), "pos"));
-  if (rc.regular_eur || rc.class_eur || rc.streak_eur) {
+  if (rc.tour_total_eur != null) {
+    nodes.push(receiptNote("Bonuses and streak count for all deliveries of the tour and are paid with the last one."));
+    nodes.push(receiptNote(`Whole tour ${formatEur(rc.tour_total_eur, 2)}`));
+  } else if (jobType === "chain") {
+    nodes.push(receiptNote("One delivery of a tour. Bonuses come with the last one."));
+  } else if (rc.regular_eur || rc.class_eur || rc.streak_eur) {
     nodes.push(receiptNote("Regular guest, then car class, then streak, each on the result so far without bonuses, rounded to €10."));
   }
   // bonuses are booked with these extras already in them
@@ -919,7 +929,8 @@ function renderBankDetail() {
     }
     if (tx.receipt || RE_JOB_PAYOUT.test(String(tx.title || ""))) {
       const jobType = info.label === "Passenger Ride" ? "ride" : info.label === "NurbTaxi Lap" ? "taxi"
-        : String(tx.title).startsWith("Group Ride ·") ? "group" : String(tx.title).startsWith("Test Run ·") ? "test" : "courier";
+        : String(tx.title).startsWith("Group Ride ·") ? "group" : String(tx.title).startsWith("Test Run ·") ? "test"
+        : String(tx.title).startsWith("Tour ·") ? "chain" : "courier";
       const head = document.createElement("div");
       head.className = "receipt-head";
       head.textContent = "Pay breakdown";
@@ -3071,7 +3082,7 @@ function updateTripDock(distM, car) {
   const isJobWp = Boolean(wp.jobKey);
   const isRideWp = wp.jobType === "passenger";
   const isTaxiWp = wp.jobType === "taxi";
-  const isGigWp = isCareerType(wp.jobType);
+  const isGigWp = hasStopList(wp.jobType);
   const cl = state.contractLive;
 
   if (isJobWp && cl?.vehicle_locked) {
@@ -3229,7 +3240,7 @@ function updateMapBottomCard() {
     const isQuestWp = state.waypoint.jobType === "quest";
     const isRideWp = state.waypoint.jobType === "passenger";
     const isTaxiWp = state.waypoint.jobType === "taxi";
-    const isGigWp = isCareerType(state.waypoint.jobType);
+    const isGigWp = hasStopList(state.waypoint.jobType);
     const cl = state.contractLive;
     const aq = state.messages?.active_quest;
     titleEl.textContent = isJobWp
@@ -3473,7 +3484,7 @@ function syncJobWaypoint(force = false) {
     if (state.waypoint?.jobKey) clearWaypoint(false);
     return;
   }
-  if (CAREER_TYPES.has(active.job_type)) {
+  if (hasStopList(active.job_type)) {
     const cStop = active.current_stop || (active.stops || [])[active.stop_idx || 0];
     if (!cStop) return;
     const cKey = `${active.id}:stop${active.stop_idx || 0}`;
@@ -3657,7 +3668,7 @@ function renderJobLockBanner() {
   const aType = active ? active.job_type || "courier" : "";
   const activeIsRide = aType === "passenger";
   const activeIsTaxi = aType === "taxi";
-  const activeIsCourier = aType === "courier";
+  const activeIsCourier = aType === "courier" || aType === "chain";
   const activeIsCareer = isCareerType(aType);
 
   const trialOnly = Boolean(state.trial && !active);
@@ -4106,6 +4117,7 @@ function renderContractLive() {
   const isRide = Boolean(active && active.job_type === "passenger");
   const isTaxi = Boolean(active && active.job_type === "taxi");
   const isCareer = Boolean(active && isCareerType(active.job_type));
+  const isTour = Boolean(active && isTourType(active.job_type));
   const homeStrip = document.getElementById("home-job-strip");
   if (homeStrip) {
     const rAct = state.rentals?.active;
@@ -4133,7 +4145,7 @@ function renderContractLive() {
       homeStrip.classList.toggle("ride", isRide);
       homeStrip.classList.toggle("taxi", isTaxi);
       const secName = cl?.current_section || state.nordschleife?.live?.current_section || "Nordschleife";
-      if (isCareer) homeStrip.replaceChildren(`${active.icon || "🛠"} `, ...gigActiveStopNodes(active, cl), dTxt);
+      if (isCareer || isTour) homeStrip.replaceChildren(`${active.icon || "🛠"} `, ...gigActiveStopNodes(active, cl), dTxt);
       else homeStrip.textContent = isLap
         ? cl?.lap_armed
           ? `🏁 NurbTaxi · ${secName}${starTxt}`
@@ -4374,12 +4386,74 @@ function renderContractLive() {
       dwellWrap.classList.add("hidden");
     }
   }
+  if (isTour) renderTourLive(active, cl);
+}
+
+const tourExtra = (st) => (Number(st.extra_pct || 0) > 0 ? ` (+${st.extra_pct}%)` : "");
+
+/** Running tour: progress, what the next delivery pays and its own deadline. */
+function renderTourLive(active, live) {
+  // Right after a delivery the live values may still belong to the stop before
+  const cl = live && live.current_stop_idx === active.stop_idx ? live : null;
+  const stops = active.stops || [];
+  const idx = Number(active.stop_idx || 0);
+  const n = stops.length - 1;
+  const next = stops[Math.max(1, idx)] || {};
+  document.getElementById("ja-stage").textContent = idx < 1 ? "STEP 1 · PICK UP" : `STOP ${idx} OF ${n}`;
+
+  document.getElementById("ja-tour-stops").replaceChildren(
+    ...stops.map((st, i) => {
+      const row = document.createElement("div");
+      row.className = `qa-stop${i < idx ? " done" : i === idx ? " cur" : ""}`;
+      const txt = document.createElement("span");
+      txt.className = "qa-stop-txt";
+      txt.replaceChildren(`${i < idx ? "✓" : i === idx ? "➤" : "•"} `, ...gigStopNodes(st.label, st.name));
+      row.append(txt);
+      if (i > 0) {
+        const pay = document.createElement("span");
+        pay.className = "tour-pay";
+        pay.textContent = formatEur(st.pay_eur, 0);
+        row.append(pay);
+      }
+      return row;
+    })
+  );
+
+  const rows = [];
+  const addRow = (label, value, cls = "") => {
+    const r = document.createElement("div");
+    r.className = `ga-live-row${cls ? ` ${cls}` : ""}`;
+    const l = document.createElement("small");
+    l.textContent = label;
+    const v = document.createElement("strong");
+    v.textContent = value;
+    r.append(l, v);
+    rows.push(r);
+  };
+  if (cl?.deadline_left_sec != null) {
+    const left = Math.floor(Number(cl.deadline_left_sec));
+    addRow(left < 0 ? "Overdue" : "Time left", `${left < 0 ? "-" : ""}${formatClockSec(Math.abs(left))}`, left < 0 ? "bad" : "");
+  } else if (idx < 1) {
+    addRow("Time for this delivery", formatClockSec(next.target_sec || 0));
+  }
+  addRow("Next delivery pays", `${formatEur(next.pay_eur, 0)}${tourExtra(next)}`, "good");
+  if (Number(active.paid_eur || 0) > 0) addRow("Already paid", formatEur(active.paid_eur, 0));
+  document.getElementById("ja-tour-live").replaceChildren(...rows);
+
+  const timeEl = document.getElementById("ja-time-chip");
+  if (timeEl) {
+    const inTime = cl ? Boolean(cl.on_time) : active.on_time !== false;
+    timeEl.textContent = inTime ? `Time bonus +${formatEur(active.time_bonus_eur, 0)}` : "Time bonus lost";
+    timeEl.classList.toggle("lost", !inTime);
+    timeEl.classList.remove("hidden");
+  }
 }
 
 function renderContracts() {
   const data = state.contracts || {};
   const active = data.active || null;
-  const activeCourier = active && active.job_type === "courier" ? active : null;
+  const isTour = Boolean(active && isTourType(active.job_type));
+  const activeCourier = active && (active.job_type === "courier" || isTour) ? active : null;
   const stats = data.stats || {};
   const donePill = document.getElementById("jobs-done-pill");
   if (donePill) donePill.textContent = `${Number(stats.completed || 0)} done`;
@@ -4401,6 +4475,9 @@ function renderContracts() {
     document.getElementById("ja-pay").textContent =
       aMult > 1 ? `${formatEur(activeCourier.base_eur, 0)} (incl. ${aMult}×)` : formatEur(activeCourier.base_eur, 0);
     document.getElementById("ja-cargo").textContent = activeCourier.cargo || "Courier Parcel";
+    document.getElementById("ja-route").classList.toggle("hidden", isTour);
+    document.getElementById("ja-tour-stops").classList.toggle("hidden", !isTour);
+    document.getElementById("ja-tour-live").classList.toggle("hidden", !isTour);
     setPlaceName(document.getElementById("ja-pick-name"), activeCourier.pickup?.name, "—");
     setPlaceName(document.getElementById("ja-drop-name"), activeCourier.dropoff?.name, "—");
     document.getElementById("ja-stop-pick").classList.toggle("done", isDrop);
@@ -4470,7 +4547,8 @@ function renderContracts() {
 
   sumEl?.classList.add("hidden");
   const offers = data.offers || [];
-  if (!offers.length) {
+  const tours = data.chain_offers || [];
+  if (!offers.length && !tours.length) {
     feed.innerHTML = '<div class="mini-empty">No offers loaded yet — tap ↻ New to generate routes.</div>';
     renderRides();
     renderContractLive();
@@ -4480,6 +4558,9 @@ function renderContracts() {
   const gCur = state.garage?.current || {};
   const jobAllowed = gCur.allowed_for_jobs !== false && !state.trial;
   const pMult = Math.max(1, Number(gCur.payout_mult || 1));
+  for (const o of tours) {
+    feed.appendChild(buildGigCard(o, { pMult, allowed: jobAllowed, busy: Boolean(state.trial), contextRow: offerContextRow("jobs", o.id) }));
+  }
   for (const o of offers) {
     const btn = document.createElement("button");
     btn.className = `job-card nav-item${o.tier === "express" ? " express" : ""}${!jobAllowed ? " locked" : ""}`;
@@ -4559,6 +4640,8 @@ function renderContracts() {
 // --- Special Jobs (rescue / test run / transfer / group) ---
 function gigDwellWord(action) {
   if (action === "service") return "Helping";
+  if (action === "load") return "Loading";
+  if (action === "deliver") return "Unloading";
   if (action === "pickup") return "Boarding";
   if (action === "dropoff") return "Dropping off";
   return "Checkpoint";
@@ -4611,14 +4694,15 @@ function updateGigRefreshButton() {
 
 function buildGigCard(o, { pMult, allowed, busy, contextRow }) {
   const btn = document.createElement("button");
-  btn.className = `job-card gig-card nav-item${!allowed || state.trial ? " locked" : ""}`;
+  const isTour = o.job_type === "chain"; // shown in the Courier app
+  btn.className = `job-card${isTour ? "" : " gig-card"} nav-item${!allowed || state.trial ? " locked" : ""}`;
   btn.disabled = Boolean(state.trial);
 
   const top = document.createElement("div");
   top.className = "jc-top";
   const tier = document.createElement("span");
-  tier.className = "jc-tier gig";
-  tier.textContent = `${o.icon || "🛠"} ${o.title || "Special Job"}`;
+  tier.className = `jc-tier ${isTour ? "tour" : "gig"}`;
+  tier.textContent = isTour ? `Tour · ${o.deliveries} stops` : `${o.icon || "🛠"} ${o.title || "Special Job"}`;
   const payWrap = document.createElement("div");
   payWrap.className = "jc-pay-wrap";
   const useMult = !o.payout_mult_fixed && pMult > 1;
@@ -4631,7 +4715,9 @@ function buildGigCard(o, { pMult, allowed, busy, contextRow }) {
   const scale = (v) => (useMult ? round10(Number(v || 0) * pMult) : Number(v || 0));
   const pay = document.createElement("span");
   pay.className = "jc-pay";
-  pay.textContent = formatEur(scale(o.base_eur), 0);
+  // Every delivery of a tour is rounded and paid on its own
+  const basePay = isTour ? o.stops.slice(1).reduce((sum, st) => sum + scale(st.pay_eur), 0) : scale(o.base_eur);
+  pay.textContent = formatEur(basePay, 0);
   // Roadside: the time bonus gets its own line below, so it is not part of this sum.
   const isRescue = o.job_type === "rescue";
   const bonusSum = scale(o.clean_bonus_eur) + (isRescue ? 0 : scale(o.time_bonus_eur));
@@ -4656,6 +4742,12 @@ function buildGigCard(o, { pMult, allowed, busy, contextRow }) {
     arrow.className = first ? "jc-arrow-up" : last ? "jc-arrow-dn" : "jc-mid";
     arrow.textContent = first ? "↑" : last ? "↓" : "•";
     row.append(arrow, ...gigStopNodes(st.label, st.name));
+    if (isTour && !first) {
+      const stopPay = document.createElement("span");
+      stopPay.className = "tour-pay";
+      stopPay.textContent = `${formatEur(scale(st.pay_eur), 0)}${Number(st.extra_pct || 0) > 0 ? ` (+${st.extra_pct}%)` : ""}`;
+      row.append(stopPay);
+    }
     stopsEl.appendChild(row);
   });
 
@@ -4703,7 +4795,7 @@ function buildGigCard(o, { pMult, allowed, busy, contextRow }) {
   if (brief.textContent) btn.appendChild(brief);
   if (contextRow) btn.appendChild(contextRow);
   btn.appendChild(foot);
-  btn.addEventListener("click", () => acceptContractOffer(o.id, "career"));
+  btn.addEventListener("click", () => acceptContractOffer(o.id, isTour ? "courier" : "career"));
   return btn;
 }
 
@@ -7860,6 +7952,11 @@ function cancelConfirmText() {
   if (!active || (cl?.stage || active.stage) !== "to_dropoff" || ["taxi", "test_run"].includes(active.job_type)) return "Confirm?";
   const parts = ["Confirm? Streak lost"];
   if (active.job_type === "passenger") parts.push("1.0★ rating");
+  if (isTourType(active.job_type)) {
+    const open = (active.stops || []).slice(Math.max(1, Number(active.stop_idx || 0)));
+    const sum = open.reduce((s, st) => s + Number(st.pay_eur || 0), 0);
+    parts.push(`${open.length} open: ${formatEur(sum, 0)} lost`, "no tour bonus");
+  }
   if (active.job_type === "transfer" && Number(cl?.damage_taken ?? active.damage_taken ?? 0) > 0) {
     const fee = Number(cl?.damage_fee_eur ?? 0);
     parts.push(fee > 0 ? `Damage charged: ${formatEur(fee, 0)}` : "damage will be charged");
@@ -8190,7 +8287,7 @@ function updateDynamicIsland() {
         ? "🏁"
         : cl.job_type === "passenger"
         ? "🧑"
-        : isCareerType(cl.job_type)
+        : hasStopList(cl.job_type)
         ? state.contracts?.active?.icon || "🛠"
         : "📦";
     diText.textContent = `${ico} ${cl.dwell_sec.toFixed(1)} / ${(cl.dwell_required_sec || 1.5).toFixed(1)}s`;
@@ -8826,7 +8923,7 @@ function connectWS() {
       case "contract_live":
         state.contractLive = msg.contract_live || null;
         renderContractLive();
-        if (state.contracts?.active?.job_type === "taxi" || isCareerType(state.contracts?.active?.job_type)) {
+        if (state.contracts?.active?.job_type === "taxi" || hasStopList(state.contracts?.active?.job_type)) {
           syncJobWaypoint(false);
         }
         updateMapBottomCard();
