@@ -5420,6 +5420,9 @@ function openMessageThread(contactId) {
   state.selectedContactId = contactId;
   const contact = (state.messages?.contacts || []).find((c) => c.id === contactId);
   renderMessages();
+  const screen = document.getElementById("screen-messages");
+  // The newest message is at the end. Only after lang_de.js has translated: German texts are longer.
+  queueMicrotask(() => screen?.scrollTo({ top: screen.scrollHeight, behavior: "instant" }));
   if (contact && contact.unread_count > 0) {
     markThreadRead(contactId);
   }
@@ -5430,6 +5433,7 @@ function closeMessageThread() {
   state.selectedContactId = null;
   nearbyJobs.syncWatch();
   renderMessages();
+  document.getElementById("screen-messages")?.scrollTo({ top: 0, behavior: "instant" });
   if (state.screen === "messages") renderFocus();
 }
 
@@ -5605,10 +5609,8 @@ function renderDuelCard(parent, duel, contactId) {
       continue;
     }
     add(body, "div", "tx-sub", `You ${c.player_formatted} · Jonas ${c.rival_formatted}`);
-    const gap = Number(c.gap_sec);
-    // two decimals for a hair's breadth, so that a lead never reads 0.0 s
-    const sec = gap.toFixed(gap < 0.1 ? 2 : 1);
-    if (!gap) add(body, "div", "tx-sub", "Equal times");
+    const sec = Number(c.gap_sec).toFixed(1); // in tenths like both times, 0.0 only for a tie
+    if (c.leader === "tie") add(body, "div", "tx-sub", "Equal times");
     else if (c.leader === "player") add(body, "div", "tx-sub ahead", `You lead by ${sec} s`);
     else add(body, "div", "tx-sub behind", `Jonas leads by ${sec} s`);
   }

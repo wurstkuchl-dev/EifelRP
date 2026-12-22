@@ -1533,12 +1533,12 @@
   };
 
   const PATTERNS = [
-    // --- Fahrgäste, Reiter Stammgäste ---
     // --- Rivale, Karte Duell und Kontakt (phone.js renderDuelCard) ---
     ["Target time {n}", "Zielzeit {n}"],
     ["You {n} · Jonas {n2}", "Du {n} · Jonas {n2}"],
     ["You lead by {n} s", "Du führst mit {n} s"],
     ["Jonas leads by {n} s", "Jonas führt mit {n} s"],
+    // --- Fahrgäste, Reiter Stammgäste ---
     ["Level {n} (+{n2}%)", "Stufe {n} (+{n2} %)"],
     ["Last ride {n}★", "Zuletzt {n}★"],
     ["Last run {n} points", "Zuletzt {n} Punkte"],
@@ -2014,6 +2014,10 @@
       "Jonas R. hier, aus der Werkstatt in Adenau. Ich hab deine {n1} BTG in Klasse {k} gesehen. Ordentlich. Ich fahre {n2}. Hol sie dir."],
     ["Hey, Jonas R. from Adenau, my father runs the workshop. People talk about your {n1} BTG in a {k} car. I drove {n2}. Just so you know.",
       "Hey, Jonas R. aus Adenau, meinem Vater gehört die Werkstatt. Alle reden über deine {n1} BTG in Klasse {k}. Ich bin {n2} gefahren. Nur damit du es weißt."],
+    ["Jonas R. here, from the workshop in Adenau. I saw your {n1} BTG in a {k} car. My best is {n2}, so I have some work to do. Enjoy it while it lasts.",
+      "Jonas R. hier, aus der Werkstatt in Adenau. Ich hab deine {n1} BTG in Klasse {k} gesehen. Meine Bestzeit ist {n2}, da hab ich wohl noch zu tun. Genieß es, solange es hält."],
+    ["Hey, Jonas R. from Adenau, my father runs the workshop. {n1} BTG in a {k} car, not bad at all. I only have {n2}. For now.",
+      "Hey, Jonas R. aus Adenau, meinem Vater gehört die Werkstatt. {n1} BTG in Klasse {k}, gar nicht schlecht. Ich hab nur {n2}. Noch."],
     ["A {k} car now? Then here is your target: {n} BTG. Everything slower is sightseeing.",
       "Du fährst jetzt Klasse {k}? Dann hier dein Ziel: {n} BTG. Alles darüber ist Sightseeing."],
     ["I heard you bought a {k} car. {n} BTG is what I expect from it. From the car, not from you.",
@@ -2036,6 +2040,10 @@
       "Neue Bestzeit für dich in Klasse {k}: {n1} BTG. Ich bin mit {n2} immer noch {n3} s vorn. Versuch es ruhig weiter, ich mag Gesellschaft."],
     ["I saw your {n1} BTG in {k}. Clean lap. {n3} s are missing to my {n2}.",
       "Ich hab deine {n1} BTG in Klasse {k} gesehen. Saubere Runde. Zu meinen {n2} fehlen dir {n3} s."],
+    ["{n1} BTG in {k}? That is exactly my time. A tie does not count, so I am still the one to beat.",
+      "{n1} BTG in Klasse {k}? Das ist genau meine Zeit. Gleich schnell zählt nicht, also musst du mich immer noch schlagen."],
+    ["Same time as me in {k}: {n1} BTG. Nobody remembers a draw. Come back when you are faster.",
+      "Gleiche Zeit wie ich in Klasse {k}: {n1} BTG. An ein Unentschieden erinnert sich keiner. Komm wieder, wenn du schneller bist."],
     ["{n1} BTG in {k}. That is faster than my {n2}. Congratulations. There, I said it. Give me some time.",
       "{n1} BTG in Klasse {k}. Das ist schneller als meine {n2}. Glückwunsch. So, jetzt hab ich es gesagt. Gib mir etwas Zeit."],
     ["Okay. {n1} BTG beats my {n2} in {k}. Good lap, honestly. Don't get used to it.",

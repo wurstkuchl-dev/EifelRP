@@ -6,16 +6,18 @@ frontend/js/lang_de.js translates them.
 
 Duel: Nordschleife BTG best per car class (tier of the owned car).
   Your first lap in a class: his time is INITIAL_LEAD faster.
+  All times are compared as they are shown, in tenths. The same time is a tie, you do not lead then.
   You beat it: he congratulates. COMEBACK_SESSIONS play sessions later he answers with a new time,
-  at most MAX_COMEBACK_LEAD below yours. Until then his time stays as it is.
+  at most MAX_COMEBACK_LEAD below yours, if you still own a car of that class. Until then his time stays as it is.
   No lap yet: a fixed target time for the class.
   Only valid laps in an owned car count, no rentals, test drives or transfer cars.
 
 Play session: one start of the program in which at least SESSION_MIN_M were driven in Eifel Free Roam, in any
   car. It is counted once, at the moment that distance is reached. His answer comes when the seventh session
-  after the one with your lap is counted.
+  after the one with your lap is counted. A program left running for days is still one session.
 
 Messages: one per play session and occasion, mockery (ticket, lost streak) once per real day.
+  What he writes while the program starts (introduction) is only marked as unread, without a notification.
 
 State: meta key `rival` (see Rival._load). Can be switched off under Settings (backend/extras.py): no messages
 and no duel data, laps and sessions are still noted.
@@ -23,6 +25,9 @@ and no duel data, laps and sessions are still noted.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+import copy
 import json
 import math
 import time
@@ -56,6 +61,10 @@ TEXTS: dict[str, tuple[str, ...]] = {
         "Jonas R. here, from the workshop in Adenau. I saw your {mine} BTG in a {cls} car. Decent. Mine is {rival}. Come and get it.",
         "Hey, Jonas R. from Adenau, my father runs the workshop. People talk about your {mine} BTG in a {cls} car. I drove {rival}. Just so you know.",
     ),
+    "intro_behind": (  # the rival was switched off while you caught up with him
+        "Jonas R. here, from the workshop in Adenau. I saw your {mine} BTG in a {cls} car. My best is {rival}, so I have some work to do. Enjoy it while it lasts.",
+        "Hey, Jonas R. from Adenau, my father runs the workshop. {mine} BTG in a {cls} car, not bad at all. I only have {rival}. For now.",
+    ),
     "target": (
         "A {cls} car now? Then here is your target: {target} BTG. Everything slower is sightseeing.",
         "I heard you bought a {cls} car. {target} BTG is what I expect from it. From the car, not from you.",
@@ -74,6 +83,10 @@ TEXTS: dict[str, tuple[str, ...]] = {
         "{mine} BTG in {cls}? You are getting closer. Still {gap} s to my {rival}.",
         "New best for you in {cls}: {mine} BTG. I am still {gap} s ahead with {rival}. Keep trying, I like the company.",
         "I saw your {mine} BTG in {cls}. Clean lap. {gap} s are missing to my {rival}.",
+    ),
+    "tie": (
+        "{mine} BTG in {cls}? That is exactly my time. A tie does not count, so I am still the one to beat.",
+        "Same time as me in {cls}: {mine} BTG. Nobody remembers a draw. Come back when you are faster.",
     ),
     "beaten": (
         "{mine} BTG in {cls}. That is faster than my {rival}. Congratulations. There, I said it. Give me some time.",
@@ -106,13 +119,27 @@ def today() -> str:
     return time.strftime("%Y-%m-%d")
 
 
+def shown(sec: float) -> float:
+    """A time as the phone shows it. Everything is compared on this basis."""
+    return round(sec, 1)
+
+
 def lead_time(sec: float, lead: float) -> float:
-    """`lead` faster than `sec`, rounded up to 1/100 s so that the lead is never exceeded."""
-    return math.ceil(round(sec * (1.0 - lead) * 100.0, 6)) / 100.0
+    """`lead` faster than `sec`, in tenths, rounded up so that the lead is never exceeded: neither against the
+    exact time nor against the one shown."""
+    return math.ceil(round(max(sec, shown(sec)) * (1.0 - lead) * 10.0, 6)) / 10.0
 
 
 def _fmt(sec: float) -> str:
-    return format_lap_time(round(sec, 1))  # rounded first, 479.96 s would read 7:60.0
+    return format_lap_time(shown(sec))  # rounded first, 479.96 s would read 7:60.0
+
+
+def _is_time(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < 36000
+
+
+def _count(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 class Rival:
@@ -135,17 +162,49 @@ class Rival:
     # --- State ---
     def _load(self) -> dict[str, Any]:
         """sessions: play sessions so far, intro: he has introduced himself, asked: classes with a known target,
-        classes: {tier: {mine, rival, beaten_at: session in which you took the lead or None, comebacks}}"""
+        classes: {tier: {mine: exact, rival: in tenths, beaten_at: session in which you took the lead or None,
+        comebacks}}. Missing or broken parts are rebuilt, from the lap history if necessary."""
         row = self.db._conn.execute("SELECT value FROM meta WHERE key = ?", (META_KEY,)).fetchone()
         try:
             data = json.loads(row["value"]) if row else None
-        except ValueError:
+        except (TypeError, ValueError):
             data = None
-        if isinstance(data, dict) and isinstance(data.get("classes"), dict):
-            return data
-        # First start: take over your best laps without a message
-        classes = {tier: self._entry(sec) for tier, sec in self._best_laps().items()}
-        return {"sessions": 0, "intro": False, "asked": sorted(self._owned_tiers() | set(classes)), "classes": classes}
+        if not isinstance(data, dict):
+            data = {}
+        sessions, asked = _count(data.get("sessions")), data.get("asked")
+        saved = data.get("classes") if isinstance(data.get("classes"), dict) else {}
+        classes = {t: e for t in CAR_TIERS if (e := self._checked(saved.get(t), sessions))}
+        if not {"sessions", "intro", "asked", "classes"} <= data.keys() or any(t in saved and t not in classes for t in CAR_TIERS):
+            # First start or an incomplete state: take over your best laps without a message
+            for tier, sec in self._best_laps().items():
+                classes.setdefault(tier, self._entry(sec))
+        known = {t for t in asked if t in list(CAR_TIERS)} if isinstance(asked, list) else self._owned_tiers() | set(classes)
+        return {"sessions": sessions, "intro": data.get("intro") is True, "asked": sorted(known), "classes": classes}
+
+    def _checked(self, saved: Any, sessions: int) -> dict[str, Any] | None:
+        """A saved class with everything that is missing filled in, None without your time."""
+        if not isinstance(saved, dict) or not _is_time(saved.get("mine")):
+            return None
+        entry = self._entry(float(saved["mine"]))
+        if _is_time(saved.get("rival")):
+            entry["rival"] = lead_time(float(saved["rival"]), 0.0)
+        entry["comebacks"] = _count(saved.get("comebacks"))
+        if shown(entry["mine"]) < entry["rival"]:  # you lead, so he has to answer some day
+            at = saved.get("beaten_at")
+            entry["beaten_at"] = min(sessions, _count(at)) if at is not None else sessions
+        return entry
+
+    @contextmanager
+    def _change(self) -> Iterator[None]:
+        """Change the state and write messages: everything is saved together, or nothing has happened."""
+        before = copy.deepcopy(self.state), set(self._said)
+        try:
+            with self.db.transaction():
+                yield
+                self._save()
+        except BaseException:
+            self.state, self._said = before
+            raise
 
     def _save(self) -> None:
         with self.db.transaction():
@@ -160,7 +219,11 @@ class Rival:
 
     def _best_laps(self) -> dict[str, float]:
         """Best valid lap per class from the lap history. It does not mark licensed rental laps, so only laps
-        since the purchase of a car you still own count."""
+        since the purchase of a car you still own count.
+
+        Known limitation: a lap in a customer's car (Vehicle Transfer) of a model you own at the same time looks like
+        one of yours here. The history does not tell when a transfer began, and nothing at all about cancelled ones.
+        Laps driven since this version are checked while driving, see lap_class."""
         laps = [r for r in self.db.get_car_logbook_sources()["laps"] if r["valid"] and float(r["lap_time_sec"]) > 0]
         best: dict[str, float] = {}
         for car in self.db.list_garage_cars():
@@ -201,8 +264,8 @@ class Rival:
 
     def _count_session(self) -> None:
         if not self._counted:
-            self.state["sessions"] += 1
-            self._save()
+            with self._change():
+                self.state["sessions"] += 1
             self._counted = True
 
     def lap_class(self, car_model: str) -> str | None:
@@ -222,21 +285,23 @@ class Rival:
             return
         self._count_session()
         entry = self.state["classes"].get(tier)
-        if entry is not None and sec >= entry["mine"]:
+        if entry is not None and shown(sec) >= shown(entry["mine"]):
             return
         if entry is None:
-            kind = "first_fast" if sec < TARGET_SEC[tier] else "first"
+            kind = "first_fast" if shown(sec) < TARGET_SEC[tier] else "first"
             entry = self._entry(sec)
         else:
-            was_ahead = entry["mine"] < entry["rival"]
+            was_ahead, theirs = shown(entry["mine"]) < entry["rival"], entry["rival"]
             entry = {**entry, "mine": sec}
-            kind = "closer" if sec >= entry["rival"] else "ahead" if was_ahead else "beaten"
+            if shown(sec) >= theirs:
+                kind = "tie" if shown(sec) == theirs else "closer"
+            else:
+                kind = "ahead" if was_ahead else "beaten"
             if kind == "beaten":
                 entry["beaten_at"] = self.state["sessions"]
-        with self.db.transaction():
+        with self._change():
             self.state["classes"][tier] = entry
-            self._save()
-            ev = self._say(kind, f"lap_{tier}_{round(sec * 100)}", game_clock, tier=tier)
+            ev = self._say(kind, f"lap_{tier}_{round(shown(sec) * 10)}", game_clock, tier=tier)
         if ev:
             self._events.append(ev)
         else:
@@ -249,13 +314,13 @@ class Rival:
 
     # --- Messages ---
     def _say(self, kind: str, key: str, game_clock: str, *, tier: str = "") -> dict[str, Any] | None:
-        occasion = f"{kind}:{tier}" if kind in ("first", "first_fast", "closer", "beaten", "ahead") else kind
+        occasion = f"{kind}:{tier}" if kind in ("first", "first_fast", "closer", "tie", "beaten", "ahead") else kind
         if not extras.settings["rival"] or occasion in self._said:
             return None
         entry = self.state["classes"].get(tier)
         values = {"cls": CAR_TIERS[tier]["code"], "target": _fmt(TARGET_SEC[tier])} if tier else {}
         if entry:
-            values.update(mine=_fmt(entry["mine"]), rival=_fmt(entry["rival"]), gap=f"{abs(entry['mine'] - entry['rival']):.1f}")
+            values.update(mine=_fmt(entry["mine"]), rival=_fmt(entry["rival"]), gap=f"{abs(shown(entry['mine']) - entry['rival']):.1f}")
         variants = TEXTS[kind]
         body = variants[zlib.crc32(key.encode()) % len(variants)].format(**values)  # same event, same text
         ev = self.app.messages._emit_msg(msg_key=f"rival_{key}", contact_id=CONTACT_ID, body=body, game_clock=game_clock)
@@ -265,52 +330,54 @@ class Rival:
 
     def new_messages(self, game_clock: str) -> list[dict[str, Any]]:
         """Everything he has to say right now, called whenever the phone messages are brought up to date."""
-        events, self._events = self._events, []
+        taunt, self._taunt = self._taunt, ""  # cleared even when switched off, the tick asks for it again otherwise
         if not extras.settings["rival"]:
-            return events
-        if not self.state["intro"]:
-            return events + self._introduce(game_clock)
-        taunt, self._taunt = self._taunt, ""
-        for ev in (
-            self._comeback(game_clock),
-            self._name_target(game_clock),
-            self._say(taunt, f"taunt_{today()}", game_clock) if taunt else None,
-        ):
-            if ev:
-                events.append(ev)
+            pass
+        elif not self.state["intro"]:
+            self._keep(self._introduce(game_clock))
+        else:
+            self._keep(self._comeback(game_clock))
+            self._keep(self._name_target(game_clock))
+            if taunt:
+                self._keep(self._say(taunt, f"taunt_{today()}", game_clock))
+        events, self._events = self._events, []
         return events
 
-    def _introduce(self, game_clock: str) -> list[dict[str, Any]]:
+    def _keep(self, ev: dict[str, Any] | None) -> None:
+        """Until all of them are ready: an error in between must not swallow what is already saved."""
+        if ev:
+            self._events.append(ev)
+
+    def _introduce(self, game_clock: str) -> dict[str, Any] | None:
         classes = self.state["classes"]
         if classes:
-            kind, tier = "intro_known", min(classes, key=lambda t: classes[t]["mine"])
+            leads = [t for t, e in classes.items() if e["rival"] < shown(e["mine"])]
+            kind = "intro_known" if leads else "intro_behind"
+            tier = min(leads or classes, key=lambda t: classes[t]["mine"])
         else:
             kind, tier = "intro_new", max(self._owned_tiers() or {"starter"}, key=list(CAR_TIERS).index)
-        with self.db.transaction():
+        with self._change():
             self.state["intro"] = True
             self.state["asked"] = sorted({*self.state["asked"], tier})
-            self._save()
-            ev = self._say(kind, "intro", game_clock, tier=tier)
-        return [ev] if ev else []
+            return self._say(kind, "intro", game_clock, tier=tier)
 
     def _comeback(self, game_clock: str) -> dict[str, Any] | None:
         """One class per play session, the one that has waited longest."""
         if not self._counted or "comeback" in self._said:
             return None
-        classes = self.state["classes"]
+        classes, owned = self.state["classes"], self._owned_tiers()
         due = [
             t for t, e in classes.items()
-            if e["beaten_at"] is not None and self.state["sessions"] - e["beaten_at"] >= COMEBACK_SESSIONS
+            if t in owned and e["beaten_at"] is not None and self.state["sessions"] - e["beaten_at"] >= COMEBACK_SESSIONS
         ]
         if not due:
             return None
         tier = min(due, key=lambda t: classes[t]["beaten_at"])
         e = classes[tier]
         new = lead_time(e["mine"], COMEBACK_LEADS[e["comebacks"] % len(COMEBACK_LEADS)])
-        with self.db.transaction():
+        with self._change():
             classes[tier] = {**e, "rival": new, "beaten_at": None, "comebacks": e["comebacks"] + 1}
-            self._save()
-            return self._say("comeback", f"comeback_{tier}_{round(new * 100)}", game_clock, tier=tier)
+            return self._say("comeback", f"comeback_{tier}_{round(new * 10)}", game_clock, tier=tier)
 
     def _name_target(self, game_clock: str) -> dict[str, Any] | None:
         """You own a car of a class without a lap: he names the target once, one class per play session."""
@@ -320,9 +387,8 @@ class Rival:
         if not missing:
             return None
         tier = min(missing, key=list(CAR_TIERS).index)
-        with self.db.transaction():
+        with self._change():
             self.state["asked"] = sorted({*self.state["asked"], tier})
-            self._save()
             return self._say("target", f"target_{tier}", game_clock, tier=tier)
 
     # --- Phone ---
@@ -336,25 +402,27 @@ class Rival:
           player_sec, player_formatted   your best lap, None and "" without one
           rival_sec, rival_formatted     his time, or the target time if `is_target`
           is_target                      True as long as you have no lap in this class
-          leader                         "player", "rival" (also when both are equal) or None if `is_target`
-          gap_sec                        seconds between both, never negative, None if `is_target`
+          leader                         "player", "rival", "tie" or None if `is_target`
+          gap_sec                        seconds between both, 0.0 only for a tie, None if `is_target`
+        All times are in tenths, so numbers and texts always agree.
         """
         enabled = bool(extras.settings["rival"])
         out = []
         for tier, info in CAR_TIERS.items() if enabled else ():
             e = self.state["classes"].get(tier)
             theirs = e["rival"] if e else TARGET_SEC[tier]
+            mine = shown(e["mine"]) if e else None
             out.append({
                 "tier": tier,
                 "tier_code": info["code"],
                 "tier_label": info["label"],
-                "player_sec": e["mine"] if e else None,
-                "player_formatted": _fmt(e["mine"]) if e else "",
+                "player_sec": mine,
+                "player_formatted": _fmt(mine) if e else "",
                 "rival_sec": theirs,
                 "rival_formatted": _fmt(theirs),
                 "is_target": e is None,
-                "leader": ("player" if e["mine"] < e["rival"] else "rival") if e else None,
-                "gap_sec": round(abs(e["mine"] - e["rival"]), 2) if e else None,
+                "leader": ("tie" if mine == theirs else "player" if mine < theirs else "rival") if e else None,
+                "gap_sec": round(abs(mine - theirs), 1) if e else None,
             })
         return {"enabled": enabled, "contact_id": CONTACT_ID, "classes": out}
 
@@ -367,16 +435,26 @@ def install(app: Any) -> None:
     sync, get_snapshot, on_lap = messages.sync_milestones, messages.get_snapshot, messages.on_nordschleife_lap
     note_ticket, reset_all, set_streak = messages.note_blitzer_ticket, messages.reset_all, db.set_clean_streak
 
+    def report() -> None:
+        if db.report_error is not None:
+            db.report_error("rival")
+
+    def news(game_clock: str) -> list[dict[str, Any]]:
+        try:
+            return rival.new_messages(game_clock)
+        except Exception:  # the messages of all others must still arrive
+            report()
+            return []
+
     def sync_milestones(*, game_clock: str = "", **kw: Any) -> list[dict[str, Any]]:
-        return sync(game_clock=game_clock, **kw) + rival.new_messages(game_clock)
+        return sync(game_clock=game_clock, **kw) + news(game_clock)
 
     def on_nordschleife_lap(**kw: Any) -> list[dict[str, Any]]:
         if kw.get("valid"):
             try:
                 rival.note_lap(kw["lap_time_sec"], str(kw.get("car_model") or ""), str(kw.get("game_clock") or ""))
             except Exception:  # the quest below must still be paid
-                if db.report_error is not None:
-                    db.report_error("rival")
+                report()
         return on_lap(**kw)
 
     def note_blitzer_ticket() -> Any:
@@ -400,7 +478,7 @@ def install(app: Any) -> None:
     messages.reset_all = reset_messages
     messages.get_snapshot = lambda **kw: {**get_snapshot(**kw), "duel": rival.snapshot()}
     db.set_clean_streak = set_clean_streak
-    rival.new_messages(str((app.latest_telemetry.get("clock") or {}).get("formatted") or ""))  # introduction
+    news(str((app.latest_telemetry.get("clock") or {}).get("formatted") or ""))  # introduction
 
     async def step(frame: dict[str, Any], _t0: float, _ctx: dict[str, Any]) -> None:
         counted, changed = rival.drive(frame), rival._changed
