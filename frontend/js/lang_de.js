@@ -24,7 +24,7 @@
     "Pair again: scan the QR code on the PC": "Neu koppeln: QR-Code am PC scannen",
     "Confirm? Streak lost": "Wirklich? Serie geht verloren",
     "1.0★ rating": "1,0★-Bewertung",
-    // --- Abrechnungsbeleg und Zeitbonus der Pannenhilfe (phone.js) ---
+    "Confirm? Client pauses for 5 jobs": "Wirklich? Hersteller pausiert 5 Aufträge",
     // --- Fahrgäste, Reiter Stammgäste (phone.js renderRegulars) ---
     "Regulars": "Stammgäste",
     "Guests": "Gäste",
@@ -37,6 +37,8 @@
     // Ortsname steht als eigener Knoten dahinter (gigStopNodes)
     "Start at": "Start bei",
     "Finish at": "Ziel bei",
+    "Last run broken off": "Zuletzt abgebrochen",
+    // --- Abrechnungsbeleg und Zeitbonus der Pannenhilfe (phone.js) ---
     "Pay breakdown": "Abrechnung",
     "Base pay": "Grundlohn",
     "Time bonus": "Zeitbonus",
@@ -1503,14 +1505,15 @@
   };
 
   const PATTERNS = [
-    // --- Abrechnungsbeleg und Zeitbonus der Pannenhilfe ---
+    // --- Fahrgäste, Reiter Stammgäste ---
     ["Level {n} (+{n2}%)", "Stufe {n} (+{n2} %)"],
-    ["Last ride {n}★", "Letzte Fahrt {n}★"],
-    ["Last run {n} points", "Letzte Testfahrt {n} Punkte"],
+    ["Last ride {n}★", "Zuletzt {n}★"],
+    ["Last run {n} points", "Zuletzt {n} Punkte"],
     ["Average {n1}.{n2} points", "Schnitt {n1},{n2} Punkte"],
     ["Average {n} points", "Schnitt {n} Punkte"],
     ["Blocked for {n} more jobs", "Noch {n} Aufträge gesperrt"],
     ["Paused for {n} more jobs", "Noch {n} Aufträge Pause"],
+    // --- Abrechnungsbeleg und Zeitbonus der Pannenhilfe ---
     ["Regular guest +{n}%", "Stammgast +{n} %"],
     ["Car class {n}×", "Klassenfaktor {n}×"],
     ["{e} (incl. {n}×)", "{e} (inkl. {n}×)"],
@@ -1728,7 +1731,11 @@
     ["{x} was glad about your help ({n}★) and wants you again. Regular guest level {n2}: +{n3}% pay.", "{x} war froh über deine Hilfe ({n}★) und ruft wieder dich an. Stammgast Stufe {n2}: +{n3} % Lohn."],
     ["{x} was not happy with your help ({n}★) and won't book you for now. Finish {n2} more job, then you get another chance.", "{x} war mit deiner Hilfe unzufrieden ({n}★) und ruft dich vorerst nicht mehr an. Nach {n2} weiteren Auftrag bekommst du wieder eine Chance."],
     ["{x} was not happy with your help ({n}★) and won't book you for now. Finish {n2} more jobs, then you get another chance.", "{x} war mit deiner Hilfe unzufrieden ({n}★) und ruft dich vorerst nicht mehr an. Nach {n2} weiteren Aufträgen bekommst du wieder eine Chance."],
-    ["Good test runs for {x}, {n} points last time. Works contract level {n2}: +{n3}% pay.", "Gute Testfahrten, Auftraggeber: {x}, zuletzt {n} Punkte. Werksvertrag Stufe {n2}: +{n3} % Lohn."],
+    ["{x} rated you {n}★ this time and is no longer a regular guest. The extra is gone for now.", "{x} gibt dir diesmal {n}★ und ist kein Stammgast mehr. Der Zuschlag fällt vorerst weg."],
+    ["Works contract for {x}, now level {n}: +{n2}% pay for test runs.", "Werksvertrag, Auftraggeber: {x}. Jetzt Stufe {n}: +{n2} % Lohn für Testfahrten."],
+    ["Works contract for {x}, on hold: {n} points on average in the last {n2} runs. The extra comes back above {n3}.", "Werksvertrag ruht, Auftraggeber: {x}. Schnitt der letzten {n2} Fahrten: {n} Punkte. Den Zuschlag gibt es wieder ab über {n3}."],
+    ["The test run for {x} was broken off, no more bookings for now. Finish {n2} more job, then you get another chance.", "Die Testfahrt wurde abgebrochen, Auftraggeber: {x}. Von dort kommt vorerst nichts mehr. Nach {n2} weiteren Auftrag bekommst du wieder eine Chance."],
+    ["The test run for {x} was broken off, no more bookings for now. Finish {n2} more jobs, then you get another chance.", "Die Testfahrt wurde abgebrochen, Auftraggeber: {x}. Von dort kommt vorerst nichts mehr. Nach {n2} weiteren Aufträgen bekommst du wieder eine Chance."],
     ["The last test run for {x} went badly ({n} points), no more bookings for now. Finish {n2} more job, then you get another chance.", "Die letzte Testfahrt lief schlecht ({n} Punkte), Auftraggeber: {x}. Von dort kommt vorerst nichts mehr. Nach {n2} weiteren Auftrag bekommst du wieder eine Chance."],
     ["The last test run for {x} went badly ({n} points), no more bookings for now. Finish {n2} more jobs, then you get another chance.", "Die letzte Testfahrt lief schlecht ({n} Punkte), Auftraggeber: {x}. Von dort kommt vorerst nichts mehr. Nach {n2} weiteren Aufträgen bekommst du wieder eine Chance."],
     // Car insurance was removed, old saves still contain its transactions and welcome message

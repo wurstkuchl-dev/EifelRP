@@ -5500,7 +5500,8 @@ function renderRegulars(feed, regulars) {
   for (const g of guests) row("★", noI18n(g.name), g, [`Last ride ${Number(g.stars).toFixed(1)}★`], "Blocked");
   if (works.length) add(feed, "div", "section-lbl", "Manufacturers");
   for (const w of works) {
-    row("🧪", w.name, w, [`Last run ${w.points} points`, `Average ${w.avg_points} points`], "Paused");
+    const last = w.aborted ? ["Last run broken off"] : [`Last run ${w.points} points`, `Average ${w.avg_points} points`];
+    row("🧪", w.name, w, last, "Paused");
   }
 }
 
@@ -5561,6 +5562,7 @@ function renderRides() {
   if (onRegulars) {
     sumEl?.classList.add("hidden");
     renderRegulars(feed, data.regulars);
+    if (state.screen === "rides") renderFocus();
     return;
   }
 
@@ -7917,7 +7919,9 @@ document.getElementById("gig-route-btn").addEventListener("click", () => {
 function cancelConfirmText() {
   const active = state.contracts?.active;
   const cl = state.contractLive?.job_type === active?.job_type ? state.contractLive : null;
-  if (!active || (cl?.stage || active.stage) !== "to_dropoff" || ["taxi", "test_run"].includes(active.job_type)) return "Confirm?";
+  if (!active || (cl?.stage || active.stage) !== "to_dropoff" || active.job_type === "taxi") return "Confirm?";
+  // A running test run costs nothing, but the client counts it as a bad one
+  if (active.job_type === "test_run") return state.contracts?.regulars?.enabled ? "Confirm? Client pauses for 5 jobs" : "Confirm?";
   const parts = ["Confirm? Streak lost"];
   if (["passenger", "group", "rescue"].includes(active.job_type)) parts.push("1.0★ rating");
   if (active.job_type === "transfer" && Number(cl?.damage_taken ?? active.damage_taken ?? 0) > 0) {
