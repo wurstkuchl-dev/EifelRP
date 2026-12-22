@@ -91,7 +91,7 @@ The phone then shows a simulated drive. The demo has **its own save** (`data/eif
 
 Open **Settings → Real Phone (Wi-Fi QR)** on the phone overlay, switch on Wi-Fi access and scan the code with the device. It has to be in the same network. Alternatively start with `start_eifelrp.bat --lan` and open the address shown in the console window. If Windows asks about the firewall, allow **private** networks only.
 
-> There is no password. While Wi-Fi access is on, every device in your network can open and operate EifelRP. The setting **stays on after a restart** until you switch it off again. Use it at home only, not in public or shared networks.
+> Only devices opened through the QR code or the full link (it ends in `?pair=…`) get in. Each stays paired through a cookie. **Whoever has the link can operate EifelRP**, so do not share it or show it in a stream. To unpair every device, switch Wi-Fi access off and on again, then scan the new code. Only the PC itself can switch Wi-Fi access. The connection is not encrypted, and the setting **stays on after a restart** until you switch it off again. Use it at home only, not in public or shared networks.
 
 ## VR with OpenKneeboard (experimental)
 

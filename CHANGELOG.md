@@ -16,6 +16,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Removed
 - Car insurance, including its switch in Settings and the card in EifelBank. It had little effect on the economy for a lot of complexity. Old saves keep working: past premiums stay in the bank history, no new ones are charged.
+### Security
+- Other websites open in a browser on the PC can no longer change your save: the server no longer allows cross-origin access and rejects changes and live connections that come from another site. Request bodies must be sent as `application/json`.
+- Wi-Fi access needs pairing: the QR code and link carry a random token, stored in `data/lan_token.txt`. Devices without it are rejected, so **phones used before this version have to scan the code once more**. Switching Wi-Fi access off and on creates a new token and disconnects all devices. Only the PC can switch it.
 
 ### Fixed
 - Map, phone and speed display no longer freeze for good after an error in the telemetry loop. One failing step used to stop the stream silently until a restart. The loop now keeps running and writes the error to `data/eifelrp_errors.txt`.

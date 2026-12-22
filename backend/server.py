@@ -32,7 +32,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend import APP_VERSION
-from backend import career_jobs, console_de, driving_record, extras, single_instance
+from backend import career_jobs, console_de, driving_record, extras, pairing, single_instance
 console_de.install()
 
 from backend.carplay import (
@@ -223,6 +223,7 @@ class EifelCompanionApp:
             on_ws_connect=self._on_ws_connect,
             on_ws_message=self._on_ws_message,
         )
+        self.server.pair_token = pairing.load_token()
         self._register_routes()
 
         self.hotkey = (
@@ -1264,8 +1265,9 @@ class EifelCompanionApp:
         lan_ip = detect_lan_ip()
         port = int(self.port)
         lan_enabled = self.server.host == "0.0.0.0"
-        phone_url = f"http://{lan_ip}:{port}/phone.html"
-        dashboard_url = f"http://{lan_ip}:{port}/"
+        pair = f"?{pairing.QUERY_KEY}={self.server.pair_token}"
+        phone_url = f"http://{lan_ip}:{port}/phone.html{pair}"
+        dashboard_url = f"http://{lan_ip}:{port}/{pair}"
         qr_svg = ""
         qr_error = None
         if lan_ip != "127.0.0.1":
@@ -1290,15 +1292,21 @@ class EifelCompanionApp:
         return 200, {"lan": self._build_lan_info()}
 
     async def _api_toggle_lan(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+        if not req.is_local:
+            return 403, {"error": "Wi-Fi access can only be switched on the PC."}
         body = req.json()
         want = bool(body.get("enabled", True))
         target_host = "0.0.0.0" if want else "127.0.0.1"
+        if want and self.server.host != target_host:
+            self.server.pair_token = pairing.new_token()  # off and on again = pair anew
         try:
             new_host, new_port = await self.server.rebind_host(target_host)
             self.host = new_host
             self.port = new_port
         except OSError as exc:
             return 500, {"error": f"Could not switch Wi-Fi access ({exc}). Try launching with start_eifelrp.bat --lan."}
+        if not want:
+            await self.server.drop_remote_clients()
         cfg = self.db.set_overlay_config({"lan_enabled": want})
         info = self._build_lan_info()
         print(
@@ -1963,7 +1971,9 @@ class EifelCompanionApp:
             )
         print(f"  Dashboard : http://{self.host}:{self.port}/", flush=True)
         print(f"  Overlay   : http://{self.host}:{self.port}/?overlay=1", flush=True)
-        print(f"  Phone Web : http://{self.host}:{self.port}/phone.html", flush=True)
+        local_only = pairing.is_loopback(self.host)
+        phone_web = f"http://{self.host}:{self.port}/phone.html" if local_only else self._build_lan_info()["phone_url"]
+        print(f"  Phone Web : {phone_web}", flush=True)
         if self.hotkey is not None:
             print(f"  Pin Hotkey: [{self.pin_key}] (works globally while driving in ACE)", flush=True)
         print(f"  POIs      : {len(self._cached_pois)} loaded" + (f" (+{self._seeded_poi_count} ACE starter presets seeded)" if self._seeded_poi_count else ""), flush=True)
