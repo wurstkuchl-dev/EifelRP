@@ -844,7 +844,7 @@ class EifelCompanionApp:
                 asyncio.create_task(self._career_refill(jtype))
             elif jtype == "courier":  # the offer is gone for good, fill the list again
                 asyncio.create_task(self._refresh_offers_background(kind="courier"))
-        if prev and prev.get("client_pauses"):  # a test run broken off: free, but the client takes a break
+        if prev and prev.get("client_pauses"):  # a test run broken off: free, but the works contract starts again
             await self._sync_and_broadcast_messages()
         await self.server.broadcast_json(
             {"type": "contract_event", "event": ev, "contracts": snap, "contract_live": None}

@@ -1566,7 +1566,7 @@ class CareerJobs:
                 fee = self.charge_cancelled_transfer(active, telemetry)
                 self.store_handed_back(car)
             self.db.set_active_contract(None)
-            if active["job_type"] == "test_run":  # the client takes it like a bad run
+            if active["job_type"] == "test_run":  # the works contract of the client starts again
                 c._note_abandoned_guest(str(active.get("client") or ""), works=True)
             if c.get_clean_streak() > 0:
                 self.db.set_clean_streak(0)
@@ -1623,8 +1623,10 @@ class CareerJobs:
             title_word = "Rescue"
             cargo = str(active.get("cargo") or "Roadside Assistance")
             rating = stars
-            if stars is None and active.get("target_sec") is not None:  # no deadline, no wait to rate
-                rating = roadside_stars("on_time" if on_time else "late" if active.get("late_ok") else "too_late", clean)
+            if stars is None:  # nobody rides along, the customer rates the wait. No deadline: nobody waited
+                waited = active.get("target_sec") is not None
+                arrival = "on_time" if on_time or not waited else "late" if active.get("late_ok") else "too_late"
+                rating = roadside_stars(arrival, clean)
             if rating is not None:
                 cargo += f" · {rating:.1f}★"  # read by RegularGuests
         elif jt == "test_run":

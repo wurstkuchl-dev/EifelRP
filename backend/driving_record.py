@@ -12,7 +12,7 @@ Regular guests: derived entirely from contract_history plus the guests set down 
 
 Works contracts: the client of a test run remembers your points in the same way.
   From WORKS_GOOD_RUNS runs above WORKS_GOOD_POINTS on they pay more, below WORKS_BAD_POINTS they pause.
-  A run broken off after its start counts as a bad one.
+  A run broken off after its start starts the count again, without a pause.
 
 Can be switched off under Settings (backend/extras.py).
 """
@@ -38,7 +38,7 @@ BONUS_PER_LEVEL_PCT = 10
 WORKS_GOOD_POINTS = 80  # a run counts towards the contract above this
 WORKS_BAD_POINTS = 50  # below this the client stops booking for now and the count starts again
 WORKS_GOOD_RUNS = 3  # good runs for the first level, one more for each further level
-WORKS_AVG_RUNS = 3  # the average of this many latest runs has to be above WORKS_GOOD_POINTS as well
+WORKS_AVG_RUNS = 3  # the phone shows the average of this many latest runs, the level does not depend on it
 
 # --- Roadside assistance without a tow: nobody rides along, so the customer rates the wait ---
 ROADSIDE_STARS = {"on_time": 5.0, "late": 4.0, "too_late": 2.5}
@@ -66,10 +66,12 @@ def _rescue_rating(row: Any, stars: str | None) -> float | None:
         arrival = "on_time"
     elif float(row["time_bonus_eur"] or 0.0) > 0:
         arrival = "late"
-    elif "time_bonus_eur" in (EifelDatabase._parse_receipt(row["receipt"]) or {}):
+    elif (receipt := EifelDatabase._parse_receipt(row["receipt"])) is None:
+        return None  # not known: no rating
+    elif "time_bonus_eur" in receipt:
         arrival = "too_late"
     else:
-        return None  # no deadline (accepted next to the car), or not known: no rating
+        arrival = "on_time"  # no deadline (accepted next to the car): nobody waited
     return roadside_stars(arrival, bool(row["clean"]))
 
 
@@ -128,16 +130,18 @@ class RegularGuests:
         return out
 
     def works_states(self) -> dict[str, dict[str, Any]]:
-        """Test run clients: last and average points, contract level and how long they pause."""
+        """Test run clients: last and average points, contract level and how long they pause.
+
+        A run broken off starts the count again, only a run below WORKS_BAD_POINTS makes the client pause.
+        """
         rows = self._history()
         aborted = {str(e["name"]): e for e in self.contracts.abandoned_guests() if e.get("works")}  # the latest each
         runs: dict[str, list[int]] = {}  # since the last bad run
         out: dict[str, dict[str, Any]] = {}
         for name, e in aborted.items():
-            done = sum(1 for row in rows if int(row["id"]) > int(e["after_id"]))
             out[name] = {
                 "level": 0, "points": None, "avg_points": None, "good_runs": 0, "aborted": True,
-                "block_left": max(0, BLOCK_JOBS - done), "bad": True, "ride_id": e["key"],
+                "block_left": 0, "bad": False, "ride_id": e["key"],
             }
         for idx, row in enumerate(rows):
             m = _TEST_RE.match(str(row["cargo"])) if str(row["tier"]).startswith("test:") else None
@@ -149,9 +153,7 @@ class RegularGuests:
             good = sum(1 for p in since if p > WORKS_GOOD_POINTS)
             last = since[-WORKS_AVG_RUNS:] or [points]
             avg = sum(last) / len(last)
-            level = 0
-            if good >= WORKS_GOOD_RUNS and avg > WORKS_GOOD_POINTS:
-                level = min(MAX_LEVEL, good - WORKS_GOOD_RUNS + 1)
+            level = min(MAX_LEVEL, good - WORKS_GOOD_RUNS + 1) if good >= WORKS_GOOD_RUNS else 0
             left = BLOCK_JOBS - (len(rows) - 1 - idx) if bad else 0
             out[m[1]] = {
                 "level": level, "points": points, "avg_points": round(avg, 1), "good_runs": good, "aborted": False,
@@ -403,15 +405,10 @@ class RegularGuests:
         for name, st in works.items():
             if st["level"]:
                 body = f"Works contract for {name}, now level {st['level']}: +{st['level'] * BONUS_PER_LEVEL_PCT}% pay for test runs."
-            elif st["block_left"] and st["aborted"]:
-                body = f"The test run for {name} was broken off, no more bookings for now. {wait(st)}"
+            elif st["aborted"] and levels.get(name):
+                body = f"The test run for {name} was broken off. The works contract starts again from zero."
             elif st["block_left"]:
                 body = f"The last test run for {name} went badly ({st['points']} points), no more bookings for now. {wait(st)}"
-            elif levels.get(name):
-                body = (
-                    f"Works contract for {name}, on hold: {int(st['avg_points'])} points on average in the last {WORKS_AVG_RUNS} runs. "
-                    f"The extra comes back above {WORKS_GOOD_POINTS}."
-                )
             else:
                 continue
             ev = messages._emit_msg(

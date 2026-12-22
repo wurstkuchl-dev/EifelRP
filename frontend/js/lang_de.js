@@ -24,7 +24,7 @@
     "Pair again: scan the QR code on the PC": "Neu koppeln: QR-Code am PC scannen",
     "Confirm? Streak lost": "Wirklich? Serie geht verloren",
     "1.0★ rating": "1,0★-Bewertung",
-    "Confirm? Client pauses for 5 jobs": "Wirklich? Hersteller pausiert 5 Aufträge",
+    "Confirm? Works contract starts again": "Wirklich? Werksvertrag beginnt neu",
     // --- Fahrgäste, Reiter Stammgäste (phone.js renderRegulars) ---
     "Regulars": "Stammgäste",
     "Guests": "Gäste",
@@ -1756,9 +1756,7 @@
     ["{x} was not happy with your help ({n}★) and won't book you for now. Finish {n2} more jobs, then you get another chance.", "{x} war mit deiner Hilfe unzufrieden ({n}★) und ruft dich vorerst nicht mehr an. Nach {n2} weiteren Aufträgen bekommst du wieder eine Chance."],
     ["{x} rated you {n}★ this time and is no longer a regular guest. The extra is gone for now.", "{x} gibt dir diesmal {n}★ und ist kein Stammgast mehr. Der Zuschlag fällt vorerst weg."],
     ["Works contract for {x}, now level {n}: +{n2}% pay for test runs.", "Werksvertrag, Auftraggeber: {x}. Jetzt Stufe {n}: +{n2} % Lohn für Testfahrten."],
-    ["Works contract for {x}, on hold: {n} points on average in the last {n2} runs. The extra comes back above {n3}.", "Werksvertrag ruht, Auftraggeber: {x}. Schnitt der letzten {n2} Fahrten: {n} Punkte. Den Zuschlag gibt es wieder ab über {n3}."],
-    ["The test run for {x} was broken off, no more bookings for now. Finish {n2} more job, then you get another chance.", "Die Testfahrt wurde abgebrochen, Auftraggeber: {x}. Von dort kommt vorerst nichts mehr. Nach {n2} weiteren Auftrag bekommst du wieder eine Chance."],
-    ["The test run for {x} was broken off, no more bookings for now. Finish {n2} more jobs, then you get another chance.", "Die Testfahrt wurde abgebrochen, Auftraggeber: {x}. Von dort kommt vorerst nichts mehr. Nach {n2} weiteren Aufträgen bekommst du wieder eine Chance."],
+    ["The test run for {x} was broken off. The works contract starts again from zero.", "Die Testfahrt wurde abgebrochen, Auftraggeber: {x}. Der Werksvertrag beginnt wieder bei null."],
     ["The last test run for {x} went badly ({n} points), no more bookings for now. Finish {n2} more job, then you get another chance.", "Die letzte Testfahrt lief schlecht ({n} Punkte), Auftraggeber: {x}. Von dort kommt vorerst nichts mehr. Nach {n2} weiteren Auftrag bekommst du wieder eine Chance."],
     ["The last test run for {x} went badly ({n} points), no more bookings for now. Finish {n2} more jobs, then you get another chance.", "Die letzte Testfahrt lief schlecht ({n} Punkte), Auftraggeber: {x}. Von dort kommt vorerst nichts mehr. Nach {n2} weiteren Aufträgen bekommst du wieder eine Chance."],
     // Car insurance was removed, old saves still contain its transactions and welcome message

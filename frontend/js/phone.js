@@ -8039,7 +8039,7 @@ function cancelConfirmText() {
   const cl = state.contractLive?.job_type === active?.job_type ? state.contractLive : null;
   if (!active || (cl?.stage || active.stage) !== "to_dropoff" || active.job_type === "taxi") return "Confirm?";
   // A running test run costs nothing, but the client counts it as a bad one
-  if (active.job_type === "test_run") return state.contracts?.regulars?.enabled ? "Confirm? Client pauses for 5 jobs" : "Confirm?";
+  if (active.job_type === "test_run") return state.contracts?.regulars?.enabled ? "Confirm? Works contract starts again" : "Confirm?";
   const parts = ["Confirm? Streak lost"];
   if (["passenger", "group", "rescue"].includes(active.job_type)) parts.push("1.0★ rating");
   if (isTourType(active.job_type)) {
