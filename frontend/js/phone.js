@@ -720,15 +720,16 @@ const RECEIPT_MISSING = "No breakdown was saved for this payout, only the total.
 
 // [label, amount] lines of a saved receipt. A job without that part has no line.
 function receiptLines(rc, jobType) {
+  const works = jobType === "test" || jobType === "test_run"; // their extra comes from the works contract
   const rows = [];
   const add = (label, val) => {
     if (val != null) rows.push([label, Number(val)]);
   };
   add("Base pay", rc.base_eur);
-  add(`Regular guest +${rc.regular_pct}%`, rc.regular_eur);
+  add(`${works ? "Works contract" : "Regular guest"} +${rc.regular_pct}%`, rc.regular_eur);
   add(`Car class ${rc.class_mult}×`, rc.class_eur);
   add("Time bonus", rc.time_bonus_eur);
-  add(["ride", "passenger", "taxi", "group"].includes(jobType) ? "Tip" : jobType === "test" || jobType === "test_run" ? "Performance bonus" : "Clean bonus", rc.clean_bonus_eur);
+  add(["ride", "passenger", "taxi", "group"].includes(jobType) ? "Tip" : works ? "Performance bonus" : "Clean bonus", rc.clean_bonus_eur);
   add(`Streak +${rc.streak_pct}%`, rc.streak_eur);
   if (rc.deduction_eur != null) add("Damage deduction", -Number(rc.deduction_eur));
   return rows;
@@ -755,14 +756,19 @@ function receiptNote(text) {
 
 function receiptNodes(rc, jobType, total) {
   if (!rc) return [receiptRow("Total", formatEur(total, 2), "pos"), receiptNote(RECEIPT_MISSING)];
+  const works = jobType === "test" || jobType === "test_run";
   const nodes = receiptLines(rc, jobType).map(([label, val]) => receiptRow(label, formatEur(val, 2), val < 0 ? "warn" : ""));
   nodes.push(receiptRow("Total", formatEur(rc.total_eur, 2), "pos"));
   if (rc.regular_eur || rc.class_eur || rc.streak_eur) {
-    nodes.push(receiptNote("Regular guest, then car class, then streak, each on the result so far without bonuses, rounded to €10."));
+    nodes.push(receiptNote(works
+      ? "Works contract, then car class, then streak, each on the result so far without bonuses, rounded to €10."
+      : "Regular guest, then car class, then streak, each on the result so far without bonuses, rounded to €10."));
   }
   // bonuses are booked with these extras already in them
   if ((rc.class_eur || rc.regular_eur) && (rc.time_bonus_eur || rc.clean_bonus_eur)) {
-    nodes.push(receiptNote("Bonuses already include the car class and regular guest extra."));
+    nodes.push(receiptNote(works
+      ? "Bonuses already include the car class and works contract extra."
+      : "Bonuses already include the car class and regular guest extra."));
   }
   return nodes;
 }
@@ -1190,8 +1196,11 @@ function renderEconomy() {
 }
 
 // --- Phase 4A: Virtual Garage & Dealership ---
+// Halves go to the even ten like Python's round() in the backend, so the card shows what is paid.
 function round10(val) {
-  return Math.round((Number(val) || 0) / 10) * 10;
+  const tens = (Number(val) || 0) / 10;
+  const up = Math.round(tens);
+  return (up - tens === 0.5 && up % 2 ? up - 1 : up) * 10;
 }
 
 function mergeGarageSnapshot(snap) {
@@ -4667,6 +4676,7 @@ function buildGigCard(o, { pMult, allowed, busy, contextRow }) {
     c.textContent = txt;
     req.appendChild(c);
   };
+  if (o.guest_bonus_pct > 0) addReq(`${o.job_type === "test_run" ? "Works contract" : "Regular"} +${o.guest_bonus_pct}%`); // already in the pay
   const rq = o.requirements || {};
   if (rq.seats_needed) addReq(`Needs ${rq.seats_needed} seats`);
   if (rq.car_name) addReq(`Car: ${rq.car_name}${rq.car_tier_label ? ` (${rq.car_tier_label})` : ""}`);
@@ -4894,6 +4904,7 @@ function renderGigsLive() {
   const clean = cl ? Boolean(cl.clean) : active.clean !== false;
   const cb = Number(active.clean_bonus_eur || 0); // already includes the car tier
   if (cb > 0 || !clean) addChip(clean ? `Clean +${formatEur(cb, 0)}` : "Clean Lost", clean ? "ok" : "lost");
+  if (active.guest_bonus_pct > 0) addChip(`${jt === "test_run" ? "Works contract" : "Regular"} +${active.guest_bonus_pct}%`, "ok");
   const elapsed = Number(cl?.elapsed_sec ?? active.elapsed_sec ?? 0);
   if (elapsed > 0) addChip(formatClockSec(elapsed), "exp");
 
@@ -7859,7 +7870,7 @@ function cancelConfirmText() {
   const cl = state.contractLive?.job_type === active?.job_type ? state.contractLive : null;
   if (!active || (cl?.stage || active.stage) !== "to_dropoff" || ["taxi", "test_run"].includes(active.job_type)) return "Confirm?";
   const parts = ["Confirm? Streak lost"];
-  if (active.job_type === "passenger") parts.push("1.0★ rating");
+  if (["passenger", "group", "rescue"].includes(active.job_type)) parts.push("1.0★ rating");
   if (active.job_type === "transfer" && Number(cl?.damage_taken ?? active.damage_taken ?? 0) > 0) {
     const fee = Number(cl?.damage_fee_eur ?? 0);
     parts.push(fee > 0 ? `Damage charged: ${formatEur(fee, 0)}` : "damage will be charged");
