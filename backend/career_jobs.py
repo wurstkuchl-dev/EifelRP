@@ -26,6 +26,7 @@ import time
 import uuid
 from typing import Any
 
+from backend import extras
 from backend.car_catalog import CAR_BY_ID, CAR_CATALOG, CAR_TIERS, SINGLE_SEATER_IDS, match_catalog_car, normalize_car_name
 from backend.contracts import (
     CLEAN_DAMAGE_LIMIT,
@@ -606,6 +607,65 @@ class CareerJobs:
         self.offers = self.regulars.switch_special(self.offers)
         self._save_offers()
 
+    def recast_offers(self) -> None:
+        """Open offers of people who stopped booking go to someone else, see RegularGuests.recast."""
+        people, clients = self.regulars.blocked(), self.regulars.blocked(works=True)
+        out = [self._recast(o, clients if o["job_type"] == "test_run" else people) for o in self.offers]
+        if any(a is not b for a, b in zip(out, self.offers)):
+            self.offers = out
+            self._save_offers()
+
+    def _recast(self, offer: dict[str, Any], blocked: set[str]) -> dict[str, Any]:
+        """The same job, route and list price with other people instead of the blocked ones."""
+        jt = offer["job_type"]
+        o = dict(offer.get("plain_offer") or offer)
+        stops = [dict(s) for s in o["stops"]]
+        levels: dict[str, int] = {}
+        if jt == "test_run" and offer.get("client") in blocked:
+            client = self.regulars.pick(self._rng, [(c,) for c in TEST_CLIENTS], works=True)[0][0]
+            new = [client]
+            o.update(client=client, cargo=f"{client} · {len(o['tasks'])} sections")
+        elif jt == "rescue" and offer.get("customer_name") in blocked:
+            name, role = self.regulars.pick(self._rng, RESCUE_CUSTOMERS)[0]
+            new = [name]
+            o.update(cargo=f"{o['problem']} · {name}", customer_name=name, customer_role=role)
+            if o.get("tow"):
+                o["passenger_name"] = name
+                stops[-1]["label"] = f"Take {name} to the workshop"
+        elif jt == "group" and any(p["name"] in blocked for p in offer["passengers"]):
+            staying = {p["name"] for p in offer["passengers"]} - blocked
+            levels = {p["name"]: int(p.get("guest_level") or 0) for p in offer["passengers"] if p["name"] in staying}
+            others = self.regulars.pick(self._rng, [r for r in GROUP_RIDERS if r[0] not in staying], len(offer["passengers"]) - len(staying))
+            new = [r[0] for r in others]
+            riders = []
+            for p in o["passengers"]:
+                if p["name"] not in staying:
+                    name, role, quote = others.pop(0)
+                    p = {**p, "name": name, "role": role, "quote": quote}
+                    stops[p["stop_idx"]]["label"] = f"Pick up {name}"
+                riders.append(p)
+            names = " & ".join(p["name"] for p in riders)
+            stops[-1]["label"] = f"Drop off {names}"
+            o.update(passengers=riders, passenger_name=names)
+        else:
+            return offer
+        if blocked.issuperset(new) and not offer.get("guest_level"):
+            return offer  # nobody else is left: the second chance stays
+        o.update(stops=stops, pickup=dict(stops[0]), dropoff=dict(stops[-1]))
+        return self.regulars.price_special(o, levels)
+
+    def _broken_off(self, active: dict[str, Any]) -> dict[str, Any]:
+        """The offer of a test run that was cancelled while it was measured: another client, no extra."""
+        offer = active["_offer_backup"]
+        if not extras.settings["regular_guests"]:
+            return offer
+        states = self.regulars.works_states()
+        free = [c for c in TEST_CLIENTS if not (states.get(c) or {}).get("block_left")] or list(TEST_CLIENTS)
+        client = self._rng.choice([c for c in free if not (states.get(c) or {}).get("level")] or free)
+        o = dict(offer.get("plain_offer") or offer)
+        o.update(client=client, cargo=f"{client} · {len(o['tasks'])} sections")
+        return self.regulars.price_special(o, {client: 0})
+
     def find(self, offer_id: str) -> dict[str, Any] | None:
         oid = str(offer_id or "").strip()
         return next((dict(o) for o in self.offers if o["id"] == oid), None)
@@ -1150,6 +1210,8 @@ class CareerJobs:
                 fee = self.charge_cancelled_transfer(active, telemetry)
                 self.store_handed_back(car)
             self.db.set_active_contract(None)
+            if active["job_type"] == "test_run":  # the client takes it like a bad run
+                c._note_abandoned_guest(str(active.get("client") or ""), works=True)
             if c.get_clean_streak() > 0:
                 self.db.set_clean_streak(0)
         if car is not None:
@@ -1203,12 +1265,12 @@ class CareerJobs:
             elif time_bonus > 0:
                 tags.append("a bit late")
             title_word = "Rescue"
-            if stars is None:
-                in_time = on_time or active.get("target_sec") is None  # no deadline: you were next to the car
-                rating = roadside_stars("on_time" if in_time else "late" if active.get("late_ok") else "too_late", clean)
-            else:
-                rating = stars
-            cargo = f"{active.get('cargo') or 'Roadside Assistance'} · {rating:.1f}★"  # read by RegularGuests
+            cargo = str(active.get("cargo") or "Roadside Assistance")
+            rating = stars
+            if stars is None and active.get("target_sec") is not None:  # no deadline, no wait to rate
+                rating = roadside_stars("on_time" if on_time else "late" if active.get("late_ok") else "too_late", clean)
+            if rating is not None:
+                cargo += f" · {rating:.1f}★"  # read by RegularGuests
         elif jt == "test_run":
             scores = [int(t.get("score") or 0) for t in active.get("tasks") or []]
             avg = sum(scores) / len(scores) if scores else 0.0
@@ -1629,6 +1691,13 @@ def install(app: Any) -> None:
     cancel_active, get_snapshot, note_ticket = contracts.cancel_active, contracts.get_snapshot, contracts.note_blitzer_ticket
     reset_all = contracts.reset_all
 
+    def recast() -> None:
+        try:
+            app.guests.recast()
+        except Exception:  # the job itself is already settled
+            if app.db.report_error is not None:
+                app.db.report_error("regular guests")
+
     def find_offer_any(offer_id: str) -> dict[str, Any] | None:
         return jobs.find(offer_id) or find_offer(offer_id)
 
@@ -1640,8 +1709,12 @@ def install(app: Any) -> None:
     def update_any(telemetry: dict[str, Any], **kw: Any) -> Any:
         active = contracts.active
         if active is not None and active.get("job_type") in CAREER_TYPES:
-            return jobs.update(telemetry, vehicle_allowed=bool(kw.get("vehicle_allowed", True)), now=kw.get("now"))
-        return update(telemetry, **kw)
+            out = jobs.update(telemetry, vehicle_allowed=bool(kw.get("vehicle_allowed", True)), now=kw.get("now"))
+        else:
+            out = update(telemetry, **kw)
+        if any(e["kind"] in ("contract_completed", "contract_failed") for e in out[0]):
+            recast()
+        return out
 
     def cancel_any() -> Any:
         prev = contracts.active
@@ -1651,7 +1724,11 @@ def install(app: Any) -> None:
                 if prev is not None and prev.get("job_type") in CAREER_TYPES:
                     jobs._reset_runtime()
                     jobs.hand_back(prev)
-                    if not out.get("cancel_failed"):
+                    if prev["job_type"] == "test_run" and int(prev.get("stop_idx") or 0) >= 1:
+                        contracts._note_abandoned_guest(str(prev.get("client") or ""), works=True)
+                        jobs.restore_offer({"_offer_backup": jobs._broken_off(prev)})
+                        out["client_pauses"] = True
+                    elif not out.get("cancel_failed"):
                         jobs.restore_offer(prev)
                     elif prev["job_type"] in ("rescue", "group"):
                         jobs.note_set_down(prev)
@@ -1660,6 +1737,8 @@ def install(app: Any) -> None:
         except BaseException:
             contracts.active = prev  # nothing was saved, the job goes on
             raise
+        if prev is not None:
+            recast()
         return out
 
     def snapshot_any() -> dict[str, Any]:
@@ -1700,6 +1779,7 @@ def install(app: Any) -> None:
             trial.state = None
             trial._save()
 
+    recast()  # offers restored from the save game
     contracts.find_offer = find_offer_any
     contracts.accept_offer = accept_any
     contracts.update = update_any

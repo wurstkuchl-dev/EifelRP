@@ -12,6 +12,7 @@ Regular guests: derived entirely from contract_history plus the guests set down 
 
 Works contracts: the client of a test run remembers your points in the same way.
   From WORKS_GOOD_RUNS runs above WORKS_GOOD_POINTS on they pay more, below WORKS_BAD_POINTS they pause.
+  A run broken off after its start counts as a bad one.
 
 Can be switched off under Settings (backend/extras.py).
 """
@@ -24,6 +25,7 @@ from typing import Any
 
 from backend import extras
 from backend.contracts import RIDE_STYLES, _poi_stop, _round10, compute_ride_payout
+from backend.database import EifelDatabase
 
 # --- Regular guests ---
 HAPPY_STARS = 4.5  # a ride counts towards regular guest from here
@@ -41,6 +43,8 @@ WORKS_AVG_RUNS = 3  # the average of this many latest runs has to be above WORKS
 # --- Roadside assistance without a tow: nobody rides along, so the customer rates the wait ---
 ROADSIDE_STARS = {"on_time": 5.0, "late": 4.0, "too_late": 2.5}
 ROADSIDE_UNCLEAN_STARS = 1.0  # less with damage or a ticket
+
+SEEN_META_KEY = "guests_seen"  # what Elena and Marco have already written about: {name: [level, id of the bad ride]}
 
 _RIDE_RE = re.compile(r"^(.+) · (\d(?:\.\d)?)★$")
 _RIDER_RE = re.compile(r"^(.+?)(?: (\d(?:\.\d)?)★)?$")  # group ride: own stars only if they differ
@@ -62,10 +66,10 @@ def _rescue_rating(row: Any, stars: str | None) -> float | None:
         arrival = "on_time"
     elif float(row["time_bonus_eur"] or 0.0) > 0:
         arrival = "late"
-    elif not row["receipt"]:
-        return None  # too late or no deadline at all: cannot be told apart
+    elif "time_bonus_eur" in (EifelDatabase._parse_receipt(row["receipt"]) or {}):
+        arrival = "too_late"
     else:
-        arrival = "too_late" if "time_bonus_eur" in json.loads(row["receipt"]) else "on_time"
+        return None  # no deadline (accepted next to the car), or not known: no rating
     return roadside_stars(arrival, bool(row["clean"]))
 
 
@@ -97,13 +101,14 @@ class RegularGuests:
     def _history(self) -> list[Any]:
         with self.db.transaction():
             return self.db._conn.execute(
-                "SELECT id, cargo, tier, clean, on_time, time_bonus_eur, receipt FROM contract_history ORDER BY id"
+                "SELECT id, cargo, tier, clean, on_time, time_bonus_eur, receipt FROM contract_history"
+                " WHERE tier <> 'chain:part' ORDER BY id"  # one delivery of a tour, the tour has its own entry
             ).fetchall()
 
     def states(self) -> dict[str, dict[str, Any]]:
         rows = self._history()
         out: dict[str, dict[str, Any]] = {}
-        abandoned = {str(e["name"]): e for e in self.contracts.abandoned_guests()}
+        abandoned = {str(e["name"]): e for e in self.contracts.abandoned_guests() if not e.get("works")}
         for idx, row in enumerate(rows):
             for name, stars in _ratings(row):
                 prev = out.get(name)
@@ -125,12 +130,19 @@ class RegularGuests:
     def works_states(self) -> dict[str, dict[str, Any]]:
         """Test run clients: last and average points, contract level and how long they pause."""
         rows = self._history()
+        aborted = {str(e["name"]): e for e in self.contracts.abandoned_guests() if e.get("works")}  # the latest each
         runs: dict[str, list[int]] = {}  # since the last bad run
         out: dict[str, dict[str, Any]] = {}
+        for name, e in aborted.items():
+            done = sum(1 for row in rows if int(row["id"]) > int(e["after_id"]))
+            out[name] = {
+                "level": 0, "points": None, "avg_points": None, "good_runs": 0, "aborted": True,
+                "block_left": max(0, BLOCK_JOBS - done), "bad": True, "ride_id": e["key"],
+            }
         for idx, row in enumerate(rows):
             m = _TEST_RE.match(str(row["cargo"])) if str(row["tier"]).startswith("test:") else None
-            if not m:
-                continue
+            if not m or (m[1] in aborted and int(row["id"]) <= int(aborted[m[1]]["after_id"])):
+                continue  # breaking off starts the count again
             points = int(m[2])
             bad = points < WORKS_BAD_POINTS
             since = runs[m[1]] = [] if bad else runs.get(m[1], []) + [points]
@@ -142,8 +154,8 @@ class RegularGuests:
                 level = min(MAX_LEVEL, good - WORKS_GOOD_RUNS + 1)
             left = BLOCK_JOBS - (len(rows) - 1 - idx) if bad else 0
             out[m[1]] = {
-                "level": level, "points": points, "avg_points": round(avg, 1), "good_runs": good,
-                "block_left": max(0, left), "ride_id": int(row["id"]),
+                "level": level, "points": points, "avg_points": round(avg, 1), "good_runs": good, "aborted": False,
+                "block_left": max(0, left), "bad": bad, "ride_id": int(row["id"]),
             }
         return out
 
@@ -151,13 +163,13 @@ class RegularGuests:
         """Everyone who has rated you, best first: `regulars` in the contracts snapshot of the phone."""
 
         def order(e: dict[str, Any]) -> tuple:
-            return -e["level"], e["block_left"], -e.get("stars", e.get("points", 0)), e["name"]
+            return -e["level"], e["block_left"], -(e.get("stars") or e.get("points") or 0), e["name"]
 
         def entry(name: str, st: dict[str, Any], *keys: str) -> dict[str, Any]:
             out = {"name": name, "level": st["level"], "bonus_pct": st["level"] * BONUS_PER_LEVEL_PCT}
             return {**out, "block_left": st["block_left"], **{k: st[k] for k in keys}}
 
-        works = ("points", "avg_points", "good_runs")
+        works = ("points", "avg_points", "good_runs", "aborted")
         return {
             "enabled": bool(extras.settings["regular_guests"]),
             "max_level": MAX_LEVEL,
@@ -240,11 +252,33 @@ class RegularGuests:
         rest = sorted((w for w in pool if w not in out), key=lambda w: value(w, "block_left"))
         return out + rest[: n - len(out)]
 
-    def price_special(self, offer: dict[str, Any]) -> dict[str, Any]:
+    def blocked(self, *, works: bool = False) -> set[str]:
+        return {n for n, st in (self.works_states() if works else self.states()).items() if st["block_left"]}
+
+    def recast(self) -> None:
+        """Someone may have stopped booking: open offers with them get other people. All other offers keep their price."""
+        if not extras.settings["regular_guests"]:
+            return
+        blocked, offers, out = self.blocked(), self.contracts.ride_offers, []
+        for o in offers:
+            if o.get("passenger_name") in blocked and isinstance(o.get("plain_offer"), dict):
+                used = {x.get("passenger_name") for x in offers}
+                riders = RIDE_STYLES.get(str(o.get("ride_style")), RIDE_STYLES["chill"])["riders"]
+                if o.get("guest_level") or any(r[0] not in blocked | used for r in riders):
+                    o = dict(o["plain_offer"])  # apply() names someone else
+            out.append(o)
+        self.contracts.ride_offers = out
+        self.apply()
+        if self.career is not None:
+            self.career.recast_offers()
+
+    def price_special(self, offer: dict[str, Any], levels: dict[str, int] | None = None) -> dict[str, Any]:
         """A special job with the extra of its regular guests or works contract. Processed ones stay as they are.
 
         A group pays the average extra of its passengers, each of them pays an equal share.
+        `levels`: people whose level is already fixed in this offer.
         """
+        fixed = levels or {}
         jt = offer.get("job_type")
         if not extras.settings["regular_guests"] or "guest_level" in offer or jt not in ("rescue", "test_run", "group"):
             return offer
@@ -254,15 +288,16 @@ class RegularGuests:
             riders = []
             for p in offer["passengers"]:
                 st = states.get(p["name"])
-                level = st["level"] if st else 0
+                level = fixed.get(p["name"], st["level"] if st else 0)
                 quote = self._quote({**st, "level": min(1, level)} if st else None, p["quote"])  # no long way here
                 riders.append({**p, "quote": quote, "guest_level": level, "guest_bonus_pct": level * BONUS_PER_LEVEL_PCT})
             out["passengers"] = riders
             level = max(p["guest_level"] for p in riders)
             pct = int(round(sum(p["guest_bonus_pct"] for p in riders) / len(riders)))
         else:
-            st = states.get(str(offer.get("client" if jt == "test_run" else "customer_name")))
-            level = st["level"] if st else 0
+            name = str(offer.get("client" if jt == "test_run" else "customer_name"))
+            st = states.get(name)
+            level = fixed.get(name, st["level"] if st else 0)
             pct = level * BONUS_PER_LEVEL_PCT
         out.update(guest_level=level, guest_bonus_pct=pct)
         for key in ("base_eur", "clean_bonus_eur", "time_bonus_eur"):
@@ -293,6 +328,7 @@ class RegularGuests:
         self.apply()
         if self.career is not None:
             self.career.reprice_offers()
+        self.recast()
 
     def _longer_route(self, offer: dict, offers: list, pois: list, telemetry: dict | None, style: str) -> None:
         taken = {int(o["pickup"]["poi_id"]) for o in offers if o is not offer}
@@ -312,15 +348,38 @@ class RegularGuests:
         )
 
     def new_messages(self, messages: Any, game_clock: str) -> list[dict[str, Any]]:
-        """Elena reports when someone becomes a regular or stops booking for now, Marco does so for test run clients."""
-        if not extras.settings["regular_guests"]:
-            return []
+        """Elena reports a new level or a new block of a guest, Marco does so for test run clients."""
+        with self.db.transaction():
+            row = self.db._conn.execute("SELECT value FROM meta WHERE key = ?", (SEEN_META_KEY,)).fetchone()
+            try:
+                seen = json.loads(row["value"]) if row else None
+            except ValueError:
+                seen = None
+            guests, works = self.states(), self.works_states()
+            now = {n: [st["level"], str(st["ride_id"]) if st["stars"] < ANGRY_STARS else ""] for n, st in guests.items()}
+            now.update({n: [st["level"], str(st["ride_id"]) if st["bad"] else ""] for n, st in works.items()})
+            if now == seen:
+                return []
+            self.db._conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (SEEN_META_KEY, json.dumps(now, ensure_ascii=False))
+            )
+            if not isinstance(seen, dict) or not extras.settings["regular_guests"]:
+                return []  # a save from before, or nobody to report: known from here on, without a message
+            changed = {n for n, mark in now.items() if mark != seen.get(n, [0, ""])}
+            return self._write_messages(
+                messages, game_clock, {n: st for n, st in guests.items() if n in changed},
+                {n: st for n, st in works.items() if n in changed}, {n: mark[0] for n, mark in seen.items()},
+            )
+
+    def _write_messages(
+        self, messages: Any, game_clock: str, guests: dict[str, Any], works: dict[str, Any], levels: dict[str, int]
+    ) -> list[dict[str, Any]]:
         events = []
 
         def wait(st: dict[str, Any]) -> str:
             return f"Finish {st['block_left']} more {'job' if st['block_left'] == 1 else 'jobs'}, then you get another chance."
 
-        for name, st in self.states().items():
+        for name, st in guests.items():
             helped = st["tier"].startswith("rescue:") and st["tier"] != "rescue:tow"  # nobody rode along
             if st["level"]:
                 praise = "was glad about your help" if helped else "loved the drive"
@@ -331,6 +390,8 @@ class RegularGuests:
             elif st["block_left"]:
                 what = "your help" if helped else "the last ride"
                 body = f"{name} was not happy with {what} ({st['stars']:.1f}★) and won't book you for now. {wait(st)}"
+            elif levels.get(name):
+                body = f"{name} rated you {st['stars']:.1f}★ this time and is no longer a regular guest. The extra is gone for now."
             else:
                 continue
             key = f"guest_{st['ride_id']}"
@@ -339,14 +400,18 @@ class RegularGuests:
             ev = messages._emit_msg(msg_key=key, contact_id="elena", body=body, game_clock=game_clock)
             if ev:
                 events.append(ev)
-        for name, st in self.works_states().items():
+        for name, st in works.items():
             if st["level"]:
-                body = (
-                    f"Good test runs for {name}, {st['points']} points last time. "
-                    f"Works contract level {st['level']}: +{st['level'] * BONUS_PER_LEVEL_PCT}% pay."
-                )
+                body = f"Works contract for {name}, now level {st['level']}: +{st['level'] * BONUS_PER_LEVEL_PCT}% pay for test runs."
+            elif st["block_left"] and st["aborted"]:
+                body = f"The test run for {name} was broken off, no more bookings for now. {wait(st)}"
             elif st["block_left"]:
                 body = f"The last test run for {name} went badly ({st['points']} points), no more bookings for now. {wait(st)}"
+            elif levels.get(name):
+                body = (
+                    f"Works contract for {name}, on hold: {int(st['avg_points'])} points on average in the last {WORKS_AVG_RUNS} runs. "
+                    f"The extra comes back above {WORKS_GOOD_POINTS}."
+                )
             else:
                 continue
             ev = messages._emit_msg(

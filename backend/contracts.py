@@ -1277,12 +1277,15 @@ class ContractEngine:
             return []
         return [e for e in data if isinstance(e, dict) and e.get("name")] if isinstance(data, list) else []
 
-    def _note_abandoned_guest(self, name: str) -> None:
+    def _note_abandoned_guest(self, name: str, *, works: bool = False) -> None:
+        """`works`: the client of a test run that was broken off, not a person in the car."""
         if not name:
             return
         with self.db.transaction():
             last = self.db._conn.execute("SELECT COALESCE(MAX(id), 0) AS n FROM contract_history").fetchone()
             entry = {"name": name, "after_id": int(last["n"]), "key": uuid.uuid4().hex[:10]}
+            if works:
+                entry["works"] = True
             rows = [e for e in self.abandoned_guests() if e["name"] != name] + [entry]
             self.db._conn.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
