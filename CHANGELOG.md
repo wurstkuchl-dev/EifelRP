@@ -8,7 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-## [Unreleased]
+## [0.3.0.3] - 2026-12-23 - Career Edition
+
+Based on EifelRP v0.3.0.
 
 ### Changed
 - Vehicle Transfer offers are at most one tier above your best own car. Rolling new special jobs by hand has the same 20 minute in-game cooldown as passenger rides, the refill after a finished job stays free.
