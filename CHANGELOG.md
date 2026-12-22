@@ -15,6 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Cancelling after the pickup counts as a failure: the clean streak is lost, damage to a transfer car is charged and a passenger leaves a 1.0★ rating. Cancelling before the pickup, a test run or a NurbTaxi lap is still free.
 - Pay uses the lower car tier multiplier of accepting and arriving, so accepting in a GT and driving in the starter car no longer pays GT rates.
 - While a dealer test drive is open, quests and rentals are refused as well. All accept buttons are disabled and a banner leads to the garage.
+- Vehicle transfers: if the customer refuses the car at 30 damage or more, the damage is charged like a cancellation after the pickup (3 % of base pay per point, up to the base pay). Wrecking the car is no longer cheaper than cancelling.
+- Track rentals: a confirmed Nordschleife lap uses up a paid lap even if it is aborted (leaving the track, teleport, ending the exam, restarting EifelRP). With no laps left, the next lap is billed as overtime, including consecutive exam laps.
 
 ### Added
 - Special Jobs app with four new job types: Roadside Assistance (timed, sometimes with towing), Test Run (three scored driving tasks on a loop), Vehicle Transfer (a dealer car from A to B, damage reduces pay, 30 damage fails the job) and Group Ride (two or three passengers, needs enough seats, paid per passenger). They count towards rank and clean streak.
@@ -40,6 +42,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The GPS trail shows the newest points again on long careers, and old quests stay unlocked after many messages.
 - Quest rewards, rentals (booking, refund, extra and overtime laps, fines, return), test drive fees and car sales are each saved in one step with their state, so an error or crash in between can no longer pay or charge twice or lose the money of a sold car.
 - Trail points older than the newest 20,000 per map are removed at start, so the save no longer grows without limit.
+- The save is backed up to `data/eifel_rpg.v<old version>.db` once before a database update. If the backup fails, the update is not started.
+- Damage in a car you just handed back is still not billed to you after restarting EifelRP, and a job that was already paid is no longer reported or counted again.
+- Place names stay untranslated in history, bank, fuel display and notifications. Cancelling after the pickup names the consequences before you confirm, for a transfer with the amount.
+- A phone with an outdated pairing link says to scan the QR code again and asks only every 10 s. The pairing token is removed from the address bar after loading.
+- A phone connecting at the moment Wi-Fi access is switched off is disconnected too, and the remaining access errors are translated.
 - Buying a car: a reservation is only cancelled if you can pay, and a car you are currently renting cannot be bought before you return it.
 - German interface: radio titles, station and place names are no longer translated; a few texts that stayed English are now German.
 - OpenKneeboard setup: `--remove` restores the previous VR position. The release ZIP contains only files tracked in git. Language settings appear even if the first request failed.

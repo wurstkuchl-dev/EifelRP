@@ -638,6 +638,16 @@ class EifelCompanionApp:
         except Exception as exc:
             print(f"[Contracts] Single-slot offer refill failed: {exc}", flush=True)
 
+    def _refill_after_job(self, ev: dict[str, Any]) -> None:
+        """Fill the offer slot of a finished job in the background."""
+        done_type = str(ev.get("job_type") or "courier")
+        if done_type in career_jobs.CAREER_TYPES:
+            asyncio.create_task(self._career_refill(done_type))
+        elif done_type in ("passenger", "taxi"):
+            asyncio.create_task(self._replace_single_offer_background(done_type, str(ev.get("ride_style") or "")))
+        else:
+            asyncio.create_task(self._refresh_offers_background(only_if_empty=False, kind="courier"))
+
     async def _api_get_taxi_status(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         return 200, {"nordschleife": self.lap_tracker.get_snapshot(include_polyline=True)}
 
@@ -1806,14 +1816,11 @@ class EifelCompanionApp:
                         str(lev.get("variant") or "default"),
                     )
             print(f"[Nordschleife] {lev.get('title')} — {lev.get('message')}", flush=True)
-            if lkind == "lap_started":
-                for rev in self.rentals.on_lap_started(
-                    car_model=str((frame.get("driver") or {}).get("car_model") or ""),
-                    game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
-                ):
+            if lkind == "lap_invalidated":
+                for rev in self.rentals.on_lap_aborted():
                     self._last_rental_live = dict(self.rentals.latest_live)
-                    await self._emit_rental_event(rev, include_fleet=False, economy_changed=bool(rev.get("economy_changed")))
-            elif lkind == "lap_completed":
+                    await self._emit_rental_event(rev, include_fleet=False)
+            if lkind == "lap_completed":
                 lap_sec = float(lev.get("lap_time_sec") or 0.0)
                 for rev in self.rentals.on_lap_completed(
                     lap_time_sec=lap_sec,
@@ -1854,6 +1861,20 @@ class EifelCompanionApp:
                     game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
                 ):
                     await self._emit_quest_event(qev)
+
+        # The rental follows the tracker's state, not its events: some laps start or end without one
+        # (consecutive exam lap, confirmed during a pause, exam or NurbTaxi cancelled, EifelRP restarted).
+        rental_events: list[dict[str, Any]] = []
+        if self.rentals.lap_running and not lap_live.get("active"):
+            rental_events = self.rentals.on_lap_aborted()
+        elif is_rental_run and lap_live.get("active") and not self.rentals.lap_running:
+            rental_events = self.rentals.on_lap_started(
+                car_model=str((frame.get("driver") or {}).get("car_model") or ""),
+                game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
+            )
+        for rev in rental_events:
+            self._last_rental_live = dict(self.rentals.latest_live)
+            await self._emit_rental_event(rev, include_fleet=False, economy_changed=bool(rev.get("economy_changed")))
 
     async def _step_rentals(self, frame: dict[str, Any], t0: float, ctx: dict[str, Any]) -> None:
         # Evaluate v0.3.0 EifelRentals pickup, geofence warning/fines & auto-return
@@ -1919,6 +1940,13 @@ class EifelCompanionApp:
                         "default",
                     )
                 continue
+            if ckind == "contract_already_settled":
+                # Paid earlier: clear the job on the phone and refill its slot, but no payout and no count
+                await self.server.broadcast_json(
+                    {"type": "contracts_updated", "contracts": self.contracts.get_snapshot(), "contract_live": None}
+                )
+                self._refill_after_job(cev)
+                continue
             c_snap = self.contracts.get_snapshot()
             payload: dict[str, Any] = {
                 "type": "contract_event",
@@ -1932,16 +1960,10 @@ class EifelCompanionApp:
                     payload["garage"] = self.garage.get_snapshot(include_catalog=False)
                 payload["economy"] = self.db.get_economy_snapshot()
                 play_payout_sound(enabled=self.enable_beep)
-                done_type = str(cev.get("job_type") or "courier")
-                if done_type in career_jobs.CAREER_TYPES:
-                    asyncio.create_task(self._career_refill(done_type))
-                elif done_type in ("passenger", "taxi"):
-                    asyncio.create_task(
-                        self._replace_single_offer_background(done_type, str(cev.get("ride_style") or ""))
-                    )
-                else:
-                    asyncio.create_task(self._refresh_offers_background(only_if_empty=False, kind="courier"))
+                self._refill_after_job(cev)
             elif ckind == "contract_failed":
+                if float(cev.get("fee_eur") or 0.0) > 0.0:
+                    payload["economy"] = self.db.get_economy_snapshot()
                 play_radar_warn_sound(enabled=self.enable_beep)
                 if str(cev.get("job_type") or "") in career_jobs.CAREER_TYPES:
                     asyncio.create_task(self._career_refill(str(cev.get("job_type"))))

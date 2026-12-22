@@ -51,6 +51,7 @@ OFFERS_META_KEY = "career_offers"
 REFRESH_META_KEY = "career_refresh_state"
 REFRESH_COOLDOWN_SEC = RIDE_REFRESH_COOLDOWN_SEC
 TRIAL_META_KEY = "trial_drive"
+HANDED_BACK_META_KEY = "career_handed_back_car"
 
 TITLES = {
     "rescue": "Roadside Assistance",
@@ -205,7 +206,7 @@ class CareerJobs:
         self.offers: list[dict[str, Any]] = self._load_offers()
         self._refresh_rem_sec = self._load_refresh_rem()
         self._last_cd_persist_ts = 0.0
-        self.handed_back: tuple[str, str] | None = None  # transfer or test drive car you may still sit in
+        self.handed_back = self._load_handed_back()  # transfer or test drive car you may still sit in
         self._reset_runtime()
 
     # ------------------------------------------------------------------ storage
@@ -235,10 +236,33 @@ class CareerJobs:
 
     def set_refresh_rem(self, rem_sec: float) -> None:
         self._refresh_rem_sec = max(0.0, float(rem_sec))
-        self.db._conn.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (REFRESH_META_KEY, str(round(self._refresh_rem_sec, 2)))
-        )
-        self.db._conn.commit()
+        with self.db.transaction():
+            self.db._conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (REFRESH_META_KEY, str(round(self._refresh_rem_sec, 2)))
+            )
+
+    def _load_handed_back(self) -> tuple[str, str] | None:
+        row = self.db._conn.execute("SELECT value FROM meta WHERE key = ?", (HANDED_BACK_META_KEY,)).fetchone()
+        try:
+            data = json.loads(row["value"]) if row else None
+        except (TypeError, ValueError):
+            return None
+        return (str(data[0]), str(data[1])) if isinstance(data, list) and len(data) == 2 else None
+
+    def store_handed_back(self, car: tuple[str, str] | None) -> None:
+        """Save only. Callers inside a transaction set `handed_back` themselves once it is through."""
+        with self.db.transaction():
+            if car is None:
+                self.db._conn.execute("DELETE FROM meta WHERE key = ?", (HANDED_BACK_META_KEY,))
+            else:
+                self.db._conn.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                    (HANDED_BACK_META_KEY, json.dumps(car, ensure_ascii=False)),
+                )
+
+    def set_handed_back(self, car: tuple[str, str] | None) -> None:
+        self.store_handed_back(car)
+        self.handed_back = car
 
     @property
     def refresh_remaining_sec(self) -> int:
@@ -861,9 +885,10 @@ class CareerJobs:
 
         # Hard limits
         if jt == "transfer" and float(active.get("damage_taken", 0.0)) >= TRANSFER_MAX_DAMAGE:
-            return self._fail(events, active, "Transfer Refused", f"The customer refused the damaged {active.get('car_name')}.")
+            reason = f"The customer refused the damaged {active.get('car_name')}."
+            return self._fail(events, active, "Transfer Refused", reason, telemetry)
         if jt == "test_run" and float(active.get("damage_taken", 0.0)) > TEST_MAX_DAMAGE:
-            return self._fail(events, active, "Test Aborted", "Too much damage — the test was stopped.")
+            return self._fail(events, active, "Test Aborted", "Too much damage — the test was stopped.", telemetry)
 
         near_stop = dist <= stop_r
         if jt == "rescue" and idx == 0 and near_stop and "arrival_sec" not in active:
@@ -955,7 +980,7 @@ class CareerJobs:
         if jt == "transfer":
             live["damage_taken"] = int(round(float(active.get("damage_taken", 0.0))))
             live["max_damage"] = int(TRANSFER_MAX_DAMAGE)
-            live["pay_now_eur"] = self._transfer_pay(active)[0]
+            live["pay_now_eur"], _bonus, live["damage_fee_eur"] = self._transfer_pay(active)
         if jt == "group" or (jt == "rescue" and active.get("tow")):
             sat = float(active.get("satisfaction", 100.0))
             live["satisfaction"] = int(round(sat))
@@ -1059,24 +1084,35 @@ class CareerJobs:
         bonus = float(active["clean_bonus_eur"]) if dmg < TRANSFER_PERFECT_DAMAGE and int(active.get("tickets_hit", 0)) == 0 else 0.0
         return round(max(0.0, base - deduction) + bonus, 2), bonus, deduction
 
-    def _fail(self, events: list, active: dict[str, Any], title: str, message: str) -> tuple[list[dict[str, Any]], None]:
+    def _fail(
+        self, events: list, active: dict[str, Any], title: str, reason: str, telemetry: dict[str, Any]
+    ) -> tuple[list[dict[str, Any]], None]:
         c = self.contracts
-        self.hand_back(active)
+        car = self._transfer_car(active)
+        fee = 0.0
+        # Fee and end of the job are saved together: an error here is retried next tick, never charged twice.
+        with self.db.transaction():
+            if car is not None:
+                fee = self.charge_cancelled_transfer(active, telemetry)
+                self.store_handed_back(car)
+            self.db.set_active_contract(None)
+            if c.get_clean_streak() > 0:
+                self.db.set_clean_streak(0)
+        if car is not None:
+            self.handed_back = car
         c.active = None
         c.latest_live = None
         self._reset_runtime()
-        self.db.set_active_contract(None)
-        if c.get_clean_streak() > 0:
-            self.db.set_clean_streak(0)
         events.append(
             {
                 "kind": "contract_failed",
                 "job_type": active["job_type"],
                 "title": title,
-                "message": message,
+                "message": f"Damage charged: €{fee:,.0f} · {reason}" if fee > 0 else reason,
                 "icon": "✕",
                 "variant": "danger",
-                "reason": message,
+                "reason": reason,
+                "fee_eur": fee,
             }
         )
         return events, None
@@ -1084,7 +1120,6 @@ class CareerJobs:
     def _complete(self, events: list, active: dict[str, Any], telemetry: dict[str, Any]) -> tuple[list[dict[str, Any]], None]:
         jt = active["job_type"]
         cap_payout_mult(active, self.current_payout_mult(telemetry))
-        self.hand_back(active)
         base = float(active["base_eur"])
         dmg = float(active.get("damage_taken", 0.0))
         tickets = int(active.get("tickets_hit", 0))
@@ -1178,12 +1213,21 @@ class CareerJobs:
             game_clock=clock,
         )
         # One transaction and once per job id: an error here is retried next tick, never paid twice.
-        tx, rec = self.db.settle_contract(active.get("id"), transaction=booking, record=history, clean_streak=new_streak)
+        car = self._transfer_car(active)
+        with self.db.transaction():
+            tx, rec = self.db.settle_contract(active.get("id"), transaction=booking, record=history, clean_streak=new_streak)
+            self.db.set_active_contract(None)
+            if car is not None:
+                self.store_handed_back(car)
+        if car is not None:
+            self.handed_back = car
         c = self.contracts
         c.active = None
         c.latest_live = None
         self._reset_runtime()
-        self.db.set_active_contract(None)
+        if tx is None:  # was paid before: close it quietly
+            events.append({"kind": "contract_already_settled", "job_type": jt})
+            return events, None
         events.append(
             {
                 "kind": "contract_completed",
@@ -1223,7 +1267,7 @@ class CareerJobs:
         return float(self.garage.resolve_model(_model(telemetry)).get("payout_mult") or 1.0)
 
     def charge_cancelled_transfer(self, active: dict[str, Any], telemetry: dict[str, Any] | None) -> float:
-        """Cancelled with the customer's car: no pay, but the damage costs the usual 3 % of base pay per point."""
+        """Cancelled with the customer's car or refused: no pay, but the damage costs the usual 3 % of base pay per point."""
         fee = self._transfer_pay(active)[2]
         if fee > 0:
             self.db.record_transaction(
@@ -1236,18 +1280,25 @@ class CareerJobs:
             )
         return fee
 
+    @staticmethod
+    def _transfer_car(active: dict[str, Any] | None) -> tuple[str, str] | None:
+        if not active or active.get("job_type") != "transfer":
+            return None
+        return str(active.get("car_catalog_id") or ""), str(active.get("car_name") or "")
+
     def hand_back(self, active: dict[str, Any]) -> None:
-        if active.get("job_type") == "transfer":
-            self.handed_back = (str(active.get("car_catalog_id") or ""), str(active.get("car_name") or ""))
+        car = self._transfer_car(active)
+        if car is not None:
+            self.set_handed_back(car)
 
     def is_handed_back_car(self, raw_model: str) -> bool:
         """Still sitting in the car of a finished transfer or test drive. Ends with the first other car."""
         if self.handed_back is None:
             return False
         if raw_model and not _car_matches(raw_model, *self.handed_back):
-            self.handed_back = None
+            self.set_handed_back(None)
         elif self.db.get_garage_car_by_catalog(self.handed_back[0]) is not None:
-            self.handed_back = None  # bought: it is yours now
+            self.set_handed_back(None)  # bought: it is yours now
         return self.handed_back is not None and bool(raw_model)
 
     def is_foreign_car(self, raw_model: str) -> bool:
@@ -1281,13 +1332,13 @@ class TrialDrive:
         return data if isinstance(data, dict) and data.get("catalog_id") in CAR_BY_ID else None
 
     def _save(self) -> None:
-        if self.state is None:
-            self.db._conn.execute("DELETE FROM meta WHERE key = ?", (TRIAL_META_KEY,))
-        else:
-            self.db._conn.execute(
-                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (TRIAL_META_KEY, json.dumps(self.state))
-            )
-        self.db._conn.commit()
+        with self.db.transaction():
+            if self.state is None:
+                self.db._conn.execute("DELETE FROM meta WHERE key = ?", (TRIAL_META_KEY,))
+            else:
+                self.db._conn.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (TRIAL_META_KEY, json.dumps(self.state))
+                )
 
     @staticmethod
     def fee_per_minute(catalog_id: str) -> float:
@@ -1399,6 +1450,7 @@ class TrialDrive:
                     game_clock=clock,
                 )
             self.db._conn.execute("DELETE FROM meta WHERE key = ?", (TRIAL_META_KEY,))
+            self.app.career.store_handed_back((s["catalog_id"], s["car_name"]))
         summary = {
             "car_name": s["car_name"],
             "catalog_id": s["catalog_id"],
@@ -1523,14 +1575,19 @@ def install(app: Any) -> None:
 
     def cancel_any() -> Any:
         prev = contracts.active
-        out = cancel_active()
-        if prev is not None and prev.get("job_type") in CAREER_TYPES:
-            jobs._reset_runtime()
-            jobs.hand_back(prev)
-            if not out.get("cancel_failed"):
-                jobs.restore_offer(prev)
-            elif prev["job_type"] == "transfer":
-                out["cancel_fee_eur"] = jobs.charge_cancelled_transfer(prev, app.latest_telemetry)
+        try:
+            with app.db.transaction():  # fee and end of the job together, as when the customer refuses
+                out = cancel_active()
+                if prev is not None and prev.get("job_type") in CAREER_TYPES:
+                    jobs._reset_runtime()
+                    jobs.hand_back(prev)
+                    if not out.get("cancel_failed"):
+                        jobs.restore_offer(prev)
+                    elif prev["job_type"] == "transfer":
+                        out["cancel_fee_eur"] = jobs.charge_cancelled_transfer(prev, app.latest_telemetry)
+        except BaseException:
+            contracts.active = prev  # nothing was saved, the job goes on
+            raise
         return out
 
     def snapshot_any() -> dict[str, Any]:
@@ -1557,13 +1614,17 @@ def install(app: Any) -> None:
         return changed
 
     def reset_any() -> None:
+        # The reset forgets the car handed back before, but not the one of a job or test drive it ends.
+        car = jobs._transfer_car(contracts.active)
+        if trial.state is not None:
+            car = (trial.state["catalog_id"], trial.state["car_name"])
         reset_all()
         jobs.offers = []
         jobs._save_offers()
         jobs.set_refresh_rem(0.0)
         jobs._reset_runtime()
+        jobs.set_handed_back(car)
         if trial.state is not None:
-            jobs.handed_back = (trial.state["catalog_id"], trial.state["car_name"])
             trial.state = None
             trial._save()
 

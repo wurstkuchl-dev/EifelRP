@@ -180,7 +180,45 @@ class EifelDatabase:
         with self._conn.lock:
             self._conn.close()
 
+    def _saved_version(self) -> int:
+        """Schema version of the save as it is on disk, 0 for a new one."""
+        if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone() is None:
+            return 0
+        row = self._conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        return int(row["value"]) if row and str(row["value"]).isdigit() else 0
+
+    def _backup_before_migration(self, version: int) -> None:
+        """Copy the save to `<name>.v<version>.db` next to it, once per version. Raises if that fails."""
+        target = self.db_path.with_name(f"{self.db_path.stem}.v{version}.db")
+        if target.exists():
+            return
+        part = self.db_path.with_name(f"{self.db_path.stem}.v{version}.part.db")  # a broken copy never counts as backup
+        try:
+            part.unlink(missing_ok=True)
+            copy = sqlite3.connect(str(part))
+            try:
+                self._conn.backup(copy)
+            finally:
+                copy.close()
+            part.replace(target)
+        except (OSError, sqlite3.Error) as exc:
+            try:
+                part.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise RuntimeError(
+                f"Could not back up the save to {target} before updating it ({exc}). "
+                "The save was not changed. Check free disk space and write access, then start again."
+            ) from exc
+
     def _init_schema(self) -> None:
+        saved_version = self._saved_version()
+        if 0 < saved_version < SCHEMA_VERSION:
+            try:
+                self._backup_before_migration(saved_version)
+            except BaseException:
+                self._conn.close()
+                raise
         cur = self._conn.cursor()
         try:
             self._migrate(cur)
@@ -375,8 +413,7 @@ class EifelDatabase:
         )
         # All following steps are saved together with the version number, or not at all.
         cur.execute("BEGIN")
-        row = cur.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-        saved_version = int(row["value"]) if row and str(row["value"]).isdigit() else 0
+        saved_version = self._saved_version()
 
         # v1 -> v2 migration: preserve existing user POIs and add 'source' column if absent
         poi_cols = {str(r["name"]) for r in cur.execute("PRAGMA table_info(pois)").fetchall()}

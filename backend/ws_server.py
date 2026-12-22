@@ -188,6 +188,7 @@ class LocalAppServer:
         self.on_ws_connect = on_ws_connect
         self.on_ws_message = on_ws_message
         self.clients: set[WebSocketClient] = set()
+        self._connecting: set[WebSocketClient] = set()  # handshake or start package still on the way
         self.pair_token = ""  # empty = no other device gets in
         self._routes: list[tuple[str, list[str], RouteHandler]] = []
         self._server: asyncio.AbstractServer | None = None
@@ -297,7 +298,7 @@ class LocalAppServer:
                 raise
 
     async def stop(self) -> None:
-        for client in list(self.clients):
+        for client in list(self.clients | self._connecting):
             await client.close()
         self.clients.clear()
         if self._server is not None:
@@ -310,7 +311,8 @@ class LocalAppServer:
 
     async def drop_remote_clients(self) -> None:
         """Close the live streams of all other devices (rebinding alone keeps them open)."""
-        remote = [c for c in self.clients if not pairing.is_loopback(pairing.peer_ip(c.peer))]
+        # includes devices still connecting, otherwise they would join afterwards and keep receiving
+        remote = [c for c in self.clients | self._connecting if not pairing.is_loopback(pairing.peer_ip(c.peer))]
         if remote:
             await asyncio.wait([asyncio.create_task(c.close()) for c in remote], timeout=2.0)
 
@@ -472,6 +474,8 @@ class LocalAppServer:
         text = reason
         if reason == pairing.ERR_PAIRING:
             text += "\nDieses Gerät ist nicht gekoppelt. Scanne den QR-Code am PC neu."
+        elif reason == pairing.ERR_HOST:
+            text += "\nUnbekannter Rechnername. Öffne EifelRP mit 127.0.0.1."
         await self._send_response(writer, 403, text.encode("utf-8"), "text/plain; charset=utf-8")
 
     async def _handle_websocket(
@@ -490,19 +494,20 @@ class LocalAppServer:
             "Connection: Upgrade\r\n"
             f"Sec-WebSocket-Accept: {accept_b64}\r\n\r\n"
         )
-        writer.write(handshake.encode("ascii"))
-        await writer.drain()
-
         peer = writer.get_extra_info("peername")
         peer_ip = str(peer[0]) if isinstance(peer, (tuple, list)) and peer else ""
         is_remote = bool(peer_ip and peer_ip not in ("127.0.0.1", "::1"))
         is_shell_ws = "1" in ((query or {}).get("shell") or [])
         client = WebSocketClient(reader, writer, query=query, peer=peer)
+        self._connecting.add(client)  # before the first await, so drop_remote_clients sees it
         try:
+            writer.write(handshake.encode("ascii"))
+            await writer.drain()
             if is_remote:
                 print(f"[LAN] Phone WebSocket connected from {peer_ip}", flush=True)
             if self.on_ws_connect is not None:
                 await self.on_ws_connect(client)
+            self._connecting.discard(client)
             if not client.closed:
                 self.clients.add(client)
                 if is_shell_ws:
@@ -528,6 +533,7 @@ class LocalAppServer:
             if is_remote:
                 print(f"[LAN] Phone WebSocket error ({peer_ip}): {exc}", flush=True)
         finally:
+            self._connecting.discard(client)
             self.clients.discard(client)
             await client.close()
             if is_shell_ws and self.clients:

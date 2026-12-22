@@ -2,6 +2,7 @@
  * EifelRP — Main Frontend Controller & WebSocket State Bus
  */
 
+import { setNamed } from "./phone/formatters.js";
 import { HudWidget } from "./hud.js";
 import { RadarWidget } from "./radar.js";
 import { PoiPanelWidget } from "./poi_panel.js";
@@ -21,10 +22,16 @@ const state = {
 };
 
 const toastContainer = document.getElementById("toast-container");
-function showToast(message, level = "info") {
+/** Place names in contract texts ("… · Home") that lang_de.js must leave alone. */
+function placeNames(contract) {
+  const stops = [contract?.pickup, contract?.dropoff, ...(contract?.stops || [])];
+  return [...state.pois, ...stops].map((p) => p?.name).filter(Boolean);
+}
+
+function showToast(message, level = "info", names = placeNames()) {
   const el = document.createElement("div");
   el.className = `toast${level === "warn" ? " warn" : level === "blitzer" ? " blitzer" : ""}`;
-  el.textContent = message;
+  setNamed(el, message, names);
   toastContainer.appendChild(el);
   setTimeout(() => el.remove(), level === "blitzer" ? 4400 : 3400);
 }
@@ -372,7 +379,7 @@ function connectWebSocket() {
       case "contract_event": {
         if (msg.economy) updateBankPill(msg.economy);
         if (msg.event && msg.event.kind !== "contract_cancelled") {
-          showToast(`${msg.event.title} — ${msg.event.message}`);
+          showToast(`${msg.event.title} — ${msg.event.message}`, "info", placeNames(msg.contracts?.active));
         }
         break;
       }

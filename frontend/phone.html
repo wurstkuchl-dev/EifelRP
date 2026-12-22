@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>EifelOS — In-Game Phone</title>
   <link rel="stylesheet" href="/phone.css" />
+  <script src="/js/pair.js"></script>
   <script src="/js/lang_de.js"></script>
   <script src="/js/vr_mode.js"></script>
   <script src="/js/extras.js"></script>
@@ -37,6 +38,9 @@
             <div class="notif-msg" id="notif-msg">Ready</div>
           </div>
         </div>
+
+        <!-- Shown while the server refuses this device: old or missing pairing token -->
+        <div class="pair-hint hidden" id="pair-hint" role="alert">Pair again: scan the QR code on the PC</div>
 
         <!-- Subtle Speed-Camera Edge Flash Overlay -->
         <div class="blitzer-flash" id="blitzer-flash" aria-hidden="true"></div>

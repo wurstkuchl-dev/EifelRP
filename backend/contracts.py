@@ -1223,14 +1223,14 @@ class ContractEngine:
     def _note_abandoned_guest(self, name: str) -> None:
         if not name:
             return
-        last = self.db._conn.execute("SELECT COALESCE(MAX(id), 0) AS n FROM contract_history").fetchone()
-        entry = {"name": name, "after_id": int(last["n"]), "key": uuid.uuid4().hex[:10]}
-        rows = [e for e in self.abandoned_guests() if e["name"] != name] + [entry]
-        self.db._conn.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-            (ABANDONED_META_KEY, json.dumps(rows, ensure_ascii=False)),
-        )
-        self.db._conn.commit()
+        with self.db.transaction():
+            last = self.db._conn.execute("SELECT COALESCE(MAX(id), 0) AS n FROM contract_history").fetchone()
+            entry = {"name": name, "after_id": int(last["n"]), "key": uuid.uuid4().hex[:10]}
+            rows = [e for e in self.abandoned_guests() if e["name"] != name] + [entry]
+            self.db._conn.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                (ABANDONED_META_KEY, json.dumps(rows, ensure_ascii=False)),
+            )
 
     def reset_all(self) -> None:
         self.active = None
@@ -1247,9 +1247,9 @@ class ContractEngine:
         self._last_live_ts = None
         self._last_haul_damage = None
         self._reset_nav_cue_state()
-        self.db.clear_contract_history()
-        self.db._conn.execute("DELETE FROM meta WHERE key = ?", (ABANDONED_META_KEY,))
-        self.db._conn.commit()
+        with self.db.transaction():
+            self.db.clear_contract_history()
+            self.db._conn.execute("DELETE FROM meta WHERE key = ?", (ABANDONED_META_KEY,))
 
     def note_blitzer_ticket(self) -> bool:
         """Void clean bonus or deduct passenger rating if ticketed on the drop-off leg."""
@@ -1989,6 +1989,11 @@ class ContractEngine:
                     self._last_live_ts = None
                     self._last_haul_damage = None
                     self._ride_dmg_accum = 0.0
+                    if tx is None:  # was paid before: close it quietly
+                        events.append(
+                            {"kind": "contract_already_settled", "job_type": job_type, "ride_style": completed_style}
+                        )
+                        return events, None
                     events.append(
                         {
                             "kind": "contract_completed",

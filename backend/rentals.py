@@ -635,18 +635,26 @@ class RentalEngine:
             game_clock=game_clock,
         )
 
+    @property
+    def lap_running(self) -> bool:
+        """A confirmed lap is under way. It uses up one lap however it ends, even across a restart."""
+        return bool(self.active and self.active.get("lap_running"))
+
     def on_lap_started(self, *, car_model: str, game_clock: str = "") -> list[dict[str, Any]]:
-        """Bill an overtime lap surcharge if crossing Antoniusbuche Bridge with 0 paid laps left."""
+        """Note the confirmed lap and bill the overtime surcharge if no paid lap is left."""
         act = self.active
         if not act or act.get("status") != "active":
             return []
         if not _car_matches_rental(car_model, act):
             return []
+        new = dict(act)
+        new["lap_running"] = True
         if int(act.get("laps_remaining") or 0) > 0:
+            self.db.set_active_rental(new)
+            act.update(new)
             return []
 
         fee = float(act.get("overtime_lap_eur") or 250.0)
-        new = dict(act)
         new["overtime_laps"] = int(act.get("overtime_laps") or 0) + 1
         new["overtime_fee_eur"] = round(float(act.get("overtime_fee_eur") or 0.0) + fee, 2)
         new["laps_remaining"] = 1
@@ -688,13 +696,16 @@ class RentalEngine:
         if not _car_matches_rental(car_model, act):
             return []
 
-        act["laps_completed"] = int(act.get("laps_completed") or 0) + 1
-        act["laps_remaining"] = max(0, int(act.get("laps_remaining") or 1) - 1)
+        new = dict(act)
+        new["lap_running"] = False
+        new["laps_completed"] = int(act.get("laps_completed") or 0) + 1
+        new["laps_remaining"] = max(0, int(act.get("laps_remaining") or 1) - 1)
         if valid and lap_time_sec > 0.0:
             prev_pb = act.get("best_lap_sec")
             if prev_pb is None or lap_time_sec < float(prev_pb):
-                act["best_lap_sec"] = round(float(lap_time_sec), 2)
-        self._persist_active()
+                new["best_lap_sec"] = round(float(lap_time_sec), 2)
+        self.db.set_active_rental(new)
+        act.update(new)
         self.latest_live = self._build_live_status()
 
         rem = int(act["laps_remaining"])
@@ -712,6 +723,31 @@ class RentalEngine:
                 "kind": "rental_lap_tick",
                 "title": f"Rental · {rem} Lap{'s' if rem != 1 else ''} Left",
                 "message": f"{act['car_name']} — stay on track or pit into Touristenfahrten Lot.",
+                "icon": "🔑",
+            }
+        ]
+
+    def on_lap_aborted(self) -> list[dict[str, Any]]:
+        """A confirmed lap ended without the finish: the lap is used up, but not counted as completed."""
+        act = self.active
+        if not act or not act.get("lap_running"):
+            return []
+        new = dict(act)
+        new["lap_running"] = False
+        new["laps_remaining"] = max(0, int(act.get("laps_remaining") or 1) - 1)
+        self.db.set_active_rental(new)
+        act.update(new)
+        self.latest_live = self._build_live_status()
+        rem = int(act["laps_remaining"])
+        return [
+            {
+                "kind": "rental_lap_tick",
+                "title": f"Rental · {rem} Lap{'s' if rem != 1 else ''} Left",
+                "message": (
+                    f"{act['car_name']} — stay on track or pit into Touristenfahrten Lot."
+                    if rem
+                    else f"Exit into Touristenfahrten Lot to return the {act['car_name']}, or tap +1 Lap."
+                ),
                 "icon": "🔑",
             }
         ]

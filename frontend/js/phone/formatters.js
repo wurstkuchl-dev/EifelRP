@@ -105,6 +105,35 @@ export function setPlaceName(el, name, fallback = "") {
   else el.textContent = fallback;
 }
 
+/**
+ * Sets a composite text ("Home (on time) · clean") and keeps the place names in it away from lang_de.js.
+ * Only whole parts between " · " or " — " count, optionally followed by " (…)"; the rest stays translatable.
+ */
+export function setNamed(el, text, names) {
+  const known = new Set(names);
+  const parts = String(text || "").split(/( [·—] )/);
+  const nodes = [];
+  let plain = "";
+  for (let i = 0; i < parts.length; i += 2) {
+    const sep = parts[i - 1] || "";
+    const head = /^(.*?) \(/.exec(parts[i])?.[1];
+    const name = known.has(parts[i]) ? parts[i] : known.has(head) ? head : null;
+    if (!name) {
+      plain += sep + parts[i];
+      continue;
+    }
+    if (plain + sep) nodes.push(plain + sep);
+    nodes.push(noI18n(name));
+    plain = parts[i].slice(name.length);
+  }
+  if (!nodes.length) {
+    el.textContent = plain;
+    return;
+  }
+  if (plain) nodes.push(plain);
+  el.replaceChildren(...nodes);
+}
+
 export function displayPoiName(poi) {
   if (!poi) return "";
   return poi.category === "blitzer" ? cleanCameraName(poi.name) : String(poi.name || "");
@@ -132,7 +161,11 @@ export async function apiReq(method, path, body) {
   }
   const res = await fetch(path, opts);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 

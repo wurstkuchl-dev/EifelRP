@@ -17,6 +17,14 @@
   "use strict";
 
   const TEXTS = {
+    // --- Zugang, Abbrechen (backend/pairing.py, backend/ws_server.py, phone.js) ---
+    "Request from another website blocked.": "Anfrage von einer anderen Webseite blockiert.",
+    "Unknown host name. Open EifelRP with 127.0.0.1.": "Unbekannter Rechnername. Öffne EifelRP mit 127.0.0.1.",
+    "Content-Type must be application/json": "Content-Type muss application/json sein",
+    "Pair again: scan the QR code on the PC": "Neu koppeln: QR-Code am PC scannen",
+    "Confirm? Streak lost": "Wirklich? Serie geht verloren",
+    "1.0★ rating": "1,0★-Bewertung",
+    "damage will be charged": "Schaden wird berechnet",
     // --- Sonderaufträge und Probefahrt (backend/career_jobs.py, Handy-App "Special Jobs") ---
     "Special Jobs": "Sonderaufträge",
     "Special Job": "Sonderauftrag",
@@ -1468,7 +1476,7 @@
     ["{n} passengers", "{n} Fahrgäste"],
     ["{n} points", "{n} Punkte"],
     ["{x}: {n} points", "{x}: {n} Punkte"],
-    ["{x} is on board · {y}", "{x} ist an Bord · {y}"],
+    ["{u} is on board · {y}", "{u} ist an Bord · {y}"],
     ["Get into the {x} in ACE", "Steig in ACE in den {x}"],
     ["Switch cars or end the test drive · {n} s free", "Auto wechseln oder Probefahrt beenden · {n} s kostenlos"],
     ["Group ride needs {n} seats, this car has {n2}. Switch to a bigger car in ACE.", "Die Sammelfahrt braucht {n} Sitze, dieses Auto hat {n2}. Wechsle in ACE in ein größeres Auto."],
@@ -1588,7 +1596,7 @@
     ["Max {n} off-tracks", "Max. {n} Abkommen von der Strecke"],
     ["• Payout: Base {e} (up to {e2} with tip/pace bonuses)", "• Lohn: Basis {e} (bis {e2} mit Trinkgeld und Tempobonus)"],
     ["Gantry crossed — {x} BTG ({n}★)!", "Schilderbrücke erreicht — {x} BTG ({n}★)!"],
-    ["Pull straight down the track exit into {x} and stop for 1.5 s to drop off {y} and collect your payout.", "Fahr direkt über die Streckenausfahrt zu {x} und halte 1,5 s an, um {y} abzusetzen und deinen Lohn zu kassieren."],
+    ["Pull straight down the track exit into {u} and stop for 1.5 s to drop off {u2} and collect your payout.", "Fahr direkt über die Streckenausfahrt zu {u} und halte 1,5 s an, um {u2} abzusetzen und deinen Lohn zu kassieren."],
     ["NurbTaxi Complete — {x} ({y})", "NurbTaxi abgeschlossen — {x} ({y})"],
     ["• BTG Time: {x} (Pace Bonus ✓)", "• BTG-Zeit: {x} (Tempobonus ✓)"],
     ["• BTG Time: {x}", "• BTG-Zeit: {x}"],
@@ -1638,10 +1646,10 @@
     ["{n}th exit", "{n}. Ausfahrt"],
     ["toward Destination", "Richtung Ziel"],
     ["toward {u}", "Richtung {u}"],
-    ["You have arrived at {x}.", "Du hast {x} erreicht."],
+    ["You have arrived at {u}.", "Du hast {u} erreicht."],
     ["{n} hr {n2} min", "{n} Std {n2} min"],
     ["{n} hr", "{n} Std"],
-    ["Quest: {x}", "Sonderauftrag: {x}"],
+    ["Quest: {u}", "Sonderauftrag: {u}"],
     ["{x} to Antoniusbuche", "{x} bis Antoniusbuche"],
     ["Stop {n}s to drop off", "Halte {n}s zum Aussteigen"],
     ["Stop {n}s to board", "Halte {n}s zum Einsteigen"],
@@ -1664,7 +1672,7 @@
     ["{n}/{n2} dmg", "{n}/{n2} Schaden"],
     ["{n} / {n2} dmg", "{n} / {n2} Schaden"],
     ["{n} dmg ({x})", "{n} Schaden ({x})"],
-    ["{x} ({n} dmg)", "{x} ({n} Schaden)"],
+    ["{u} ({n} dmg)", "{u} ({n} Schaden)"],
     ["{n} rpm", "{n} U/min"],
     ["{n} pt", "{n} Punkt"],
     ["{n} pts", "{n} Punkte"],
@@ -1698,9 +1706,9 @@
     ["Clean Streak {n}/{n2}", "Saubere Serie {n}/{n2}"],
     ["{n}% base pay on next clean finish", "{n} % Grundlohn beim nächsten sauberen Abschluss"],
     ["Heavy wreck ({n} dmg) cleared your clean bonus streak.", "Schwerer Unfall ({n} Schaden) — deine saubere Serie ist weg."],
-    ["{x} — {n}s to brake before ticket!", "{x} — noch {n} s zum Bremsen!"],
-    ["{x} — slowed in time (€0)", "{x} — rechtzeitig gebremst (€0)"],
-    ["{x} — {y} in {n} km/h ({z}", "{x} — {y} statt {n} km/h ({z}"],
+    ["{u} — {n}s to brake before ticket!", "{u} — noch {n} s zum Bremsen!"],
+    ["{u} — slowed in time (€0)", "{u} — rechtzeitig gebremst (€0)"],
+    ["{u} — {y} in {n} km/h ({z}", "{u} — {y} statt {n} km/h ({z}"],
 
     // Prüfung und NurbTaxi
     ["LAP {n} OF {n2}", "RUNDE {n} VON {n2}"],
@@ -1741,7 +1749,7 @@
     ["Next: {x} ({y})", "Weiter zu: {x} ({y})"],
     ["Next: {x}", "Nächster Rang: {x}"],
     ["Return to {u}", "Zurück zu {u}"],
-    ["Meet {x} at Devil's Diner", "Triff {x} am Devil's Diner"],
+    ["Meet {u} at Devil's Diner", "Triff {u} am Devil's Diner"],
     ["Est. tip {e}", "Trinkgeld ca. {e}"],
     ["Tip {e}", "Trinkgeld {e}"],
     ["{e} tip", "{e} Trinkgeld"],
@@ -1755,23 +1763,25 @@
     ["Loading cargo… {x}", "Fracht wird eingeladen… {x}"],
     ["Finishing lap… {x}", "Runde wird beendet… {x}"],
     ["Strapping in guest… {x}", "Gast wird angeschnallt… {x}"],
-    ["{x} Strapped In", "{x} ist angeschnallt"],
-    ["{x} is strapped in — cross Antoniusbuche Bridge to start!", "{x} ist angeschnallt — Start an der Brücke Antoniusbuche!"],
-    ["{x} Onboard", "{x} ist eingestiegen"],
-    ["Head to {x}", "Fahr zu: {x}"],
-    ["Pick up {x} at {y}", "Hol {x} ab: {y}"],
-    ["Pick up at {x}", "Abholen: {x}"],
+    ["{u} Strapped In", "{u} ist angeschnallt"],
+    ["{u} is strapped in — cross Antoniusbuche Bridge to start!", "{u} ist angeschnallt — Start an der Brücke Antoniusbuche!"],
+    ["{u} Onboard", "{u} ist eingestiegen"],
+    ["Head to {u}", "Fahr zu: {u}"],
+    ["Pick up {u} at {u2}", "Hol {u} ab: {u2}"],
+    ["Pick up at {u}", "Abholen: {u}"],
     ["What a lap — {n} BTG!", "Was für eine Runde — {n} BTG!"],
     ["Gantry", "Schilderbrücke"],
-    ["Return {x} to {y}", "Bring {x} zurück: {y}"],
-    ["{x} ended the run — {y}", "{x} hat abgebrochen — {y}"],
+    ["Return {u} to {u2}", "Bring {u} zurück: {u2}"],
+    ["{u} ended the run — {y}", "{u} hat abgebrochen — {y}"],
     ["Exceeded {x} damage limit ({n}/{n2} dmg)", "Schadensgrenze überschritten: {x} ({n}/{n2})"],
     ["Too many off-track faults ({n}/{n2})", "Zu viele Ausritte ({n}/{n2})"],
     ["Off-track fault {n}/{n2} — {n3} left before VIP aborts!", "Ausritt {n}/{n2} — noch {n3}, dann bricht der VIP-Gast ab!"],
     ["NurbTaxi Paid", "NurbTaxi bezahlt"],
     ["Ride Paid", "Fahrt bezahlt"],
     ["Delivery Paid", "Lieferung bezahlt"],
-    ["{x} rated {n}★", "{x} gibt {n}★"],
+    ["{u} rated {n}★ · {u2}", "{u} gibt {n}★ · {u2}"],
+    ["{u} rated {n}★", "{u} gibt {n}★"],
+    ["{n} passengers · {p}", "{n} Fahrgäste · {p}"],
     ["Finish or cancel your NurbTaxi lap before accepting another.", "Beende zuerst deine NurbTaxi-Runde oder brich sie ab."],
     ["Finish or cancel your passenger ride before accepting another.", "Beende zuerst deine Fahrgastfahrt oder brich sie ab."],
     ["Finish or cancel your active contract before accepting another.", "Beende zuerst deinen laufenden Auftrag oder brich ihn ab."],
@@ -1841,7 +1851,7 @@
     ["{x} is already linked to {y}.", "{x} ist schon mit {y} verknüpft."],
     ["{x} belongs to catalog entry '{y}' and cannot be linked here.", "{x} gehört im Katalog zu „{y}“ und kann hier nicht verknüpft werden."],
     ["{x} Starter", "{x} Start"],
-    ["{x} Street", "{x} Straße"],
+    ["{k} Street", "{k} Straße"],
     ["{x} Super / Track", "{x} Supersport / Strecke"],
 
     // Sonderaufträge
@@ -1853,7 +1863,7 @@
     ["{n} stops", "{n} Stopps"],
     ["STOP {n} OF {n2}", "STOPP {n} VON {n2}"],
     ["Stop {n}/{n2}: {x}", "Stopp {n}/{n2}: {x}"],
-    ["Drive to {x}", "Fahr zu: {x}"],
+    ["Drive to {u}", "Fahr zu: {u}"],
     ["Tickets: {x}", "Strafzettel: {x}"],
     ["Dmg: {x}", "Schaden: {x}"],
     ["Goal < {n}", "Ziel < {n}"],
@@ -1861,10 +1871,10 @@
     ["Completed · {n}", "Erledigt · {n}"],
     ["Requires {x}+ car", "Auto ab Klasse {x} nötig"],
     ["Switch to a {x}+ car in your Garage first.", "Wechsle zuerst in ein Auto ab Klasse {x}."],
-    ["Switch to a {x}+ car to check in at {y}.", "Für den Halt {y} brauchst du ein Auto ab Klasse {x}."],
+    ["Switch to a {x}+ car to check in at {u}.", "Für den Halt {u} brauchst du ein Auto ab Klasse {x}."],
     ["Need NurbTaxi license ({n} laps left)", "NurbTaxi-Lizenz nötig (noch {n} Runden)"],
     ["Requires NurbTaxi license ({n} clean exam laps left).", "NurbTaxi-Lizenz nötig (noch {n} saubere Prüfungsrunden)."],
-    ["Map landmark '{x}' not found.", "Ort „{x}“ nicht gefunden."],
+    ["Map landmark '{u}' not found.", "Ort „{u}“ nicht gefunden."],
     ["in the {x}", "im {x}"],
     ["New personal best: {n} BTG in the {x}! Keep pushing cleanly through Pflanzgarten and Galgenkopf.", "Neue Bestzeit: {n} BTG im {x}! Bleib am Pflanzgarten und am Galgenkopf weiter so sauber."],
     ["New personal best: {n} BTG! Keep pushing cleanly through Pflanzgarten and Galgenkopf.", "Neue Bestzeit: {n} BTG! Bleib am Pflanzgarten und am Galgenkopf weiter so sauber."],
@@ -1873,7 +1883,7 @@
     ["BTG lap invalidated ({x}) — head to Touristenfahrten gate for another run.", "BTG-Runde ungültig ({x}) — zurück zur Schranke für einen neuen Versuch."],
     ["Clocked {n}, but quest requires a {x}+ car.", "{n} gefahren, aber der Sonderauftrag braucht ein Auto ab Klasse {x}."],
     ["Clocked {n} — need under {n2}! Try another flying lap.", "{n} gefahren — nötig sind unter {n2}! Versuch es noch einmal."],
-    ["{x} -> Next: {y}", "{x} → weiter zu: {y}"],
+    ["{u} -> Next: {u2}", "{u} → weiter zu: {u2}"],
 
     // Profil
     ["RANK {n}", "RANG {n}"],
@@ -1924,7 +1934,7 @@
 
     // --- v0.3.0: Klassenanforderung in neuer Schreibweise ("T3+ (Sport)") ---
     ["Switch to a {x} car in your Garage first.", "Wechsle zuerst in ein Auto ab Klasse {x}."],
-    ["Switch to a {x} car to check in at {y}.", "Für den Halt {y} brauchst du ein Auto ab Klasse {x}."],
+    ["Switch to a {x} car to check in at {u}.", "Für den Halt {u} brauchst du ein Auto ab Klasse {x}."],
     ["Clocked {x}, but quest requires a {y} car.", "{x} gefahren, aber der Sonderauftrag braucht ein Auto ab Klasse {y}."],
   ];
 
@@ -1951,6 +1961,9 @@
 
   const DECOR = /^((?:[‹↻➤✓✕★☆○●•⌖“"(\s\uFE0F]|\p{Extended_Pictographic})*)(.*?)([›”")\s]*)$/su;
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+  // Job results in brackets ("Home (on time)", "Home (3.2 km · clean)"): what stands before them is a place name
+  const RESULT = /^(?:on time|clean|[-+]?\d[\d.]*(?:×| km| L| points| damage)|[\d.]+★)(?= |$)/;
 
   function direct(s) {
     if (own(TEXTS, s)) return TEXTS[s];
@@ -1980,7 +1993,14 @@
     const b = /^([\s\S]*?) \(([^()]*)\)([\s\S]*)$/.exec(s);
     if (b) {
       const inner = words(b[2]);
-      if (inner !== b[2]) return `${words(b[1])} (${inner})${words(b[3])}`;
+      if (inner !== b[2]) {
+        let head;
+        if (RESULT.test(b[2])) {
+          const at = b[1].lastIndexOf(" · ") + 3; // "Lisa rated … · Home": only the last part is the place
+          head = at < 3 ? b[1] : words(b[1].slice(0, at - 3)) + " · " + b[1].slice(at);
+        } else head = words(b[1]);
+        return `${head} (${inner})${words(b[3])}`;
+      }
     }
     if (/[·\n]/.test(s)) {
       const parts = s.split(/(\s*[·\n]\s*)/);

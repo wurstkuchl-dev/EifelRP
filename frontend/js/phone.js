@@ -24,6 +24,7 @@ import {
   displayPoiName,
   noI18n,
   setPlaceName,
+  setNamed,
   poiCategoryLabel,
   normalizeStyle,
   normalizeGpsVoiceChoice,
@@ -394,7 +395,7 @@ function showNotif(title, message, icon = "★", durationMs = 3100, variant = "d
   const msgStr = String(message || "");
   elNotifTitle.textContent = title;
   if (isName) setPlaceName(elNotifMsg, msgStr);
-  else elNotifMsg.textContent = msgStr;
+  else setNamed(elNotifMsg, msgStr, placeNames());
   elNotifIcon.textContent = icon;
   elNotif.classList.remove("blitzer", "warn", "clear");
   if (variant === "blitzer" || variant === "warn" || variant === "clear") {
@@ -410,6 +411,20 @@ function showNotif(title, message, icon = "★", durationMs = 3100, variant = "d
     elNotif.classList.add("hidden");
     elNotif.classList.remove("blitzer", "warn", "clear");
   }, effMs);
+}
+
+/** Every place name the phone currently knows; lang_de.js must not touch these. */
+function placeNames() {
+  const c = state.contracts || {};
+  const aq = state.messages?.active_quest;
+  const jobs = [c.active, ...(c.offers || []), ...(c.ride_offers || []), ...(c.taxi_offers || []), ...(c.career_offers || [])];
+  return [
+    ...(state.pois || []).flatMap((p) => [p.name, displayPoiName(p)]),
+    ...jobs.flatMap((j) => [j?.pickup, j?.dropoff, ...(j?.stops || [])].map((s) => s?.name)),
+    ...[c.history, c.ride_history, c.career_history].flatMap((h) => (h || []).map((x) => x.dropoff_name)),
+    ...(aq?.stops || []).map((s) => s.name),
+    aq?.target_name,
+  ].filter(Boolean);
 }
 
 function getActiveServiceOffer() {
@@ -475,9 +490,11 @@ function renderServiceModal() {
     document.getElementById("sm-kicker").textContent = isRepair
       ? "EIFELBANK · SERVICE QUOTE"
       : "EIFELBANK · FUEL AUTHORIZATION";
-    document.getElementById("sm-title").textContent = isRepair
-      ? offer.shop_name || "BMW M Test Centre"
-      : offer.station_name || "Fuel Station";
+    setPlaceName(
+      document.getElementById("sm-title"),
+      isRepair ? offer.shop_name : offer.station_name,
+      isRepair ? "BMW M Test Centre" : "Fuel Station"
+    );
     document.getElementById("sm-amount").textContent = formatEur(offer.cost_eur, isRepair ? 0 : 2);
     document.getElementById("sm-meta").textContent = isRepair
       ? `${Math.round(offer.damage_pts || 0)} dmg · bodywork service`
@@ -541,7 +558,7 @@ function renderEconomyContext() {
   if (zoneEl) {
     if (st.fuel_pump) {
       const fp = st.fuel_pump;
-      zoneEl.textContent = `⛽ ${fp.station_name} · +${Number(fp.liters || 0).toFixed(1)} L (${formatEur(fp.cost_eur, 2)})`;
+      zoneEl.replaceChildren("⛽ ", noI18n(fp.station_name), ` · +${Number(fp.liters || 0).toFixed(1)} L (${formatEur(fp.cost_eur, 2)})`);
       zoneEl.classList.remove("hidden");
     } else {
       zoneEl.classList.add("hidden");
@@ -652,6 +669,8 @@ function summarizeTransaction(tx) {
   return {
     label,
     place,
+    // station, repair shop and camera are places; "Speed Camera" is the stand-in for a nameless one
+    placeIsName: ["blitzer", "fuel", "repair"].includes(kind) && Boolean(subj) && place !== "Speed Camera",
     sub: subParts.join(" · "),
     kicker,
     icon: TX_ICON_MAP[kind] || "€",
@@ -718,11 +737,12 @@ function renderBankDetail() {
     s.textContent = label;
     const st = document.createElement("strong");
     if (cls) st.className = cls;
-    st.textContent = String(value);
+    setNamed(st, String(value), names);
     r.append(s, st);
     rowsEl.appendChild(r);
   };
 
+  const names = placeNames();
   const tx = sel.tx;
   if (!tx) {
     sheet.classList.add("hidden");
@@ -732,6 +752,7 @@ function renderBankDetail() {
   const info = summarizeTransaction(tx);
   const val = Number(tx.amount || 0);
   const detail = String(tx.detail || "").trim();
+  if (info.placeIsName) names.push(info.place);
 
   badge.className = `tx-badge ${kind}`;
   badge.textContent = info.icon;
@@ -785,6 +806,7 @@ function renderBankDetail() {
     addRow(srcLbl, info.place);
     const jm = detail.match(RE_JOB_DETAIL);
     if (jm) {
+      if (info.label !== "NurbTaxi Lap") names.push(jm[1].trim());
       addRow(info.label === "NurbTaxi Lap" ? "Circuit" : "Destination", jm[1].trim());
       addRow(
         info.label === "NurbTaxi Lap"
@@ -1044,7 +1066,7 @@ function renderEconomy() {
     title.textContent = info.label;
     const sub = document.createElement("div");
     sub.className = "tx-sub";
-    sub.textContent = info.sub;
+    setNamed(sub, info.sub, info.placeIsName ? [info.place] : placeNames());
     body.append(title, sub);
 
     const amt = document.createElement("div");
@@ -1917,7 +1939,8 @@ function renderCarLogbook(ownedEntry) {
       const sm = document.createElement("small");
       sm.textContent = `★ Top Run · ${fav.badge || "Run"}`;
       const st = document.createElement("strong");
-      st.textContent = fav.title || "Favorite Run";
+      if (fav.kind === "btg") st.textContent = fav.title || "Favorite Run";
+      else setPlaceName(st, fav.title, "Favorite Run");
       left.append(sm, st);
       const val = document.createElement("span");
       val.className = "gd-lb-fav-val";
@@ -1940,9 +1963,10 @@ function renderCarLogbook(ownedEntry) {
         const txt = document.createElement("div");
         txt.className = "gd-lb-run-txt";
         const tStrong = document.createElement("strong");
-        tStrong.textContent = r.title || "Run";
+        setNamed(tStrong, r.title || "Run", placeNames());
         const tSmall = document.createElement("small");
-        tSmall.textContent = [r.route, r.meta].filter(Boolean).join(" · ");
+        if (r.kind === "btg" || !r.route) tSmall.textContent = [r.route, r.meta].filter(Boolean).join(" · ");
+        else tSmall.replaceChildren(noI18n(r.route), r.meta ? ` · ${r.meta}` : "");
         txt.append(tStrong, tSmall);
         const rv = document.createElement("span");
         rv.className = "gd-lb-run-val";
@@ -3970,7 +3994,8 @@ function renderContractLive() {
       homeStrip.classList.toggle("ride", isRide);
       homeStrip.classList.toggle("taxi", isTaxi);
       const secName = cl?.current_section || state.nordschleife?.live?.current_section || "Nordschleife";
-      homeStrip.textContent = isLap
+      if (isCareer) homeStrip.replaceChildren(`${active.icon || "🛠"} `, ...gigActiveStopNodes(active, cl), dTxt);
+      else homeStrip.textContent = isLap
         ? cl?.lap_armed
           ? `🏁 NurbTaxi · ${secName}${starTxt}`
           : `🏁 NurbTaxi: Cross Bridge${dTxt}`
@@ -3978,8 +4003,6 @@ function renderContractLive() {
         ? `🏁 ${isDrop ? "Drop off" : "Pick up"}: ${stop.name}${dTxt}${starTxt}`
         : isRide
         ? `🧑 ${isDrop ? "Drop off" : "Pick up"}: ${stop.name}${dTxt}${starTxt}`
-        : isCareer
-        ? `${active.icon || "🛠"} ${gigActiveStopText(active, cl)}${dTxt}`
         : `📦 ${isDrop ? "Deliver" : "Pick up"}: ${stop.name}${dTxt}`;
       homeStrip.classList.remove("hidden");
     } else if (state.messages?.active_quest) {
@@ -4292,7 +4315,7 @@ function renderContracts() {
       const flags = [`${Number(h.distance_km).toFixed(1)} km`];
       if (h.clean) flags.push("clean");
       if (h.on_time) flags.push("express");
-      sub.textContent = `${h.dropoff_name} · ${flags.join(" · ")}`;
+      sub.replaceChildren(noI18n(h.dropoff_name), ` · ${flags.join(" · ")}`);
       body.append(title, sub);
       const amt = document.createElement("div");
       amt.className = "tx-amt pos";
@@ -4421,10 +4444,10 @@ function gigCurrentStop(active) {
   return active?.current_stop || (active?.stops || [])[active?.stop_idx || 0] || null;
 }
 
-function gigActiveStopText(active, cl) {
+function gigActiveStopNodes(active, cl) {
   const st = gigCurrentStop(active);
   const live = cl && (cl.current_stop_idx == null || cl.current_stop_idx === (active.stop_idx || 0)) ? cl : null;
-  return gigStopTitle(live?.stop_label || st?.label || st?.name, live?.stop_name || st?.name);
+  return gigStopNodes(live?.stop_label || st?.label || st?.name, live?.stop_name || st?.name);
 }
 
 function gigIconFor(job) {
@@ -4606,7 +4629,7 @@ function renderGigs() {
       sub.className = "tx-sub";
       const flags = [`${Number(h.distance_km || 0).toFixed(1)} km`];
       if (h.clean) flags.push("clean");
-      sub.textContent = `${h.dropoff_name || ""} · ${flags.join(" · ")}`;
+      sub.replaceChildren(noI18n(h.dropoff_name || ""), ` · ${flags.join(" · ")}`);
       body.append(title, sub);
       const amt = document.createElement("div");
       amt.className = "tx-amt pos";
@@ -4996,7 +5019,7 @@ function renderQuestLive() {
   } else {
     document.getElementById("qa-step-lbl").textContent = "NEXT CHECKPOINT";
     document.getElementById("qa-dist-lbl").textContent = distM != null ? formatDist(distM) : "--";
-    document.getElementById("qa-target-lbl").textContent = aq.target_name || "Waypoint";
+    setPlaceName(document.getElementById("qa-target-lbl"), aq.target_name, "Waypoint");
   }
 
   const stopsEl = document.getElementById("qa-stops");
@@ -5355,7 +5378,7 @@ function renderRides() {
       title.textContent = h.cargo;
       const sub = document.createElement("div");
       sub.className = "tx-sub";
-      sub.textContent = `${h.dropoff_name} · ${Number(h.distance_km).toFixed(1)} km`;
+      sub.replaceChildren(noI18n(h.dropoff_name), ` · ${Number(h.distance_km).toFixed(1)} km`);
       body.append(title, sub);
       const amt = document.createElement("div");
       amt.className = "tx-amt pos";
@@ -7673,13 +7696,27 @@ document.getElementById("gig-route-btn").addEventListener("click", () => {
   recenterMap();
 });
 
+/** Second tap on "Cancel": once something is on board, say what giving up costs (see cancel_counts_as_failure). */
+function cancelConfirmText() {
+  const active = state.contracts?.active;
+  const cl = state.contractLive?.job_type === active?.job_type ? state.contractLive : null;
+  if (!active || (cl?.stage || active.stage) !== "to_dropoff" || ["taxi", "test_run"].includes(active.job_type)) return "Confirm?";
+  const parts = ["Confirm? Streak lost"];
+  if (active.job_type === "passenger") parts.push("1.0★ rating");
+  if (active.job_type === "transfer" && Number(cl?.damage_taken ?? active.damage_taken ?? 0) > 0) {
+    const fee = Number(cl?.damage_fee_eur ?? 0);
+    parts.push(fee > 0 ? `Damage charged: ${formatEur(fee, 0)}` : "damage will be charged");
+  }
+  return parts.join(" · ");
+}
+
 let gigCancelArmed = false;
 let gigCancelTimer = null;
 const elGigCancel = document.getElementById("gig-cancel-btn");
 elGigCancel.addEventListener("click", async () => {
   if (!gigCancelArmed) {
     gigCancelArmed = true;
-    elGigCancel.textContent = "Confirm?";
+    elGigCancel.textContent = cancelConfirmText();
     elGigCancel.classList.add("armed");
     clearTimeout(gigCancelTimer);
     gigCancelTimer = setTimeout(() => {
@@ -7787,7 +7824,7 @@ const elTaxiCancel = document.getElementById("taxi-cancel-btn");
 elTaxiCancel.addEventListener("click", async () => {
   if (!taxiCancelArmed) {
     taxiCancelArmed = true;
-    elTaxiCancel.textContent = "Confirm?";
+    elTaxiCancel.textContent = cancelConfirmText();
     elTaxiCancel.classList.add("armed");
     clearTimeout(taxiCancelTimer);
     taxiCancelTimer = setTimeout(() => {
@@ -7866,7 +7903,7 @@ const elRideCancel = document.getElementById("ride-cancel-btn");
 elRideCancel.addEventListener("click", async () => {
   if (!rideCancelArmed) {
     rideCancelArmed = true;
-    elRideCancel.textContent = "Confirm?";
+    elRideCancel.textContent = cancelConfirmText();
     elRideCancel.classList.add("armed");
     clearTimeout(rideCancelTimer);
     rideCancelTimer = setTimeout(() => {
@@ -7898,7 +7935,7 @@ const elJobCancel = document.getElementById("job-cancel-btn");
 elJobCancel.addEventListener("click", async () => {
   if (!jobCancelArmed) {
     jobCancelArmed = true;
-    elJobCancel.textContent = "Confirm?";
+    elJobCancel.textContent = cancelConfirmText();
     elJobCancel.classList.add("armed");
     clearTimeout(jobCancelTimer);
     jobCancelTimer = setTimeout(() => {
@@ -8023,7 +8060,8 @@ function updateDynamicIsland() {
   if (t.status === "LIVE" && aq && aq.kind !== "btg_lap") {
     island.classList.remove("warn-amber", "warn-red", "fuel-hold", "repair-hold");
     island.classList.add("job-hold");
-    diText.textContent = `★ ${aq.target_name || aq.title}`;
+    if (aq.target_name) diText.replaceChildren("★ ", noI18n(aq.target_name));
+    else diText.textContent = `★ ${aq.title}`;
     return;
   }
   const fp = state.economyStatus?.fuel_pump;
@@ -8341,10 +8379,14 @@ let httpFallbackActive = false;
 let wsSocketOpen = false;
 const WS_SILENCE_MS = 5000; // the server sends telemetry at least twice a second, also in menus and pause
 let initSnapshotLoaded = false;
+const HTTP_POLL_MS = 350;
+const UNPAIRED_RETRY_MS = 10000; // old or missing pairing token: only a new QR scan helps
+let unpaired = false;
 
 function applyInitSnapshot(msg) {
   if (!msg || typeof msg !== "object") return;
   initSnapshotLoaded = true;
+  setUnpaired(false); // the server talks to us again
   state.pois = msg.pois || [];
   if (msg.config?.pin_key) state.hotkeys.pin = msg.config.pin_key;
   if (msg.config?.map) {
@@ -8380,6 +8422,17 @@ function applyInitSnapshot(msg) {
   syncJobWaypoint(false);
 }
 
+function setUnpaired(on) {
+  if (unpaired === on) return;
+  unpaired = on;
+  state.wsRetryMs = on ? UNPAIRED_RETRY_MS : 0; // read by connectWS
+  document.getElementById("pair-hint")?.classList.toggle("hidden", !on);
+  if (httpFallbackActive) {
+    clearInterval(httpFallbackTimer);
+    httpFallbackTimer = setInterval(pollHttpTelemetryOnce, on ? UNPAIRED_RETRY_MS : HTTP_POLL_MS);
+  }
+}
+
 function stopHttpFallback() {
   httpFallbackActive = false;
   if (httpFallbackTimer !== null) {
@@ -8403,6 +8456,7 @@ async function pollHttpTelemetryOnce() {
       }
     }
     const t = await apiReq("GET", "/api/telemetry");
+    setUnpaired(false);
     if (t && typeof t === "object") {
       if (t.economy_status) state.economyStatus = t.economy_status;
       if (t.contract_live !== undefined) state.contractLive = t.contract_live;
@@ -8415,7 +8469,9 @@ async function pollHttpTelemetryOnce() {
       state.wsConnected = true;
       applyTelemetry(t);
     }
-  } catch {
+  } catch (err) {
+    // 403 is also used for a foreign origin or host name, only the pairing reason means "scan again"
+    if (err?.status === 403 && /not paired/i.test(err.message)) setUnpaired(true);
     if (!wsSocketOpen) {
       state.wsConnected = false;
       applyTelemetry(null);
@@ -8427,7 +8483,7 @@ function startHttpFallback() {
   if (httpFallbackActive) return;
   httpFallbackActive = true;
   pollHttpTelemetryOnce();
-  httpFallbackTimer = setInterval(pollHttpTelemetryOnce, 350);
+  httpFallbackTimer = setInterval(pollHttpTelemetryOnce, unpaired ? UNPAIRED_RETRY_MS : HTTP_POLL_MS);
 }
 
 function connectWS() {
@@ -8830,7 +8886,7 @@ function connectWS() {
     wsSocketOpen = false;
     state.wsConnected = false;
     startHttpFallback();
-    setTimeout(connectWS, 1500);
+    setTimeout(connectWS, state.wsRetryMs || 1500);
   }
   ws.addEventListener("close", onDropped);
   ws.addEventListener("error", () => ws.close());
