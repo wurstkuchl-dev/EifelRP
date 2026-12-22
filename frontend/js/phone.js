@@ -641,6 +641,9 @@ function summarizeTransaction(tx) {
     } else if (rawTitle.startsWith("Quest ·")) {
       label = "Special Quest";
       kicker = "QUEST PAYOUT";
+    } else if (tx.category === "wage") {  // special jobs
+      label = "Wages";
+      kicker = "WAGES";
     } else {
       label = "Deposit";
       kicker = "DEPOSIT";

@@ -456,6 +456,7 @@
     "Income by Source": "Einnahmen nach Quelle",
     "Expenses": "Ausgaben",
     "Wages": "Lohn",
+    "WAGES": "LOHN",
     "Vehicle Sales": "Autoverkäufe",
     "Refunds": "Erstattungen",
     "Refueling": "Tanken",

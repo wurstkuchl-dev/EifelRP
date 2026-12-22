@@ -1190,17 +1190,19 @@ class EifelDatabase:
     def get_economy_summary(self, wallet: dict[str, Any] | None = None) -> dict[str, Any]:
         w = wallet if wallet is not None else self.get_wallet()
         # Sums per category, money in and money out kept apart. Free starter cars (amount 0) are left out.
-        sums = {
-            (str(r["category"]), bool(r["is_in"])): (abs(float(r["total"])), int(r["cnt"]))
-            for r in self._conn.execute(
-                """
-                SELECT category, amount > 0 AS is_in, SUM(amount) AS total, COUNT(*) AS cnt
-                  FROM transactions
-                 WHERE amount <> 0
-                 GROUP BY category, is_in
-                """
-            ).fetchall()
-        }
+        # A category this version does not know (save from a newer one) counts as "other".
+        sums: dict[tuple[str, bool], tuple[float, int]] = {}
+        for r in self._conn.execute(
+            """
+            SELECT category, amount > 0 AS is_in, SUM(amount) AS total, COUNT(*) AS cnt
+              FROM transactions
+             WHERE amount <> 0
+             GROUP BY category, is_in
+            """
+        ).fetchall():
+            key = (r["category"] if r["category"] in TX_CATEGORIES else "other", bool(r["is_in"]))
+            total, cnt = sums.get(key, (0.0, 0))
+            sums[key] = (total + abs(float(r["total"])), cnt + int(r["cnt"]))
 
         def rows(is_in: bool, always: tuple[str, ...]) -> list[dict[str, Any]]:
             """One row per category that has bookings, plus those in `always`."""
