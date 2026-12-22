@@ -35,6 +35,7 @@ from backend import APP_VERSION
 from backend import career_jobs, console_de, driving_record, extras, single_instance
 console_de.install()
 
+from backend.car_catalog import CAR_BY_ID, match_catalog_car
 from backend.carplay import (
     CarPlayDirectory,
     DEFAULT_EIFEL_LAT,
@@ -821,15 +822,25 @@ class EifelCompanionApp:
 
     async def _api_buy_garage_car(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         body = req.json()
+        # The same car may arrive as catalog_id or, when registering the current car, as raw_model
+        rented_cid = str(body.get("catalog_id") or "")
+        if not rented_cid:
+            raw = str(body.get("raw_model") or self.garage.get_current(self.latest_telemetry)["raw_model"])
+            rented_cid = str((match_catalog_car(raw) or {}).get("id") or "")
+        rental = self.rentals.active
+        if rental and rented_cid and rental.get("catalog_id") == rented_cid:
+            if rental.get("status") != "reserved":
+                raise ValueError("Return the rental first.")
+            # Cancel only if the purchase will go through; the refund counts towards the price
+            entry = CAR_BY_ID[rented_cid]
+            funds = self.db.get_wallet()["balance"] + float(rental.get("rental_fee_eur") or 0.0)
+            is_free = not self.garage.get_snapshot()["owned"] and entry.get("starter_eligible")
+            if not is_free and funds < float(entry["price_eur"]):
+                raise ValueError(f"Need €{float(entry['price_eur']) - funds:,.0f} more to buy {entry['name']}.")
+            self.rentals.cancel_reservation(telemetry=self.latest_telemetry)
+            self._last_rental_live = dict(self.rentals.latest_live)
         if body.get("catalog_id"):
             buy_cid = str(body["catalog_id"])
-            if (
-                self.rentals.active
-                and self.rentals.active.get("status") == "reserved"
-                and self.rentals.active.get("catalog_id") == buy_cid
-            ):
-                self.rentals.cancel_reservation(telemetry=self.latest_telemetry)
-                self._last_rental_live = dict(self.rentals.latest_live)
             car, ev = self.garage.buy_catalog_car(buy_cid, telemetry=self.latest_telemetry)
         else:
             raw_model = str(body.get("raw_model") or self.garage.get_current(self.latest_telemetry)["raw_model"])

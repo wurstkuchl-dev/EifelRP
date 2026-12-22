@@ -22,7 +22,7 @@
 
   async function setupSettings() {
     const list = document.querySelector("#screen-settings .set-list");
-    if (!list) return;
+    if (!list || document.getElementById("set-extra-language")) return;
     let current = await api("/api/extras");
 
     const addRow = (key, label, text, next) => {
@@ -54,6 +54,7 @@
       addRow("regular_guests", "Regular Guests", onOff, (v) => !v),
       addRow("insurance", "Insurance", onOff, (v) => !v),
     ];
+    if (document.getElementById("set-extra-language")) return; // a parallel attempt was faster
     const first = list.querySelector(".set-info");
     if (first) first.after(...rows);
     else list.prepend(...rows);
@@ -114,7 +115,13 @@
   }
 
   window.addEventListener("load", () => {
-    setupSettings().catch(console.error);
+    // The server may not answer yet: retry a few times, and again whenever the settings are opened
+    const trySettings = () => setupSettings().catch(console.error);
+    trySettings();
+    for (const ms of [2000, 6000, 15000]) setTimeout(trySettings, ms);
+    document.addEventListener("click", (ev) => {
+      if (ev.target.closest?.('[data-open="settings"]')) trySettings();
+    });
     setupInsuranceCard();
   });
 })();

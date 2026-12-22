@@ -198,7 +198,7 @@ export class PoiPanelWidget {
       item.innerHTML = `
         <span class="poi-dot" style="background:${st.color}"></span>
         <div class="poi-info">
-          <div class="poi-name"></div>
+          <div class="poi-name" data-no-i18n></div>
           <div class="poi-meta">${poi.category.toUpperCase()}${limText} · r=${poi.radius_m}m</div>
         </div>
         <div class="poi-dist" data-dist-id="${poi.id}">${this._formatDist(d)}</div>

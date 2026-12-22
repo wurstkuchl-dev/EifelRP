@@ -3,6 +3,8 @@
  * Updates both the full dashboard topbar and the compact overlay pill.
  */
 
+import { noI18n } from "./phone/formatters.js";
+
 export class HudWidget {
   constructor() {
     this.elDot = document.getElementById("status-dot");
@@ -112,7 +114,7 @@ export class HudWidget {
       const distStr = nearestPoiInfo.dist >= 1000
         ? `${(nearestPoiInfo.dist / 1000).toFixed(2)} km`
         : `${Math.round(nearestPoiInfo.dist)} m`;
-      this.ovNearest.textContent = `${nearestPoiInfo.poi.name} · ${distStr}`;
+      this.ovNearest.replaceChildren(noI18n(nearestPoiInfo.poi.name), ` · ${distStr}`);
     } else {
       this.ovNearest.textContent = "No POIs pinned";
     }

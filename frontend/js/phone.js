@@ -22,6 +22,8 @@ import {
   isBmwRepairPoi,
   cleanCameraName,
   displayPoiName,
+  noI18n,
+  setPlaceName,
   poiCategoryLabel,
   normalizeStyle,
   normalizeGpsVoiceChoice,
@@ -387,10 +389,11 @@ function triggerBlitzerFlash() {
   elBlitzerFlash.classList.add("active");
 }
 
-function showNotif(title, message, icon = "★", durationMs = 3100, variant = "default") {
+function showNotif(title, message, icon = "★", durationMs = 3100, variant = "default", isName = false) {
   const msgStr = String(message || "");
   elNotifTitle.textContent = title;
-  elNotifMsg.textContent = msgStr;
+  if (isName) setPlaceName(elNotifMsg, msgStr);
+  else elNotifMsg.textContent = msgStr;
   elNotifIcon.textContent = icon;
   elNotif.classList.remove("blitzer", "warn", "clear");
   if (variant === "blitzer" || variant === "warn" || variant === "clear") {
@@ -2864,7 +2867,7 @@ function renderInspectCard() {
   const badge = document.getElementById("mic-badge");
   badge.style.background = meta.color;
   badge.textContent = poi.category === "blitzer" && poi.speed_limit_kmh ? String(poi.speed_limit_kmh) : meta.glyph;
-  document.getElementById("mic-title").textContent = displayPoiName(poi);
+  setPlaceName(document.getElementById("mic-title"), displayPoiName(poi));
   const car = state.telemetry?.connected ? state.telemetry.car : null;
   const dStr = car ? ` · ${formatDist(Math.hypot(poi.x - car.x, poi.z - car.z))}` : "";
   document.getElementById("mic-sub").textContent = `${poiCategoryLabel(poi)}${dStr}`;
@@ -2932,17 +2935,17 @@ function updateTripDock(distM, car) {
     etaEl.classList.add("warn");
     if (isGigWp) {
       etaEl.textContent = cl.dwell_sec > 0 ? `${gigDwellWord(cl.stop_action)} ${cl.dwell_sec.toFixed(1)}s` : "Stop";
-      metaEl.textContent = wp.name || "Zone reached";
+      setPlaceName(metaEl, wp.name, "Zone reached");
     } else if (isRideWp || isTaxiWp) {
       etaEl.textContent = cl.dwell_sec > 0
         ? `${cl.stage === "to_dropoff" ? "Drop-off" : "Boarding"} ${cl.dwell_sec.toFixed(1)}s`
         : "Stop 1.5s";
-      metaEl.textContent = wp.name || "Zone reached";
+      setPlaceName(metaEl, wp.name, "Zone reached");
     } else {
       etaEl.textContent = cl.dwell_sec > 0
         ? `${cl.stage === "to_dropoff" ? "Unloading" : "Loading"} ${cl.dwell_sec.toFixed(1)}s`
         : "Stop 1.5s";
-      metaEl.textContent = wp.name || "Zone reached";
+      setPlaceName(metaEl, wp.name, "Zone reached");
     }
     return;
   }
@@ -3029,7 +3032,7 @@ function updateTripDockFreeRoam(nearestText, subText) {
   if (!etaEl || !metaEl) return;
   etaEl.classList.remove("warn", "danger");
   etaEl.classList.add("cruise");
-  etaEl.textContent = nearestText || "Eifel Free Roam";
+  etaEl.replaceChildren(...[].concat(nearestText || "Eifel Free Roam"));
   metaEl.textContent = subText || (isTouchDevice ? "Pinch zoom · Hold map to route" : "Right-click map to route · Tap pin");
   setTripDockAction("places");
 }
@@ -3087,6 +3090,11 @@ function updateMapBottomCard() {
         ? `🧑 ${state.waypoint.jobStage === "to_dropoff" ? "Drop off" : "Pick up"}: ${state.waypoint.name}`
         : `📦 ${state.waypoint.jobStage === "to_dropoff" ? "Deliver" : "Pick up"}: ${state.waypoint.name}`
       : `➤ ${state.waypoint.name}`;
+    // "➤ Home": a place name is not a text of ours
+    if (!isJobWp && state.waypoint.poiId) titleEl.replaceChildren("➤ ", noI18n(state.waypoint.name));
+    else if (isGigWp && state.waypoint.stopLabel) {
+      titleEl.replaceChildren(`${state.contracts?.active?.icon || "🛠"} ${state.waypoint.stopLabel} · `, noI18n(state.waypoint.name));
+    }
     if (isQuestWp && aq) {
       const tag = state.waypoint.trackExitDirect
         ? "track exit"
@@ -3165,13 +3173,14 @@ function updateMapBottomCard() {
         if (d < bestD) { bestD = d; best = p; }
       }
       if (best) {
-        nearLabel = `${displayPoiName(best)} · ${formatDist(bestD)}`;
+        nearLabel = [noI18n(displayPoiName(best)), ` · ${formatDist(bestD)}`];
       }
     }
   }
-  titleEl.textContent = nearLabel;
+  titleEl.replaceChildren(...[].concat(nearLabel));
   subEl.textContent = nearSub;
-  updateTripDockFreeRoam(nearLabel, nearSub);
+  // a node can only sit in one place, the trip dock gets copies
+  updateTripDockFreeRoam([].concat(nearLabel).map((n) => n.cloneNode?.(true) ?? n), nearSub);
   updateGpsNavBanner();
   syncMapNavMode();
 }
@@ -3236,7 +3245,7 @@ function setWaypoint(wp, notify = true) {
   syncFollowBtn();
   updateMapBottomCard();
   updateGpsNavBanner();
-  if (notify) showNotif("Route Set", wp.name, "➤", 2200);
+  if (notify) showNotif("Route Set", wp.name, "➤", 2200, "default", true);
   if (wp.trackExitDirect) {
     evaluateGpsVoice(car, { onRouteFetched: false, isRecalc: false });
     return;
@@ -4205,8 +4214,8 @@ function renderContracts() {
     document.getElementById("ja-pay").textContent =
       aMult > 1 ? `${formatEur(activeCourier.base_eur, 0)} · ${aMult}×` : formatEur(activeCourier.base_eur, 0);
     document.getElementById("ja-cargo").textContent = activeCourier.cargo || "Courier Parcel";
-    document.getElementById("ja-pick-name").textContent = activeCourier.pickup?.name || "—";
-    document.getElementById("ja-drop-name").textContent = activeCourier.dropoff?.name || "—";
+    setPlaceName(document.getElementById("ja-pick-name"), activeCourier.pickup?.name, "—");
+    setPlaceName(document.getElementById("ja-drop-name"), activeCourier.dropoff?.name, "—");
     document.getElementById("ja-stop-pick").classList.toggle("done", isDrop);
     document.getElementById("ja-hint").textContent = isDrop
       ? "Stop inside the drop-off zone for 1.5 s to deliver & get paid."
@@ -4332,12 +4341,12 @@ function renderContracts() {
     const a1 = document.createElement("span");
     a1.className = "jc-arrow-up";
     a1.textContent = "↑";
-    s1.append(a1, document.createTextNode(o.pickup?.name || "Pickup"));
+    s1.append(a1, o.pickup?.name ? noI18n(o.pickup.name) : "Pickup");
     const s2 = document.createElement("div");
     const a2 = document.createElement("span");
     a2.className = "jc-arrow-dn";
     a2.textContent = "↓";
-    s2.append(a2, document.createTextNode(o.dropoff?.name || "Drop-off"));
+    s2.append(a2, o.dropoff?.name ? noI18n(o.dropoff.name) : "Drop-off");
     stops.append(s1, s2);
 
     const foot = document.createElement("div");
@@ -4374,6 +4383,13 @@ function gigStopTitle(label, name) {
   // " · " keeps the label and the place name separately translatable (lang_de.js splits on it).
   if (l && n && !l.includes(n)) return `${l} · ${n}`;
   return l || n || "Stop";
+}
+
+/** Like gigStopTitle, as nodes: the label gets translated, the place name does not. */
+function gigStopNodes(label, name) {
+  const text = gigStopTitle(label, name);
+  const n = String(name || "");
+  return n && text.endsWith(n) ? [text.slice(0, -n.length), noI18n(n)] : [text];
 }
 
 function gigCurrentStop(active) {
@@ -4446,7 +4462,7 @@ function buildGigCard(o, { pMult, allowed, busy }) {
     const last = i === stops.length - 1 && stops.length > 1;
     arrow.className = first ? "jc-arrow-up" : last ? "jc-arrow-dn" : "jc-mid";
     arrow.textContent = first ? "↑" : last ? "↓" : "•";
-    row.append(arrow, document.createTextNode(gigStopTitle(st.label, st.name)));
+    row.append(arrow, ...gigStopNodes(st.label, st.name));
     stopsEl.appendChild(row);
   });
 
@@ -4608,7 +4624,7 @@ function renderGigsLive() {
   (active.stops || []).forEach((st, i) => {
     const row = document.createElement("div");
     row.className = `qa-stop${i < idx ? " done" : i === idx ? " cur" : ""}`;
-    row.textContent = `${i < idx ? "✓" : i === idx ? "➤" : "•"} ${gigStopTitle(st.label, st.name)}`;
+    row.replaceChildren(`${i < idx ? "✓" : i === idx ? "➤" : "•"} `, ...gigStopNodes(st.label, st.name));
     stopsEl.appendChild(row);
   });
 
@@ -4953,7 +4969,7 @@ function renderQuestLive() {
   stops.forEach((st, i) => {
     const row = document.createElement("div");
     row.className = `qa-stop${i < curIdx ? " done" : i === curIdx ? " cur" : ""}`;
-    row.textContent = `${i < curIdx ? "✓" : i === curIdx ? "➤" : "•"} ${i + 1}. ${st.name}`;
+    row.replaceChildren(`${i < curIdx ? "✓" : i === curIdx ? "➤" : "•"} ${i + 1}. `, noI18n(st.name));
     stopsEl.appendChild(row);
   });
 
@@ -5243,8 +5259,8 @@ function renderRides() {
     stTag.className = `ride-style-tag ${styleKey}`;
     stTag.textContent = active.style_label || "Comfort";
     document.getElementById("ra-meter-lbl").textContent = active.meter_label || (styleKey === "thrill" ? "Thrill" : "Comfort");
-    document.getElementById("ra-pick-name").textContent = active.pickup?.name || "—";
-    document.getElementById("ra-drop-name").textContent = active.dropoff?.name || "—";
+    setPlaceName(document.getElementById("ra-pick-name"), active.pickup?.name, "—");
+    setPlaceName(document.getElementById("ra-drop-name"), active.dropoff?.name, "—");
     document.getElementById("ra-stop-pick").classList.toggle("done", isDrop);
     document.getElementById("ra-hint").textContent = isDrop
       ? active.passenger_brief || "Stop inside the drop-off zone for 1.5 s to finish the ride."
@@ -5368,12 +5384,12 @@ function renderRides() {
     const a1 = document.createElement("span");
     a1.className = "jc-arrow-up";
     a1.textContent = "↑";
-    s1.append(a1, document.createTextNode(o.pickup?.name || "Pickup"));
+    s1.append(a1, o.pickup?.name ? noI18n(o.pickup.name) : "Pickup");
     const s2 = document.createElement("div");
     const a2 = document.createElement("span");
     a2.className = "jc-arrow-dn";
     a2.textContent = "↓";
-    s2.append(a2, document.createTextNode(o.dropoff?.name || "Drop-off"));
+    s2.append(a2, o.dropoff?.name ? noI18n(o.dropoff.name) : "Drop-off");
     stops.append(s1, s2);
 
     const foot = document.createElement("div");
@@ -5543,7 +5559,7 @@ function updateNavigationProgress(car) {
   if (!wp.jobKey && straight <= arriveR) {
     const destName = wp.name;
     clearWaypoint(false);
-    showNotif("Arrived", destName, "★", 3400);
+    showNotif("Arrived", destName, "★", 3400, "default", true);
     speakGps(destName ? `You have arrived at ${destName}.` : "You have arrived at your destination.", {
       urgent: true,
       clips: ["s_arrived"],
@@ -5667,7 +5683,7 @@ function renderPlacesList() {
     body.className = "ps-row-body";
     const name = document.createElement("div");
     name.className = "ps-row-name";
-    name.textContent = displayPoiName(poi);
+    setPlaceName(name, displayPoiName(poi));
     const sub = document.createElement("div");
     sub.className = "ps-row-sub";
     sub.textContent = poiCategoryLabel(poi);
@@ -7086,7 +7102,10 @@ function updateGpsNavBanner() {
   const sEl = document.getElementById("pm-nb-sub");
   if (gEl) gEl.innerHTML = getNavTurnSvg(nav.type, nav.exitNum);
   if (dEl) dEl.textContent = nav.distText || "--";
-  if (tEl) tEl.textContent = nav.primary || "Continue straight";
+  if (tEl) {
+    if (nav.primaryIsName) setPlaceName(tEl, nav.primary);
+    else tEl.textContent = nav.primary || "Continue straight";
+  }
   if (sEl) sEl.textContent = nav.secondary || "";
 
   const thenEl = document.getElementById("pm-nav-then");
@@ -7247,6 +7266,7 @@ function evaluateGpsVoice(car, opts = {}) {
       exitNum: null,
       distText: formatDist(remainingM),
       primary: wp.name || "Destination",
+      primaryIsName: Boolean(wp.poiId || wp.jobKey),
       secondary: remainingM <= 120 ? "Destination right ahead" : "Continue straight on road",
       thenType: null,
       thenExitNum: null,
@@ -8401,7 +8421,7 @@ function connectWS() {
       case "poi_created":
         state.pois = [msg.poi, ...state.pois.filter((p) => p.id !== msg.poi.id)];
         renderNearestPoiList();
-        showNotif("POI Pinned", `${msg.poi.name} [${msg.poi.category}]`, "⌖");
+        showNotif("POI Pinned", `${msg.poi.name} [${msg.poi.category}]`, "⌖", 3100, "default", true);
         break;
       case "poi_updated":
         state.pois = state.pois.map((p) => (p.id === msg.poi.id ? msg.poi : p));

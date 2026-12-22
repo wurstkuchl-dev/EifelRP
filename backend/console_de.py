@@ -77,6 +77,9 @@ LINES: list[tuple[str, str]] = [
     ("[Map Vectors] Download failed: {x}", "[Karte] Download fehlgeschlagen: {x}"),
 
     # Spielmeldungen
+    ("[Special Jobs] Could not build a {x} offer: {y}", "[Sonderaufträge] Angebot ({x}) fehlgeschlagen: {y}"),
+    ("[Special Jobs] Refill failed: {x}", "[Sonderaufträge] Neues Angebot fehlgeschlagen: {x}"),
+    ("[Special Jobs] Offer generation failed: {x}", "[Sonderaufträge] Neue Angebote fehlgeschlagen: {x}"),
     ("[Contracts] Offer generation failed: {x}", "[Aufträge] Neue Angebote fehlgeschlagen: {x}"),
     ("[Contracts] Single-slot offer refill failed: {x}", "[Aufträge] Neues Angebot fehlgeschlagen: {x}"),
     ("[NurbTaxi] Accepted '{t}': {t2} -> {t3} ({n} km, {e})", "[NurbTaxi] Angenommen: „{t}“: {t2} → {t3} ({n} km, {e})"),
@@ -161,6 +164,11 @@ class Translator:
             inner = self._direct(deco.group(2))
             if inner is not None:
                 return deco.group(1) + inner + deco.group(3)
+        tail = re.fullmatch(r"(.*?) \(([^()]*)\)(.*)", s, re.S)
+        if tail:
+            inner = self.words(tail.group(2))
+            if inner != tail.group(2):
+                return f"{self.words(tail.group(1))} ({inner}){self.words(tail.group(3))}"
         parts = re.split(r"(\s*[·\n]\s*)", s)
         if len(parts) > 1:
             return "".join(p if i % 2 or not p else self.words(p) for i, p in enumerate(parts))

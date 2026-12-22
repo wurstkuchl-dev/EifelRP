@@ -58,6 +58,11 @@ def load(path: Path, default: Any) -> Any:
     return json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else default
 
 
+def vr_state_file() -> Path:
+    """Next to the settings backups: the VR block the first kneeboard had before --write."""
+    return SETTINGS.parent / "EifelRP-previous-vr.json"
+
+
 def is_running() -> bool:
     out = subprocess.run(
         ["tasklist", "/FI", "IMAGENAME eq OpenKneeboardApp.exe", "/NH"],
@@ -79,9 +84,17 @@ def main() -> None:
     guid = load(SETTINGS / "Profiles.json", {})["ActiveProfile"]
     profile = SETTINGS / "Profiles" / guid.strip("{}")
 
-    tabs = [t for t in load(profile / "Tabs.json", []) if t.get("ID") not in (TAB_MAP, TAB_PHONE)]
+    old_tabs = load(profile / "Tabs.json", [])
+    installed = any(t.get("ID") in (TAB_MAP, TAB_PHONE) for t in old_tabs)
+    tabs = [t for t in old_tabs if t.get("ID") not in (TAB_MAP, TAB_PHONE)]
     views = load(profile / "Views.json", {"Views": []})
+    saved = load(vr_state_file(), {})
     if remove:
+        if guid in saved and views["Views"]:
+            if saved[guid] is None:
+                views["Views"][0].pop("VR", None)
+            else:
+                views["Views"][0]["VR"] = saved[guid]
         for view in views["Views"]:
             if view.get("DefaultTabID") in (TAB_MAP, TAB_PHONE):
                 del view["DefaultTabID"]
@@ -90,6 +103,10 @@ def main() -> None:
         if not views["Views"]:
             views["Views"].append({"Name": "Kneeboard 1"})
         view = views["Views"][0]
+        previous = view.get("VR")
+        # Running --write again must not overwrite the saved original with our own position
+        if not installed and (previous or {}).get("Config") != VR_CONFIG:
+            saved[guid] = previous
         view["VR"] = {"Enabled": True, "Type": "Independent", "Config": VR_CONFIG}
         view["DefaultTabID"] = TAB_MAP
 
@@ -103,8 +120,13 @@ def main() -> None:
 
     backup = SETTINGS.parent / f"Settings-backup-{time.strftime('%Y%m%d-%H%M%S')}"
     shutil.copytree(SETTINGS, backup)
+    if remove:
+        if guid not in saved:
+            print("No saved VR position, the kneeboard stays where it is.")
+        saved.pop(guid, None)
     for name, data in files.items():
         (profile / name).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    vr_state_file().write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
     print(f"Done. Previous settings: {backup}")
 
 
