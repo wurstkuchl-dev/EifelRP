@@ -941,6 +941,7 @@ function renderBankDetail() {
   if (kind !== "purchase" && kind !== "sale" && kind !== "rental" && kind !== "rental_refund" && kind !== "rental_damage" && kind !== "rental_fine") {
     addRow("Vehicle", tx.car_model);
   }
+  addRow("Category", tx.category_label);
   addRow("Time", tx.game_clock ? tx.game_clock.slice(0, 8) : "");
   if (tx.balance_after != null) {
     addRow("Balance After", formatEur(tx.balance_after, 2));
@@ -1035,10 +1036,10 @@ function renderBankSummary(feed, econ) {
 
   const expRows = (s.expenses || []).map((exp) => {
     let meta = "";
-    if (exp.key === "tickets") {
+    if (exp.key === "fine") {
       const cnt = Number(exp.count || 0);
       const pts = Number(exp.points || 0);
-      meta = `${cnt} ${cnt === 1 ? "ticket" : "tickets"}${pts > 0 ? ` · ${pts} ${pts === 1 ? "pt" : "pts"}` : ""}`;
+      meta = `${cnt} ${cnt === 1 ? "charge" : "charges"}${pts > 0 ? ` · ${pts} ${pts === 1 ? "pt" : "pts"}` : ""}`;
     } else if (exp.key === "fuel") {
       const cnt = Number(exp.count || 0);
       meta = `${Number(exp.liters || 0).toFixed(1)} L · ${cnt} ${cnt === 1 ? "stop" : "stops"}`;

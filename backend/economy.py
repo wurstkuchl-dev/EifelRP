@@ -289,6 +289,7 @@ class EconomyEngine:
             tap_note = f" ({taps}×)"
         tx = self.db.record_transaction(
             kind="fuel",
+            category="fuel",
             amount=-cost,
             title=f"Fuel · {station}",
             detail=f"+{liters:.1f} L{tap_note} @ €{fuel_price:.2f}/L",
@@ -738,6 +739,7 @@ class EconomyEngine:
                     cost_r = compute_repair_cost(repaired, cfg)
                     tx = self.db.record_transaction(
                         kind="repair",
+                        category="repair",
                         amount=-cost_r,
                         title=f"Repair · {shop}",
                         detail=f"-{repaired:.0f} dmg ({method})",

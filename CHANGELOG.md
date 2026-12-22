@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Track rentals: a confirmed Nordschleife lap uses up a paid lap even if it is aborted (leaving the track, teleport, ending the exam, restarting EifelRP). With no laps left, the next lap is billed as overtime, including consecutive exam laps.
 
 ### Added
+- Every bank booking has a category: wages, vehicle sales, refunds, fines, refueling, repairs and damage, rentals, vehicle purchases or other. The summary in EifelBank adds up by category, so special jobs count as wages and rental fines as fines. It has one line for all wages instead of one each for courier, passengers, NurbTaxi and quests. Bookings of existing saves are sorted once, amounts stay the same. The save format changes to schema 11, with a backup before it.
 - Offers show pay per km (with your current car tier and clean streak, marked "incl. streak"), the approach from your position and a follow-up job that starts within 600 m of the destination.
 - New app Nearby Jobs: all open jobs of every app in one list, sorted by distance, pay or pay per km, with a filter for each kind. It is the first app on the home screen. The map can mark the starting points of all open jobs (Places & Legend).
 - Pay breakdown for every finished job: tap an entry in History or open the payout in EifelBank. Payouts from before this version show the total only. The save format changes to schema 10.

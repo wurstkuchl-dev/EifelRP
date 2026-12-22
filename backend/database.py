@@ -101,7 +101,40 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
+
+# Categories of a bank booking: key saved in transactions.category -> label in EifelBank.
+TX_CATEGORIES: dict[str, str] = {
+    "wage": "Wages",
+    "sale": "Vehicle Sales",
+    "refund": "Refunds",
+    "fine": "Fines",
+    "fuel": "Refueling",
+    "repair": "Repairs and Damage",
+    "rent": "Rentals",
+    "purchase": "Vehicle Purchases",
+    "other": "Other",
+}
+_CATEGORY_BY_KIND = {
+    "sale": "sale",
+    "rental_refund": "refund",
+    "blitzer": "fine",
+    "rental_fine": "fine",
+    "fuel": "fuel",
+    "repair": "repair",
+    "rental_damage": "repair",
+    "transfer_damage": "repair",
+    "rental": "rent",
+    "purchase": "purchase",
+}
+_WAGE_TITLES = {"Job", "Ride", "NurbTaxi", "Ring-Taxi", "Quest", "Rescue", "Test Run", "Transfer", "Group Ride"}
+
+
+def category_from_kind(kind: str, title: str) -> str:
+    """Category of a booking saved without one. New bookings name theirs in record_transaction()."""
+    if kind == "income":
+        return "wage" if title.split("·")[0].strip() in _WAGE_TITLES else "other"
+    return _CATEGORY_BY_KIND.get(kind, "other")
 
 
 class _Connection(sqlite3.Connection):
@@ -443,6 +476,17 @@ class EifelDatabase:
         if "tx_id" not in hist_cols:
             cur.execute("ALTER TABLE contract_history ADD COLUMN tx_id INTEGER")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_contract_history_tx ON contract_history(tx_id)")
+
+        # v10 -> v11 migration: category of each booking. Rows without one are filled at every start,
+        # an older version run on this save adds such rows.
+        tx_cols = {str(r["name"]) for r in cur.execute("PRAGMA table_info(transactions)").fetchall()}
+        if "category" not in tx_cols:
+            cur.execute("ALTER TABLE transactions ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+        missing = cur.execute("SELECT id, kind, title FROM transactions WHERE category = ''").fetchall()
+        cur.executemany(
+            "UPDATE transactions SET category = ? WHERE id = ?",
+            [(category_from_kind(str(r["kind"]), str(r["title"])), int(r["id"])) for r in missing],
+        )
 
         start_bal = float(DEFAULT_ECONOMY_CONFIG["starting_balance"])
         cur.execute(
@@ -1056,6 +1100,8 @@ class EifelDatabase:
         return {
             "id": int(row["id"]),
             "kind": str(row["kind"]),
+            "category": str(row["category"]),
+            "category_label": TX_CATEGORIES.get(str(row["category"]), TX_CATEGORIES["other"]),
             "amount": round(float(row["amount"]), 2),
             "balance_after": round(float(row["balance_after"]), 2),
             "title": str(row["title"]),
@@ -1143,96 +1189,35 @@ class EifelDatabase:
 
     def get_economy_summary(self, wallet: dict[str, Any] | None = None) -> dict[str, Any]:
         w = wallet if wallet is not None else self.get_wallet()
-        tx_rows = self._conn.execute(
-            "SELECT kind, amount, title FROM transactions"
-        ).fetchall()
+        # Sums per category, money in and money out kept apart. Free starter cars (amount 0) are left out.
+        sums = {
+            (str(r["category"]), bool(r["is_in"])): (abs(float(r["total"])), int(r["cnt"]))
+            for r in self._conn.execute(
+                """
+                SELECT category, amount > 0 AS is_in, SUM(amount) AS total, COUNT(*) AS cnt
+                  FROM transactions
+                 WHERE amount <> 0
+                 GROUP BY category, is_in
+                """
+            ).fetchall()
+        }
 
-        courier_amt = 0.0
-        courier_cnt = 0
-        ride_amt = 0.0
-        ride_cnt = 0
-        taxi_amt = 0.0
-        taxi_cnt = 0
-        quest_amt = 0.0
-        quest_cnt = 0
-        sale_amt = 0.0
-        sale_cnt = 0
-        other_in_amt = 0.0
-        other_in_cnt = 0
+        def rows(is_in: bool, always: tuple[str, ...]) -> list[dict[str, Any]]:
+            """One row per category that has bookings, plus those in `always`."""
+            out: list[dict[str, Any]] = []
+            for key, label in TX_CATEGORIES.items():
+                total, cnt = sums.get((key, is_in), (0.0, 0))
+                if cnt or key in always:
+                    out.append({"key": key, "label": label, "amount": round(total, 2), "count": cnt})
+            return out
 
-        fine_amt = 0.0
-        fine_cnt = 0
-        fuel_amt = 0.0
-        fuel_cnt = 0
-        repair_amt = 0.0
-        repair_cnt = 0
-        exam_amt = 0.0
-        exam_cnt = 0
-        purchase_amt = 0.0
-        purchase_cnt = 0
-        rental_amt = 0.0
-        rental_cnt = 0
-        other_out_amt = 0.0
-        other_out_cnt = 0
-
-        for r in tx_rows:
-            kind = str(r["kind"] or "")
-            amt = float(r["amount"] or 0.0)
-            title = str(r["title"] or "")
-            if amt > 0.0:
-                if kind == "income" and title.startswith("Job ·"):
-                    courier_amt += amt
-                    courier_cnt += 1
-                elif kind == "income" and title.startswith("Ride ·"):
-                    ride_amt += amt
-                    ride_cnt += 1
-                elif kind == "income" and title.startswith(("NurbTaxi ·", "Ring-Taxi ·")):
-                    taxi_amt += amt
-                    taxi_cnt += 1
-                elif kind == "income" and title.startswith("Quest ·"):
-                    quest_amt += amt
-                    quest_cnt += 1
-                elif kind == "sale":
-                    sale_amt += amt
-                    sale_cnt += 1
-                else:
-                    other_in_amt += amt
-                    other_in_cnt += 1
-            elif amt < 0.0:
-                mag = abs(amt)
-                if kind == "blitzer":
-                    fine_amt += mag
-                    fine_cnt += 1
-                elif kind == "fuel":
-                    fuel_amt += mag
-                    fuel_cnt += 1
-                elif kind == "repair":
-                    repair_amt += mag
-                    repair_cnt += 1
-                elif kind == "exam":
-                    exam_amt += mag
-                    exam_cnt += 1
-                elif kind == "purchase":
-                    purchase_amt += mag
-                    purchase_cnt += 1
-                elif kind in ("rental", "rental_damage", "rental_fine"):
-                    rental_amt += mag
-                    rental_cnt += 1
-                else:
-                    other_out_amt += mag
-                    other_out_cnt += 1
-
-        income_sources: list[dict[str, Any]] = [
-            {"key": "courier", "label": "Courier Jobs", "amount": round(courier_amt, 2), "count": courier_cnt},
-            {"key": "passenger", "label": "Passenger Rides", "amount": round(ride_amt, 2), "count": ride_cnt},
-            {"key": "taxi", "label": "NurbTaxi Laps", "amount": round(taxi_amt, 2), "count": taxi_cnt},
-        ]
-        if quest_cnt > 0:
-            income_sources.append({"key": "quests", "label": "Special Quests", "amount": round(quest_amt, 2), "count": quest_cnt})
-        if sale_cnt > 0:
-            income_sources.append({"key": "sale", "label": "Vehicle Sales", "amount": round(sale_amt, 2), "count": sale_cnt})
-        if other_in_cnt > 0:
-            income_sources.append({"key": "other", "label": "Other Deposits", "amount": round(other_in_amt, 2), "count": other_in_cnt})
+        income_sources = rows(True, ("wage",))
+        expenses = rows(False, ("fine", "fuel", "repair"))
+        for row in expenses:
+            if row["key"] == "fine":
+                row["points"] = int(w.get("points") or 0)
+            elif row["key"] == "fuel":
+                row["liters"] = round(float(w.get("total_fuel_liters") or 0.0), 1)
 
         ticket_rows = self._conn.execute(
             """
@@ -1252,39 +1237,8 @@ class EifelDatabase:
                 "points": int(tr["pts"] or 0),
             }
 
-        expenses: list[dict[str, Any]] = [
-            {
-                "key": "tickets",
-                "label": "Speeding Tickets",
-                "amount": round(fine_amt, 2),
-                "count": int(w.get("ticket_count") or fine_cnt),
-                "points": int(w.get("points") or 0),
-            },
-            {
-                "key": "fuel",
-                "label": "Fuel",
-                "amount": round(fuel_amt, 2),
-                "count": fuel_cnt,
-                "liters": round(float(w.get("total_fuel_liters") or 0.0), 1),
-            },
-            {
-                "key": "repairs",
-                "label": "Vehicle Repairs",
-                "amount": round(repair_amt, 2),
-                "count": repair_cnt,
-            },
-        ]
-        if exam_cnt > 0:
-            expenses.append({"key": "exam", "label": "NurbTaxi Exam Fees", "amount": round(exam_amt, 2), "count": exam_cnt})
-        if rental_cnt > 0:
-            expenses.append({"key": "rentals", "label": "EifelRentals Track Fees", "amount": round(rental_amt, 2), "count": rental_cnt})
-        if purchase_amt > 0.0:
-            expenses.append({"key": "purchases", "label": "Vehicle Purchases", "amount": round(purchase_amt, 2), "count": purchase_cnt})
-        if other_out_amt > 0.0:
-            expenses.append({"key": "other", "label": "Other Expenses", "amount": round(other_out_amt, 2), "count": other_out_cnt})
-
-        income_total = round(courier_amt + ride_amt + taxi_amt + quest_amt + sale_amt + other_in_amt, 2)
-        expense_total = round(fine_amt + fuel_amt + repair_amt + exam_amt + rental_amt + purchase_amt + other_out_amt, 2)
+        income_total = round(sum(total for (_, is_in), (total, _) in sums.items() if is_in), 2)
+        expense_total = round(sum(total for (_, is_in), (total, _) in sums.items() if not is_in), 2)
         return {
             "starting_balance": round(float(w.get("starting_balance") or 0.0), 2),
             "income_total": income_total,
@@ -1313,11 +1267,18 @@ class EifelDatabase:
         kind: str,
         amount: float,
         title: str,
+        category: str = "",
         detail: str = "",
         car_model: str = "",
         game_clock: str = "",
         fuel_liters: float = 0.0,
     ) -> dict[str, Any]:
+        """Book an amount. `category` is a key of TX_CATEGORIES, every caller in the backend passes it.
+
+        Without a known one it is derived from `kind` and `title`, so a payout is never blocked by it.
+        """
+        if category not in TX_CATEGORIES:
+            category = category_from_kind(kind, title)
         amt = round(float(amount), 2)
         wallet = self.get_wallet()
         new_balance = round(wallet["balance"] + amt, 2)
@@ -1331,10 +1292,10 @@ class EifelDatabase:
 
         cur = self._conn.execute(
             """
-            INSERT INTO transactions (kind, amount, balance_after, title, detail, car_model, game_clock, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO transactions (kind, category, amount, balance_after, title, detail, car_model, game_clock, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (kind, amt, new_balance, title.strip(), detail.strip(), car_model.strip(), game_clock.strip(), now),
+            (kind, category, amt, new_balance, title.strip(), detail.strip(), car_model.strip(), game_clock.strip(), now),
         )
         self._conn.execute(
             """
@@ -1415,8 +1376,8 @@ class EifelDatabase:
             clean_cam = clean_cam[8:].strip()
         tx_cur = self._conn.execute(
             """
-            INSERT INTO transactions (kind, amount, balance_after, title, detail, car_model, game_clock, created_at)
-            VALUES ('blitzer', ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO transactions (kind, category, amount, balance_after, title, detail, car_model, game_clock, created_at)
+            VALUES ('blitzer', 'fine', ?, ?, ?, ?, ?, ?, ?)
             """,
             (-fine, new_balance, f"Speeding Ticket · {clean_cam or 'Speed Camera'}", detail, car_model.strip(), game_clock.strip(), now),
         )
