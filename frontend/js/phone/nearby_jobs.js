@@ -80,7 +80,17 @@ export function createNearbyJobsController({ state, isShell, openScreen, openMes
     const row = el("div", "jc-ctx");
     row.dataset.jobCtx = `${app}:${id}`;
     fillContext(row);
+    if (row.dataset.jobCtx === foundKey) setTimeout(() => showFound(row)); // rebuilt meanwhile, e.g. a thread marked as read
     return row;
+  }
+
+  let foundKey = "";
+  function showFound(row) {
+    const card = row?.parentElement;
+    if (!card) return;
+    card.scrollIntoView({ block: "center" });
+    card.classList.add("jc-found");
+    setTimeout(() => card.classList.remove("jc-found"), 1800);
   }
 
   // --- App "Nearby" ---
@@ -89,12 +99,9 @@ export function createNearbyJobsController({ state, isShell, openScreen, openMes
     openScreen(job.app);
     if (job.app === "messages") openMessageThread(job.contact_id);
     else document.querySelector(`.btab[data-${job.app}-tab="offers"]`)?.click();
-    const row = document.querySelector(`#screen-${job.app} [data-job-ctx="${CSS.escape(keyOf(job))}"]`);
-    const card = row?.parentElement;
-    if (!card) return;
-    card.scrollIntoView({ block: "center" });
-    card.classList.add("jc-found");
-    setTimeout(() => card.classList.remove("jc-found"), 1800);
+    foundKey = keyOf(job);
+    setTimeout(() => (foundKey = ""), 1500);
+    showFound(document.querySelector(`#screen-${job.app} [data-job-ctx="${CSS.escape(foundKey)}"]`));
   }
 
   function accept(job) {
