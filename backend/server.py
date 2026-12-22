@@ -1611,14 +1611,7 @@ class EifelCompanionApp:
     async def _step_economy(self, frame: dict[str, Any], t0: float, ctx: dict[str, Any]) -> None:
         # Evaluate Phase 2 real-time economy (suppress speed-camera alerts/tickets while on the circuit)
         car_pos = frame.get("car") or {}
-        on_track = bool(
-            (
-                self.contracts.active
-                and self.contracts.active.get("job_type") == "taxi"
-                and self.contracts.active.get("stage") == "on_lap"
-            )
-            or self.lap_tracker.is_on_track(float(car_pos.get("x", 0.0)), float(car_pos.get("z", 0.0)))
-        )
+        on_track = self.lap_tracker.is_on_track(float(car_pos.get("x", 0.0)), float(car_pos.get("z", 0.0)))
         econ_events, econ_status = self.economy.update(
             frame,
             self._cached_pois,
@@ -1732,7 +1725,11 @@ class EifelCompanionApp:
         active_type = str(self.contracts.active.get("job_type") or "") if self.contracts.active else ""
         active_is_taxi_lap = active_type == "taxi" and self.contracts.active.get("stage") == "on_lap"
         ctx.update(active_type=active_type, active_is_taxi_lap=active_is_taxi_lap)
-        lap_events, lap_live = self.lap_tracker.update(frame, is_taxi_run=active_is_taxi_lap, now=t0)
+        rental = self.rentals.is_model_active_rental(str((frame.get("driver") or {}).get("car_model") or ""))
+        is_rental_run = bool(rental and rental.get("status") == "active")
+        lap_events, lap_live = self.lap_tracker.update(
+            frame, is_taxi_run=active_is_taxi_lap, is_rental_run=is_rental_run, now=t0
+        )
         ctx.update(lap_events=lap_events, lap_live=lap_live)
         if lap_live != self._last_nord_live:
             self._last_nord_live = lap_live
@@ -1790,6 +1787,8 @@ class EifelCompanionApp:
                 ):
                     self._last_rental_live = dict(self.rentals.latest_live)
                     await self._emit_rental_event(rev, include_fleet=False)
+                if lev.get("is_rental_only"):
+                    continue  # unlicensed rental lap: no personal best, no quest
                 pb_extras: list[dict[str, Any]] = []
                 if lap_sec > 0.0 and (self._last_best_lap_sec is None or lap_sec < self._last_best_lap_sec):
                     self._last_best_lap_sec = lap_sec
@@ -1809,7 +1808,7 @@ class EifelCompanionApp:
                 ):
                     await self._emit_quest_event(qev)
                 await self._sync_and_broadcast_messages(current_car_tier=cur_tier, extra_events=pb_extras)
-            elif lkind == "lap_invalidated":
+            elif lkind == "lap_invalidated" and not lev.get("is_rental_only"):
                 for qev in self.messages.on_nordschleife_lap(
                     lap_time_sec=0.0,
                     valid=False,
