@@ -2616,6 +2616,7 @@ body.shell-mode .status-bar:hover .dynamic-island {
   flex: 1;
   margin-top: 0;
 }
+#ride-board-wrap .jobs-tabs { grid-template-columns: repeat(3, auto); }
 .job-refresh-btn {
   padding: 6px 10px;
   border-radius: 9px;

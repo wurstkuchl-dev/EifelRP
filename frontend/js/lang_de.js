@@ -25,6 +25,18 @@
     "Confirm? Streak lost": "Wirklich? Serie geht verloren",
     "1.0★ rating": "1,0★-Bewertung",
     // --- Abrechnungsbeleg und Zeitbonus der Pannenhilfe (phone.js) ---
+    // --- Fahrgäste, Reiter Stammgäste (phone.js renderRegulars) ---
+    "Regulars": "Stammgäste",
+    "Guests": "Gäste",
+    "Manufacturers": "Hersteller",
+    "Regular guests are switched off in Settings.": "Stammgäste sind in den Einstellungen ausgeschaltet.",
+    "No regulars yet. Riders who rate you and makers you test for show up here.":
+      "Noch keine Stammgäste. Hier erscheinen Fahrgäste, die dich bewertet haben, und Hersteller, für die du getestet hast.",
+    "Blocked for 1 more job": "Noch 1 Auftrag gesperrt",
+    "Paused for 1 more job": "Noch 1 Auftrag Pause",
+    // Ortsname steht als eigener Knoten dahinter (gigStopNodes)
+    "Start at": "Start bei",
+    "Finish at": "Ziel bei",
     "Pay breakdown": "Abrechnung",
     "Base pay": "Grundlohn",
     "Time bonus": "Zeitbonus",
@@ -1492,6 +1504,13 @@
 
   const PATTERNS = [
     // --- Abrechnungsbeleg und Zeitbonus der Pannenhilfe ---
+    ["Level {n} (+{n2}%)", "Stufe {n} (+{n2} %)"],
+    ["Last ride {n}★", "Letzte Fahrt {n}★"],
+    ["Last run {n} points", "Letzte Testfahrt {n} Punkte"],
+    ["Average {n1}.{n2} points", "Schnitt {n1},{n2} Punkte"],
+    ["Average {n} points", "Schnitt {n} Punkte"],
+    ["Blocked for {n} more jobs", "Noch {n} Aufträge gesperrt"],
+    ["Paused for {n} more jobs", "Noch {n} Aufträge Pause"],
     ["Regular guest +{n}%", "Stammgast +{n} %"],
     ["Car class {n}×", "Klassenfaktor {n}×"],
     ["{e} (incl. {n}×)", "{e} (inkl. {n}×)"],
@@ -1510,6 +1529,7 @@
     ["Drop off {p}", "{p} absetzen"],
     ["Take {p} to the workshop · {x}", "Bring {p} zur Werkstatt · {x}"],
     ["Take {p} to the workshop", "Bring {p} zur Werkstatt"],
+    ["Take {p} to the workshop ·", "Bring {p} zur Werkstatt ·"],
     ["Start at {p}", "Start bei {p}"],
     ["Checkpoint {n}", "Kontrollpunkt {n}"],
     ["Finish at {p}", "Ziel bei {p}"],

@@ -3550,7 +3550,7 @@ function updateRideRefreshButton() {
     btn.classList.add("cooldown");
     if (hint) {
       hint.textContent = `Next manual refresh in ${mmss} in-game`;
-      hint.classList.remove("hidden");
+      hint.classList.toggle("hidden", state.ridesTab === "regulars");
     }
   } else {
     btn.disabled = false;
@@ -5464,6 +5464,46 @@ function renderMessages() {
   }
 }
 
+// Rides > Regulars: everyone who has rated you (state.contracts.regulars, app.guests.snapshot()).
+function renderRegulars(feed, regulars) {
+  const add = (parent, tag, cls, ...content) => {
+    const el = document.createElement(tag);
+    el.className = cls;
+    el.append(...content);
+    parent.appendChild(el);
+    return el;
+  };
+  if (regulars && !regulars.enabled) {
+    add(feed, "div", "mini-empty", "Regular guests are switched off in Settings.");
+    return;
+  }
+  const guests = regulars?.guests || [];
+  const works = regulars?.works || [];
+  if (!guests.length && !works.length) {
+    add(feed, "div", "mini-empty", "No regulars yet. Riders who rate you and makers you test for show up here.");
+    return;
+  }
+  const row = (icon, name, entry, last, blocked) => {
+    const el = add(feed, "div", "tx-row nav-item");
+    add(el, "div", "tx-badge income", icon);
+    const body = add(el, "div", "tx-body");
+    add(body, "div", "tx-title", name);
+    const sub = add(body, "div", "tx-sub");
+    add(sub, "span", "", `Level ${entry.level} (+${entry.bonus_pct}%)`);
+    sub.append(" · ");
+    add(sub, "span", "", last[0]);
+    for (const line of last.slice(1)) add(body, "div", "tx-sub", line);
+    const n = Number(entry.block_left || 0);
+    if (n > 0) add(body, "div", "tx-sub", `${blocked} for ${n} more ${n === 1 ? "job" : "jobs"}`);
+  };
+  if (guests.length) add(feed, "div", "section-lbl", "Guests");
+  for (const g of guests) row("★", noI18n(g.name), g, [`Last ride ${Number(g.stars).toFixed(1)}★`], "Blocked");
+  if (works.length) add(feed, "div", "section-lbl", "Manufacturers");
+  for (const w of works) {
+    row("🧪", w.name, w, [`Last run ${w.points} points`, `Average ${w.avg_points} points`], "Paused");
+  }
+}
+
 function renderRides() {
   const data = state.contracts || {};
   const active = data.active && data.active.job_type === "passenger" ? data.active : null;
@@ -5507,6 +5547,9 @@ function renderRides() {
   activeCard.classList.add("hidden");
   boardWrap.classList.remove("hidden");
   updateRideRefreshButton();
+  const onRegulars = state.ridesTab === "regulars";
+  document.getElementById("ride-refresh-btn")?.classList.toggle("hidden", onRegulars);
+  if (onRegulars) document.getElementById("ride-refresh-hint")?.classList.add("hidden");
   document.querySelectorAll(".btab[data-rides-tab]").forEach((b) =>
     b.classList.toggle("active", b.dataset.ridesTab === state.ridesTab)
   );
@@ -5514,6 +5557,12 @@ function renderRides() {
   const feed = document.getElementById("rides-feed");
   if (!feed) return;
   feed.innerHTML = "";
+
+  if (onRegulars) {
+    sumEl?.classList.add("hidden");
+    renderRegulars(feed, data.regulars);
+    return;
+  }
 
   if (state.ridesTab === "history") {
     const hist = data.ride_history || [];
