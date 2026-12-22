@@ -705,7 +705,7 @@ class EconomyEngine:
                 self._ref_damage = damage  # repaired in a car that is not yours: no bill, new baseline
                 self._clear_repair_pending()
             elif self._ref_damage is None or damage > self._ref_damage:
-                if self._ref_damage is not None and (damage - self._ref_damage) >= HEAVY_WRECK_SPIKE_PTS:
+                if repair_enabled and self._ref_damage is not None and (damage - self._ref_damage) >= HEAVY_WRECK_SPIKE_PTS:
                     events.append(
                         {
                             "kind": "heavy_wreck",

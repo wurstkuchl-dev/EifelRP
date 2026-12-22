@@ -13,6 +13,7 @@ Strictly external and read-only — active contract state is persisted in SQLite
 
 from __future__ import annotations
 
+import json
 import math
 import random
 import time
@@ -48,6 +49,7 @@ CLEAN_STREAK_MAX = 5
 CLEAN_STREAK_STEP_PCT = 5  # +5% on base pay per clean job/ride streak (max +25%)
 EXPRESS_AVG_KMH = 68.0
 DEFAULT_RIDE_OFFER_COUNT = 3
+ABANDONED_META_KEY = "abandoned_guests"
 RIDE_REFRESH_COOLDOWN_SEC = 1200.0  # 20 minutes of live in-game time
 DEFAULT_TAXI_OFFER_COUNT = 2
 TAXI_REFRESH_COOLDOWN_SEC = 1200.0  # 20 minutes of live in-game time
@@ -400,6 +402,30 @@ def _classify_tier(distance_m: float) -> str:
     return "long"
 
 
+def cancel_counts_as_failure(active: dict[str, Any] | None) -> bool:
+    """True once a guest, cargo or a customer's car is on board (NurbTaxi and test runs have no pickup)."""
+    return bool(
+        active
+        and active.get("stage") == "to_dropoff"
+        and str(active.get("job_type") or "courier") not in ("taxi", "test_run")
+    )
+
+
+def cap_payout_mult(active: dict[str, Any], current_mult: float) -> None:
+    """Pay the lower car tier multiplier of accepting and arriving. Transfers have a fixed price."""
+    have = float(active.get("payout_mult") or 1.0)
+    mult = max(1.0, min(have, float(current_mult)))
+    if active.get("payout_mult_fixed") or mult >= have:
+        return
+    offer = active.get("_offer_backup") or {}
+    for key in ("base_eur", "clean_bonus_eur", "time_bonus_eur"):
+        cur = float(active.get(key) or 0.0)
+        if cur > 0.0:  # a bonus already lost stays lost
+            active[key] = _round10(float(offer.get(key) or cur / have) * mult)
+    active["max_eur"] = active["base_eur"] + active["clean_bonus_eur"] + active["time_bonus_eur"]
+    active["payout_mult"] = round(mult, 2)
+
+
 class ContractEngine:
     """Manages courier job offers, active delivery state, and live completion triggers."""
 
@@ -424,6 +450,7 @@ class ContractEngine:
         self._last_clock_adv_ts: float | None = None
         self._last_session_sec: int | None = None
         self._last_cd_persist_ts: float = 0.0
+        self.career: Any = None  # special jobs, set by career_jobs.install
         self.active: dict[str, Any] | None = self._sanitize_loaded_active(db.get_active_contract())
         self.latest_live: dict[str, Any] | None = None
 
@@ -553,6 +580,8 @@ class ContractEngine:
         if sess is not None:
             self._last_session_sec = sess
 
+        if adv_sec > 0.0 and self.career is not None:
+            self.career.advance_cooldown(adv_sec, ts)
         if adv_sec > 0.0 and (self._ride_refresh_rem_sec > 0.0 or self._taxi_refresh_rem_sec > 0.0):
             ride_just_zero = False
             taxi_just_zero = False
@@ -1174,8 +1203,34 @@ class ContractEngine:
         self._last_haul_damage = None
         self._reset_nav_cue_state()
         self.db.set_active_contract(None)
+        if cancel_counts_as_failure(prev):
+            streak_lost = self.reset_clean_streak()
+            if prev.get("job_type") == "passenger":
+                self._note_abandoned_guest(str(prev.get("passenger_name") or ""))
+            return {**prev, "cancel_failed": True, "streak_lost": streak_lost}
         self._restore_offer_backup(prev)
         return dict(prev) if prev else None
+
+    def abandoned_guests(self) -> list[dict[str, Any]]:
+        """Guests set down before their destination: 1.0★, but no completed job in contract_history."""
+        row = self.db._conn.execute("SELECT value FROM meta WHERE key = ?", (ABANDONED_META_KEY,)).fetchone()
+        try:
+            data = json.loads(row["value"]) if row else []
+        except (TypeError, ValueError):
+            return []
+        return [e for e in data if isinstance(e, dict) and e.get("name")] if isinstance(data, list) else []
+
+    def _note_abandoned_guest(self, name: str) -> None:
+        if not name:
+            return
+        last = self.db._conn.execute("SELECT COALESCE(MAX(id), 0) AS n FROM contract_history").fetchone()
+        entry = {"name": name, "after_id": int(last["n"]), "key": uuid.uuid4().hex[:10]}
+        rows = [e for e in self.abandoned_guests() if e["name"] != name] + [entry]
+        self.db._conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            (ABANDONED_META_KEY, json.dumps(rows, ensure_ascii=False)),
+        )
+        self.db._conn.commit()
 
     def reset_all(self) -> None:
         self.active = None
@@ -1193,6 +1248,8 @@ class ContractEngine:
         self._last_haul_damage = None
         self._reset_nav_cue_state()
         self.db.clear_contract_history()
+        self.db._conn.execute("DELETE FROM meta WHERE key = ?", (ABANDONED_META_KEY,))
+        self.db._conn.commit()
 
     def note_blitzer_ticket(self) -> bool:
         """Void clean bonus or deduct passenger rating if ticketed on the drop-off leg."""
@@ -1763,6 +1820,8 @@ class ContractEngine:
                     dist = math.hypot(x - float(stop["x"]), z - float(stop["z"]))
                     dwell_sec = 0.0
                 else:
+                    if self.career is not None:
+                        cap_payout_mult(active, self.career.current_payout_mult(telemetry))
                     elapsed = round(float(active.get("elapsed_sec", 0.0)), 1)
                     target_sec = active.get("target_sec")
                     on_time = bool(target_sec is not None and elapsed <= float(target_sec))

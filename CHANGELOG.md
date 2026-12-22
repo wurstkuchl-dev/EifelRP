@@ -10,6 +10,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+- Vehicle Transfer offers are at most one tier above your best own car. Rolling new special jobs by hand has the same 20 minute in-game cooldown as passenger rides, the refill after a finished job stays free.
+- Cancelling after the pickup counts as a failure: the clean streak is lost, damage to a transfer car is charged and a passenger leaves a 1.0★ rating. Cancelling before the pickup, a test run or a NurbTaxi lap is still free.
+- Pay uses the lower car tier multiplier of accepting and arriving, so accepting in a GT and driving in the starter car no longer pays GT rates.
+- While a dealer test drive is open, quests and rentals are refused as well. All accept buttons are disabled and a banner leads to the garage.
+
 ### Added
 - Special Jobs app with four new job types: Roadside Assistance (timed, sometimes with towing), Test Run (three scored driving tasks on a loop), Vehicle Transfer (a dealer car from A to B, damage reduces pay, 30 damage fails the job) and Group Ride (two or three passengers, needs enough seats, paid per passenger). They count towards rank and clean streak.
 - Dealer test drive: any car you do not own, free for 5, 10 or 15 minutes of driving. The clock only runs while you drive it. Damage and overtime are charged, then a summary offers to buy the car.
@@ -21,6 +27,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Wi-Fi access needs pairing: the QR code and link carry a random token, stored in `data/lan_token.txt`. Devices without it are rejected, so **phones used before this version have to scan the code once more**. Switching Wi-Fi access off and on creates a new token and disconnects all devices. Only the PC can switch it.
 
 ### Fixed
+- Special Jobs: a test run section with hardly any measured driving scores 0 instead of 100, a speed camera ticket makes a test run unclean, and towing pays the clean bonus only without damage and tickets.
+- Roadside jobs keep their deadline and damage count running while you sit in a car that is not allowed.
+- "Total earned" counts real income only, not rental refunds or car sales. Existing saves are not recalculated.
+- Contacts unlock tier messages only for cars you own. Quest damage adds up across a Car Reset and only counts in Eifel Free Roam.
+- Switching regular guests off and on keeps the same ride offers instead of rolling new ones around the cooldown.
+- After a test drive or transfer, damage in that car is not billed as your own and does not break the streak until you change cars. A heavy wreck during a test drive no longer clears the streak either.
+- A career reset clears a running test drive and its summary from the phone.
 - Map, phone and speed display no longer freeze for good after an error in the telemetry loop. One failing step used to stop the stream silently until a restart. The loop now keeps running and writes the error to `data/eifelrp_errors.txt`.
 - German interface: "Pick up at …" on courier jobs is translated as "Abholen: …" again, and the tow stop of a roadside job reads "Bring … zur Werkstatt".
 - Special Jobs: crawling through the "steady pace" section of a test run no longer scores full points, a roadside job accepted right next to the stranded car has no time bonus to collect, and a Car Reset in the dealer's test drive car or a transfer car no longer bills a repair on top of the job's own damage charge.

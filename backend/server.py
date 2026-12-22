@@ -551,6 +551,7 @@ class EifelCompanionApp:
         await self.server.broadcast_json(
             {"type": "contracts_updated", "contracts": c_snap, "contract_live": None}
         )
+        await self.server.broadcast_json({"type": "trial_live", "trial": None, "reset": True})
         await self.server.broadcast_json({"type": "nordschleife_updated", "nordschleife": n_snap})
         await self.server.broadcast_json(
             {"type": "garage_updated", "garage": g_snap}
@@ -778,6 +779,10 @@ class EifelCompanionApp:
         )
         return 200, {"contract": {k: v for k, v in active.items() if k != "_offer_backup"}, "contracts": snap}
 
+    def _require_no_trial(self) -> None:
+        if self.trial.state is not None:
+            raise ValueError(f"Finish the test drive of the {self.trial.state['car_name']} first.")
+
     async def _api_cancel_contract(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         prev = self.contracts.cancel_active()
         self._last_contract_live = None
@@ -796,6 +801,18 @@ class EifelCompanionApp:
             "message": prev["cargo"] if prev else "",
             "icon": "✕",
         }
+        if prev and prev.get("cancel_failed"):
+            fee = float(prev.get("cancel_fee_eur") or 0.0)
+            if fee > 0:
+                ev["message"] += f" · Damage charged: €{fee:,.0f}"
+                await self.server.broadcast_json({"type": "economy_updated", "economy": self.db.get_economy_snapshot()})
+            if prev.get("streak_lost"):
+                ev["message"] += " · Clean streak lost"
+            if is_ride:
+                await self._sync_and_broadcast_messages()
+                asyncio.create_task(self._replace_single_offer_background("passenger", str(prev.get("ride_style") or "")))
+            elif jtype in career_jobs.CAREER_TYPES:
+                asyncio.create_task(self._career_refill(jtype))
         await self.server.broadcast_json(
             {"type": "contract_event", "event": ev, "contracts": snap, "contract_live": None}
         )
@@ -952,6 +969,7 @@ class EifelCompanionApp:
 
     async def _api_book_rental(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         body = req.json()
+        self._require_no_trial()
         cid = str(body.get("catalog_id") or "").strip()
         laps = int(body.get("laps") or 1)
         active, ev = self.rentals.book_rental(
@@ -1079,6 +1097,7 @@ class EifelCompanionApp:
     async def _api_accept_quest(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         body = req.json()
         quest_id = str(body.get("quest_id") or "").strip()
+        self._require_no_trial()
         g_cur = self.garage.get_current(self.latest_telemetry)
         if not g_cur["allowed_for_jobs"]:
             raise ValueError(g_cur["reason"] or "Switch to an owned vehicle in ACE first.")

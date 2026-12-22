@@ -5,7 +5,7 @@ install(app) is called with one line at the end of EifelCompanionApp.__init__ (s
 into the finished objects, so the upstream files stay almost untouched. Texts are English like in
 upstream, frontend/js/lang_de.js translates them.
 
-Regular guests: derived entirely from contract_history, nothing is stored separately.
+Regular guests: derived entirely from contract_history plus the guests set down mid-ride.
   Happy guests return more often and pay more, from level 2 on they book a long route.
   Unhappy guests only book again after BLOCK_JOBS more jobs.
 
@@ -41,6 +41,7 @@ class RegularGuests:
         with self.db.transaction():
             rows = self.db._conn.execute("SELECT id, cargo, tier FROM contract_history ORDER BY id").fetchall()
         out: dict[str, dict[str, Any]] = {}
+        abandoned = {str(e["name"]): e for e in self.contracts.abandoned_guests()}
         for idx, row in enumerate(rows):
             m = _RIDE_RE.match(str(row["cargo"])) if str(row["tier"]).startswith("ride:") else None
             if not m:
@@ -50,6 +51,11 @@ class RegularGuests:
             level = min(MAX_LEVEL, (prev["level"] if prev else 0) + 1) if stars >= HAPPY_STARS else 0
             left = BLOCK_JOBS - (len(rows) - 1 - idx) if stars < ANGRY_STARS else 0
             out[m[1]] = {"level": level, "stars": stars, "block_left": max(0, left), "ride_id": int(row["id"])}
+        for name, e in abandoned.items():  # set down mid-ride: 1.0★ unless a later ride made up for it
+            if name in out and out[name]["ride_id"] > int(e["after_id"]):
+                continue
+            done = sum(1 for row in rows if int(row["id"]) > int(e["after_id"]))
+            out[name] = {"level": 0, "stars": 1.0, "block_left": max(0, BLOCK_JOBS - done), "ride_id": e["key"]}
         return out
 
     @staticmethod
@@ -78,6 +84,7 @@ class RegularGuests:
         if active and active.get("job_type") == "passenger":
             used.add(str(active.get("passenger_name")))
         for offer in fresh:
+            plain = dict(offer)
             style = str(offer.get("ride_style") or "chill")
             cfg = RIDE_STYLES.get(style, RIDE_STYLES["chill"])
             riders = [r for r in cfg["riders"] if r[0] not in used] or list(cfg["riders"])
@@ -92,6 +99,7 @@ class RegularGuests:
             if level >= 2 and pois is not None:
                 self._longer_route(offer, offers, pois, telemetry, style)
             pct = level * BONUS_PER_LEVEL_PCT
+            offer["plain_offer"] = plain
             for key in ("base_eur", "clean_bonus_eur", "time_bonus_eur"):
                 offer[key] = _round10(float(offer.get(key) or 0.0) * (100 + pct) / 100.0)
             offer["max_eur"] = offer["base_eur"] + offer["clean_bonus_eur"] + offer["time_bonus_eur"]
@@ -104,6 +112,19 @@ class RegularGuests:
                 guest_bonus_pct=pct,
             )
         self.db.set_cached_ride_offers(offers)
+
+    def switch(self, enabled: bool) -> None:
+        """Show the same offers with or without regular guests. Never rolls new ones (refresh cooldown)."""
+        out = []
+        for o in self.contracts.ride_offers:
+            if not enabled and isinstance(o.get("plain_offer"), dict):
+                o = {**o["plain_offer"], "guest_offer": o}
+            elif enabled and isinstance(o.get("guest_offer"), dict):
+                o = o["guest_offer"]
+            out.append(o)
+        self.contracts.ride_offers = out
+        self.db.set_cached_ride_offers(out)
+        self.apply()
 
     def _longer_route(self, offer: dict, offers: list, pois: list, telemetry: dict | None, style: str) -> None:
         taken = {int(o["pickup"]["poi_id"]) for o in offers if o is not offer}
@@ -181,8 +202,11 @@ def install(app: Any) -> None:
     messages.sync_milestones(current_car_tier=str((app.garage.latest_current or {}).get("tier") or "starter"))
 
     async def on_extras_changed(changed: set[str]) -> None:
-        if "regular_guests" in changed:  # new offers, so bonuses appear or disappear right away
-            contracts.ride_offers = []
+        if "regular_guests" in changed:  # bonuses appear or disappear right away, the offers stay
+            guests.switch(extras.settings["regular_guests"])
+            await app.server.broadcast_json(
+                {"type": "contracts_updated", "contracts": contracts.get_snapshot(), "contract_live": contracts.latest_live}
+            )
             await app._refresh_offers_background(only_if_empty=True, kind="passenger")
             await app._sync_and_broadcast_messages()
 
