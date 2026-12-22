@@ -954,6 +954,9 @@
     "Oversees Nordschleife licensing, BTG benchmarks, and track safety.": "Zuständig für Nordschleifen-Lizenzen, BTG-Zeiten und Streckensicherheit.",
     // --- Rivale (backend/rival.py) ---
     "Your Rival from Adenau": "Dein Rivale aus Adenau",
+    "Rival": "Rivale",
+    "Duel · Nordschleife BTG": "Duell · Nordschleife BTG",
+    "Equal times": "Gleiche Zeit",
     "Grew up in his father's workshop in Adenau. Big mouth, but fair.": "In der Werkstatt seines Vaters in Adenau groß geworden. Große Klappe, aber fair.",
     "I heard the speed camera got you. At least someone took a picture of you being fast.":
       "Ich hab gehört, der Blitzer hat dich erwischt. Immerhin gibt es jetzt ein Foto, auf dem du schnell bist.",
@@ -1531,6 +1534,11 @@
 
   const PATTERNS = [
     // --- Fahrgäste, Reiter Stammgäste ---
+    // --- Rivale, Karte Duell und Kontakt (phone.js renderDuelCard) ---
+    ["Target time {n}", "Zielzeit {n}"],
+    ["You {n} · Jonas {n2}", "Du {n} · Jonas {n2}"],
+    ["You lead by {n} s", "Du führst mit {n} s"],
+    ["Jonas leads by {n} s", "Jonas führt mit {n} s"],
     ["Level {n} (+{n2}%)", "Stufe {n} (+{n2} %)"],
     ["Last ride {n}★", "Zuletzt {n}★"],
     ["Last run {n} points", "Zuletzt {n} Punkte"],

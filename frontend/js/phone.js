@@ -5555,6 +5555,7 @@ function renderMessages() {
   const msgs = (data.threads && data.threads[selId]) || [];
   const quests = (data.quests || []).filter((q) => q.contact_id === selId && q.unlocked);
   const renderedQuestIds = new Set();
+  renderDuelCard(bubblesEl, data.duel, selId);
 
   for (const m of msgs) {
     const bub = document.createElement("div");
@@ -5579,6 +5580,37 @@ function renderMessages() {
     if (!renderedQuestIds.has(q.id)) {
       bubblesEl.appendChild(buildQuestOfferCard(q, offerContextRow("messages", q.id)));
     }
+  }
+}
+
+// Messages > rival: both BTG bests per car class (state.messages.duel, app.rival.snapshot()).
+function renderDuelCard(parent, duel, contactId) {
+  if (!duel?.enabled || duel.contact_id !== contactId) return;
+  const add = (to, tag, cls, text = "") => {
+    const el = document.createElement(tag);
+    el.className = cls;
+    el.textContent = text;
+    to.appendChild(el);
+    return el;
+  };
+  const card = add(parent, "div", "duel-card");
+  add(card, "div", "section-lbl", "Duel · Nordschleife BTG");
+  for (const c of duel.classes || []) {
+    const row = add(card, "div", "tx-row");
+    add(row, "div", "tx-badge purchase", c.tier_code);
+    const body = add(row, "div", "tx-body");
+    add(body, "div", "tx-title", c.tier_label);
+    if (c.is_target) {
+      add(body, "div", "tx-sub", `Target time ${c.rival_formatted}`);
+      continue;
+    }
+    add(body, "div", "tx-sub", `You ${c.player_formatted} · Jonas ${c.rival_formatted}`);
+    const gap = Number(c.gap_sec);
+    // two decimals for a hair's breadth, so that a lead never reads 0.0 s
+    const sec = gap.toFixed(gap < 0.1 ? 2 : 1);
+    if (!gap) add(body, "div", "tx-sub", "Equal times");
+    else if (c.leader === "player") add(body, "div", "tx-sub ahead", `You lead by ${sec} s`);
+    else add(body, "div", "tx-sub behind", `Jonas leads by ${sec} s`);
   }
 }
 

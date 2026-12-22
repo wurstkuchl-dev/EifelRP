@@ -4919,6 +4919,15 @@ body.shell-mode .status-bar:hover .dynamic-island {
   flex-direction: column;
   gap: 8px;
 }
+.duel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 4px;
+}
+.duel-card .section-lbl { margin: 0; }
+.duel-card .tx-sub.ahead { color: #86efac; }
+.duel-card .tx-sub.behind { color: #fca5a5; }
 .msg-bubble {
   padding: 9px 11px;
   border-radius: 13px 13px 13px 4px;

@@ -53,6 +53,7 @@
     const rows = [
       addRow("language", "Language", (v) => LANGUAGES[v], (v) => codes[(codes.indexOf(v) + 1) % codes.length]),
       addRow("regular_guests", "Regular Guests", onOff, (v) => !v),
+      addRow("rival", "Rival", onOff, (v) => !v),
     ];
     if (current.updates in UPDATES) {
       rows.push(addRow("updates", "Updates", (v) => UPDATES[v] || v, (v) => modes[(modes.indexOf(v) + 1) % modes.length]));
