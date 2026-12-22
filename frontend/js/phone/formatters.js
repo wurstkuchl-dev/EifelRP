@@ -92,6 +92,19 @@ export function cleanCameraName(name) {
   return txt || "Speed Camera";
 }
 
+/** Span that lang_de.js leaves alone: place, station and song names are not ours to translate. */
+export function noI18n(text) {
+  const span = document.createElement("span");
+  span.setAttribute("data-no-i18n", "");
+  span.textContent = text;
+  return span;
+}
+
+export function setPlaceName(el, name, fallback = "") {
+  if (name) el.replaceChildren(noI18n(name));
+  else el.textContent = fallback;
+}
+
 export function displayPoiName(poi) {
   if (!poi) return "";
   return poi.category === "blitzer" ? cleanCameraName(poi.name) : String(poi.name || "");

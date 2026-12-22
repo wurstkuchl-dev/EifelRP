@@ -34,6 +34,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Switching regular guests off and on keeps the same ride offers instead of rolling new ones around the cooldown.
 - After a test drive or transfer, damage in that car is not billed as your own and does not break the streak until you change cars. A heavy wreck during a test drive no longer clears the streak either.
 - A career reset clears a running test drive and its summary from the phone.
+- The GPS trail shows the newest points again on long careers, and old quests stay unlocked after many messages.
+- Buying a car: a reservation is only cancelled if you can pay, and a car you are currently renting cannot be bought before you return it.
+- German interface: radio titles, station and place names are no longer translated; a few texts that stayed English are now German.
+- OpenKneeboard setup: `--remove` restores the previous VR position. The release ZIP contains only files tracked in git. Language settings appear even if the first request failed.
 - Map, phone and speed display no longer freeze for good after an error in the telemetry loop. One failing step used to stop the stream silently until a restart. The loop now keeps running and writes the error to `data/eifelrp_errors.txt`.
 - German interface: "Pick up at …" on courier jobs is translated as "Abholen: …" again, and the tow stop of a roadside job reads "Bring … zur Werkstatt".
 - Special Jobs: crawling through the "steady pace" section of a test run no longer scores full points, a roadside job accepted right next to the stranded car has no time bonus to collect, and a Car Reset in the dealer's test drive car or a transfer car no longer bills a repair on top of the job's own damage charge.

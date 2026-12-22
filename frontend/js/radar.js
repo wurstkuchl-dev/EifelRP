@@ -13,6 +13,7 @@
 
 import { MapTileLayer, MAP_STYLES } from "./map_tiles.js";
 import { EvoVectorMap } from "./evo_vector_map.js";
+import { noI18n } from "./phone/formatters.js";
 
 export const CATEGORY_STYLE = {
   blitzer: { color: "#dc3545", glyph: "!", short: "BLZ" },
@@ -329,7 +330,7 @@ export class RadarWidget {
 
     this.elProxDot.style.background = st.color;
     const limitTag = poi.speed_limit_kmh ? ` [${poi.speed_limit_kmh} km/h]` : "";
-    this.elProxName.textContent = `${inside ? "IN ZONE: " : ""}${poi.name}${limitTag}`;
+    this.elProxName.replaceChildren(inside ? "IN ZONE: " : "", noI18n(poi.name), limitTag);
     this.elProxDist.textContent =
       dist >= 1000 ? `${(dist / 1000).toFixed(2)} km` : `${Math.round(dist)} m`;
   }

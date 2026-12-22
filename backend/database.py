@@ -689,12 +689,12 @@ class EifelDatabase:
     def list_trail_points(self, track: str | None = None, limit: int = 20000) -> list[list[float]]:
         if track:
             rows = self._conn.execute(
-                "SELECT x, y, z FROM trail_points WHERE track = ? ORDER BY id ASC LIMIT ?",
+                "SELECT x, y, z FROM (SELECT id, x, y, z FROM trail_points WHERE track = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
                 (track, limit),
             ).fetchall()
         else:
             rows = self._conn.execute(
-                "SELECT x, y, z FROM trail_points ORDER BY id ASC LIMIT ?",
+                "SELECT x, y, z FROM (SELECT id, x, y, z FROM trail_points ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
                 (limit,),
             ).fetchall()
         return [[round(float(r["x"]), 2), round(float(r["y"]), 2), round(float(r["z"]), 2)] for r in rows]
@@ -2014,6 +2014,11 @@ class EifelDatabase:
             "SELECT * FROM npc_messages WHERE msg_key = ?", (key,)
         ).fetchone()
         return self._row_to_npc_message(row) if row else None
+
+    def list_npc_msg_keys(self) -> set[str]:
+        """Keys of all messages ever received; unlocks must not depend on the display limit."""
+        rows = self._conn.execute("SELECT DISTINCT msg_key FROM npc_messages").fetchall()
+        return {str(r["msg_key"]) for r in rows}
 
     def list_npc_messages(self, contact_id: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
         lim = max(1, min(500, int(limit)))

@@ -133,6 +133,8 @@
     "Too much damage — the test was stopped.": "Zu viel Schaden, der Test wurde abgebrochen.",
     "Overtime": "Überzogen",
     "a bit late": "etwas zu spät",
+    "clean": "sauber",
+    "Return the rental first.": "Gib zuerst den Mietwagen zurück.",
 
     // --- Career Edition (backend/driving_record.py, frontend/js/extras.js) ---
     "Language": "Sprache",
@@ -1619,18 +1621,23 @@
     // Career Edition (backend/driving_record.py)
     ["Regular +{n}%", "Stammgast +{n} %"],
     ["{x} loved the drive ({n}★) and wants you again. Regular guest level {n2}: +{n3}% pay.", "{x} war begeistert ({n}★) und will wieder mit dir fahren. Stammgast Stufe {n2}: +{n3} % Lohn."],
+    ["{x} was not happy with the last ride ({n}★) and won't book you for now. Finish {n2} more job, then you get another chance.", "{x} war mit der letzten Fahrt unzufrieden ({n}★) und bucht dich vorerst nicht mehr. Nach {n2} weiteren Auftrag bekommst du wieder eine Chance."],
     ["{x} was not happy with the last ride ({n}★) and won't book you for now. Finish {n2} more jobs, then you get another chance.", "{x} war mit der letzten Fahrt unzufrieden ({n}★) und bucht dich vorerst nicht mehr. Nach {n2} weiteren Aufträgen bekommst du wieder eine Chance."],
     // Car insurance was removed, old saves still contain its transactions and welcome message
     ["{n} km · {n2}% · {x}", "{n} km · {n2} % · {x}"],
     ["New rule on Eifel roads: every car needs insurance. Your premium is due every {n} km. Stay accident-free and it drops, crash and it climbs. Your class is in EifelBank.",
      "Neue Regel in der Eifel: Jedes Auto braucht eine Versicherung. Der Beitrag wird alle {n} km fällig. Fährst du unfallfrei, sinkt er, nach einem Unfall steigt er. Deine Klasse steht in der EifelBank."],
+    // Radio-Merkliste: vor "Take {x}", sonst gewinnt das bei Titeln wie "Take On Me"
+    ["Removed {u}", "{u} entfernt"],
+    ["{u} added to Saved", "{u} gemerkt"],
     // Navi
     ["Take {x}", "{x} nehmen"],
     ["{n}st exit", "{n}. Ausfahrt"],
     ["{n}nd exit", "{n}. Ausfahrt"],
     ["{n}rd exit", "{n}. Ausfahrt"],
     ["{n}th exit", "{n}. Ausfahrt"],
-    ["toward {x}", "Richtung {x}"],
+    ["toward Destination", "Richtung Ziel"],
+    ["toward {u}", "Richtung {u}"],
     ["You have arrived at {x}.", "Du hast {x} erreicht."],
     ["{n} hr {n2} min", "{n} Std {n2} min"],
     ["{n} hr", "{n} Std"],
@@ -1733,7 +1740,7 @@
     ["Next: {x} ({n}%)", "Nächster Rang: {x} ({n} %)"],
     ["Next: {x} ({y})", "Weiter zu: {x} ({y})"],
     ["Next: {x}", "Nächster Rang: {x}"],
-    ["Return to {x}", "Zurück zu {x}"],
+    ["Return to {u}", "Zurück zu {u}"],
     ["Meet {x} at Devil's Diner", "Triff {x} am Devil's Diner"],
     ["Est. tip {e}", "Trinkgeld ca. {e}"],
     ["Tip {e}", "Trinkgeld {e}"],
@@ -1785,9 +1792,9 @@
     ["{n} BTG", "{n} BTG"],
 
     // Aufträge
-    ["Pick up: {x}", "Abholen: {x}"],
-    ["Drop off: {x}", "Absetzen: {x}"],
-    ["Deliver: {x}", "Liefern: {x}"],
+    ["Pick up: {u}", "Abholen: {u}"],
+    ["Drop off: {u}", "Absetzen: {u}"],
+    ["Deliver: {u}", "Liefern: {u}"],
     ["{n} payout", "{n} Auszahlung"],
     ["{n} payouts", "{n} Auszahlungen"],
     ["{n} charge", "{n} Buchung"],
@@ -1881,12 +1888,10 @@
     ["Press {x} and tap Play once to enable audio.", "{x} drücken und einmal Start tippen, um den Ton einzuschalten."],
     ["Offline — {n} Eifel FM presets", "Offline — {n} Eifel-Sender"],
     ["{x} ({n} km) · {n2} stations", "{x} ({n} km) · {n2} Sender"],
-    ["Removed {x}", "{x} entfernt"],
-    ["{x} added to Saved", "{x} gemerkt"],
     ["Auto-Pause: {x}", "Auto-Pause: {x}"],
-    ["Searching \"{x}\"…", "„{x}“ wird gesucht…"],
-    ["Local GPS match: {x}", "Ort gefunden: {x}"],
-    ["No playable HTTPS streams matched \"{x}\". Try another city or genre.", "Kein Sender gefunden für „{x}“. Versuch eine andere Stadt oder Musikrichtung."],
+    ["Searching \"{u}\"…", "„{u}“ wird gesucht…"],
+    ["Local GPS match: {u}", "Ort gefunden: {u}"],
+    ["No playable HTTPS streams matched \"{u}\". Try another city or genre.", "Kein Sender gefunden für „{u}“. Versuch eine andere Stadt oder Musikrichtung."],
     ["Radio directory unreachable ({x})", "Senderliste nicht erreichbar ({x})"],
 
     // Einstellungen
@@ -1911,7 +1916,7 @@
     ["POIs ({n})", "Orte ({n})"],
     ["{n} POIs", "{n} Orte"],
     ["{n} trail pts", "{n} Spurpunkte"],
-    ["Pinned: {x}", "Gespeichert: {x}"],
+    ["Pinned: {u}", "Gespeichert: {u}"],
     ["Global: {k}", "Taste: {k}"],
     ["LIVE (Free Roam)", "LIVE (Free Roam)"],
     ["ELEV {n} m", "HÖHE {n} m"],
@@ -1954,7 +1959,8 @@
       if (!m) continue;
       const val = {};
       r.names.forEach((name, i) => {
-        val[name] = "nekp".includes(name[0]) ? m[i + 1] : words(m[i + 1]);
+        // {u…}: names that are not ours (stations, places), never translated
+        val[name] = "nekpu".includes(name[0]) ? m[i + 1] : words(m[i + 1]);
       });
       return r.de.replace(/\{(\w+)\}/g, (_, name) => val[name]);
     }
@@ -1969,6 +1975,12 @@
     if (d && d[2] && d[2] !== s) {
       const inner = direct(d[2]);
       if (inner !== null) return d[1] + inner + d[3];
+    }
+    // "Adenau (87 points)" and "(12 damage · -150 €)": translate the bracketed tail on its own
+    const b = /^([\s\S]*?) \(([^()]*)\)([\s\S]*)$/.exec(s);
+    if (b) {
+      const inner = words(b[2]);
+      if (inner !== b[2]) return `${words(b[1])} (${inner})${words(b[3])}`;
     }
     if (/[·\n]/.test(s)) {
       const parts = s.split(/(\s*[·\n]\s*)/);
@@ -2039,11 +2051,14 @@
   const ATTRS = ["title", "placeholder", "aria-label"];
   const SKIP = new Set(["SCRIPT", "STYLE", "TEXTAREA"]);
   const lastText = new WeakMap();
+  // data-no-i18n marks content that is not ours (radio titles, station and place names)
+  const optedOut = (el) => Boolean(el && el.closest && el.closest("[data-no-i18n]"));
 
   function doText(node) {
     const value = node.data;
     if (!value || lastText.get(node) === value) return;
     if (node.parentNode && SKIP.has(node.parentNode.nodeName)) return;
+    if (optedOut(node.parentNode)) return;
     const out = translate(value);
     lastText.set(node, out);
     if (out !== value) node.data = out;
@@ -2053,7 +2068,7 @@
 
   function doAttr(el, name) {
     const value = el.getAttribute(name);
-    if (!value) return;
+    if (!value || optedOut(el)) return;
     let seen = lastAttr.get(el);
     if (!seen) lastAttr.set(el, (seen = {}));
     if (seen[name] === value) return;
@@ -2064,7 +2079,7 @@
 
   function doTree(node) {
     if (node.nodeType === Node.TEXT_NODE) return doText(node);
-    if (node.nodeType !== Node.ELEMENT_NODE || SKIP.has(node.nodeName)) return;
+    if (node.nodeType !== Node.ELEMENT_NODE || SKIP.has(node.nodeName) || optedOut(node)) return;
     for (const a of ATTRS) if (node.hasAttribute(a)) doAttr(node, a);
     for (let c = node.firstChild; c; c = c.nextSibling) doTree(c);
   }

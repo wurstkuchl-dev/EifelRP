@@ -693,6 +693,10 @@ class MessagesEngine:
             game_clock=game_clock,
         )
 
+    def _received_keys(self, shown: list[dict[str, Any]]) -> set[str]:
+        """All message keys ever received, not just those of the displayed (limited) list."""
+        return {str(m["msg_key"]) for m in shown} | set(self.db.list_npc_msg_keys() or ())
+
     def _is_quest_unlocked(
         self,
         quest_def: dict[str, Any],
@@ -719,8 +723,7 @@ class MessagesEngine:
         if q_states.get(quest_id, {}).get("status") == "completed":
             return False, "This one-off special quest is already completed."
 
-        msgs = self.db.list_npc_messages(limit=300)
-        unlocked_keys = {str(m["msg_key"]) for m in msgs}
+        unlocked_keys = self._received_keys(self.db.list_npc_messages(limit=300))
         if not self._is_quest_unlocked(quest_def, unlocked_keys):
             return False, "This quest has not unlocked yet."
 
@@ -1057,7 +1060,7 @@ class MessagesEngine:
         msgs = self.db.list_npc_messages(limit=300)
         unread = self.db.get_unread_message_counts()
         q_states = self.db.get_quest_states()
-        unlocked_keys = {str(m["msg_key"]) for m in msgs}
+        unlocked_keys = self._received_keys(msgs)
         lic = self.db.get_ring_taxi_license(required_laps=3)
         have_tier_idx = TIER_ORDER.get(str(current_car_tier or "starter"), 0)
         has_active_contract = bool(self.db.get_active_contract())

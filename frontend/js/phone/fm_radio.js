@@ -2,7 +2,7 @@
  * EifelOS — FM Radio & GPS Local Station Discovery Controller
  */
 
-import { apiReq } from "./formatters.js";
+import { apiReq, noI18n, setPlaceName } from "./formatters.js";
 
 export function createFmRadioController({ state, isShell, showNotif, renderFocus, onGameBlur }) {
   const carplayAudio = document.getElementById("carplay-audio");
@@ -588,11 +588,11 @@ export function createFmRadioController({ state, isShell, showNotif, renderFocus
     const cpmSub = document.getElementById("cpm-sub");
     const cpmPlay = document.getElementById("cpm-play-btn");
     if (miniBar) miniBar.classList.toggle("playing", isPlaying);
-    if (cpmTitle) cpmTitle.textContent = st ? st.name : "FM Radio";
+    if (cpmTitle) setPlaceName(cpmTitle, st?.name, "FM Radio");
     if (cpmSub) {
       if (isPlaying) {
         const freqPart = st?.freq ? `${st.freq} · ` : "";
-        cpmSub.textContent = `${freqPart}${st?.city || st?.genre || "LIVE"}`;
+        setPlaceName(cpmSub, `${freqPart}${st?.city || st?.genre || "LIVE"}`);
       } else if (isBuf) {
         cpmSub.textContent = "Tuning live stream…";
       } else if (isAutoPaused) {
@@ -638,19 +638,20 @@ export function createFmRadioController({ state, isShell, showNotif, renderFocus
     const nameEl = document.getElementById("cp-now-name");
     const subEl = document.getElementById("cp-now-sub");
     const playBtn = document.getElementById("cp-play-btn");
-    if (freqEl) freqEl.textContent = st?.freq || "FM";
+    if (freqEl) setPlaceName(freqEl, st?.freq || "FM");
     if (locEl) {
       const locParts = [];
       if (st?.city) locParts.push(st.city);
       if (typeof st?.distance_km === "number") locParts.push(`${st.distance_km.toFixed(0)} km`);
-      locEl.textContent = locParts.join(" · ") || "Eifel";
+      if (st?.city) setPlaceName(locEl, locParts.join(" · "));
+      else locEl.textContent = locParts.join(" · ") || "Eifel";
     }
     if (favBtn) {
       const saved = isCarPlayFavorite(st);
       favBtn.textContent = saved ? "★" : "☆";
       favBtn.classList.toggle("saved", saved);
     }
-    if (nameEl) nameEl.textContent = st ? st.name : "Select a Station";
+    if (nameEl) setPlaceName(nameEl, st?.name, "Select a Station");
     if (subEl) {
       const hostTag = isRemoteControlMode() ? " · PC Audio" : "";
       subEl.textContent = cp.statusNote
@@ -741,14 +742,15 @@ export function createFmRadioController({ state, isShell, showNotif, renderFocus
       body.className = "cp-st-body";
       const nm = document.createElement("div");
       nm.className = "cp-st-name";
-      nm.textContent = active && isPlaying ? `♫ ${item.name}` : item.name;
+      nm.replaceChildren(noI18n(active && isPlaying ? `♫ ${item.name}` : item.name));
       const sub = document.createElement("div");
       sub.className = "cp-st-sub";
       const meta = [];
       if (typeof item.distance_km === "number") meta.push(`${item.distance_km.toFixed(0)} km`);
       if (item.city) meta.push(item.city);
       if (item.genre) meta.push(item.genre);
-      sub.textContent = meta.join(" · ") || "Live Stream";
+      if (item.city || item.genre) setPlaceName(sub, meta.join(" · "));
+      else sub.textContent = meta.join(" · ") || "Live Stream";
       body.append(nm, sub);
 
       mainBtn.append(freq, body);

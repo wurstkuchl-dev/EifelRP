@@ -21,6 +21,7 @@ import fnmatch
 import hashlib
 from pathlib import Path
 import py_compile
+import subprocess
 import sys
 import zipfile
 
@@ -80,20 +81,29 @@ def _is_ignored(rel: str, patterns: list[str]) -> bool:
     return ignored
 
 
+def list_release_files(repo: Path = REPO_ROOT) -> list[tuple[Path, str]]:
+    """Files under version control only, so backups or notes lying around never end up in the ZIP."""
+    try:
+        out = subprocess.run(["git", "-C", str(repo), "ls-files", "-z"], capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = getattr(exc, "stderr", b"") or str(exc).encode()
+        raise RuntimeError(
+            "Cannot build the release: 'git ls-files' failed. Run this from a git checkout with git installed. "
+            + detail.decode("utf-8", errors="replace").strip()
+        ) from exc
+    patterns = _load_gitignore(repo)
+    rels = sorted(r for r in out.decode("utf-8").split("\0") if r and not _is_ignored(r, patterns))
+    missing = [r for r in rels if not (repo / r).is_file()]
+    if missing:
+        raise RuntimeError(f"Blocked release: tracked file(s) missing on disk: {', '.join(missing[:5])}")
+    return [(repo / r, r) for r in rels]
+
+
 def build_release_zip(version: str = DEFAULT_VERSION_TAG, out_dir: Path | None = None) -> Path:
     ver = version.strip()
     if not ver:
         ver = DEFAULT_VERSION_TAG
-    patterns = _load_gitignore(REPO_ROOT)
-
-    files: list[tuple[Path, str]] = []
-    for fp in sorted(REPO_ROOT.rglob("*")):
-        if fp.is_dir():
-            continue
-        rel = fp.relative_to(REPO_ROOT).as_posix()
-        if _is_ignored(rel, patterns):
-            continue
-        files.append((fp, rel))
+    files = list_release_files(REPO_ROOT)
 
     if not files:
         raise RuntimeError("No release files matched.")

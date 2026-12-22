@@ -157,7 +157,7 @@ class RegularGuests:
             elif st["block_left"]:
                 body = (
                     f"{name} was not happy with the last ride ({st['stars']:.1f}★) and won't book you for now. "
-                    f"Finish {st['block_left']} more jobs, then you get another chance."
+                    f"Finish {st['block_left']} more {'job' if st['block_left'] == 1 else 'jobs'}, then you get another chance."
                 )
             else:
                 continue
