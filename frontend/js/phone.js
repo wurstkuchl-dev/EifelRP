@@ -3716,7 +3716,6 @@ function renderJobLockBanner() {
     activeIsTaxi ? "taxi" : activeIsRide ? "rides" : activeIsCourier ? "jobs" : activeIsCareer ? "gigs" : "messages",
     activeIsTaxi ? "NurbTaxi ›" : activeIsRide ? "Rides ›" : activeIsCourier ? "Courier ›" : activeIsCareer ? "Special Jobs ›" : "Messages ›"
   );
-  refreshNearbyJobs();
   if (trialOnly) {
     // One banner is enough: "switch to an owned car" is no help during a test drive.
     for (const id of ["job-lock-banner", "ride-lock-banner", "taxi-lock-banner", "gigs-lock-banner"]) {
@@ -4011,6 +4010,7 @@ function renderContractLive() {
   const active = state.contracts?.active;
   const cl = state.contractLive;
   renderJobLockBanner();
+  refreshNearbyJobs();
   const isRide = Boolean(active && active.job_type === "passenger");
   const isTaxi = Boolean(active && active.job_type === "taxi");
   const isCareer = Boolean(active && isCareerType(active.job_type));
@@ -4296,6 +4296,7 @@ function renderContracts() {
   const activeCard = document.getElementById("job-active-card");
   const boardWrap = document.getElementById("job-board-wrap");
   renderJobLockBanner();
+  refreshNearbyJobs();
   renderGigs();
   if (activeCourier && activeCard && boardWrap) {
     activeCard.classList.remove("hidden");
@@ -4516,7 +4517,7 @@ function updateGigRefreshButton() {
   btn.classList.toggle("cooldown", cooling && !state.gigRefreshBusy);
 }
 
-function buildGigCard(o, { pMult, allowed, busy }) {
+function buildGigCard(o, { pMult, allowed, busy, contextRow }) {
   const btn = document.createElement("button");
   btn.className = `job-card gig-card nav-item${!allowed || state.trial ? " locked" : ""}`;
   btn.disabled = Boolean(state.trial);
@@ -4599,7 +4600,8 @@ function buildGigCard(o, { pMult, allowed, busy }) {
   btn.append(top, cargo, stopsEl);
   if (req.childNodes.length) btn.appendChild(req);
   if (brief.textContent) btn.appendChild(brief);
-  btn.append(offerContextRow("gigs", o.id), foot);
+  if (contextRow) btn.appendChild(contextRow);
+  btn.appendChild(foot);
   btn.addEventListener("click", () => acceptContractOffer(o.id, "career"));
   return btn;
 }
@@ -4692,7 +4694,7 @@ function renderGigs() {
   const busy = Boolean(active || state.messages?.active_quest || state.trial);
   for (const o of offers) {
     const allowed = o.job_type === "transfer" ? true : gCur.allowed_for_jobs !== false;
-    feed.appendChild(buildGigCard(o, { pMult, allowed, busy }));
+    feed.appendChild(buildGigCard(o, { pMult, allowed, busy, contextRow: offerContextRow("gigs", o.id) }));
   }
   if (state.screen === "gigs") renderFocus();
 }
@@ -5088,7 +5090,7 @@ function renderQuestLive() {
   if (aq.min_tier_label || aq.min_tier) addChip(aq.min_tier_label || String(aq.min_tier).toUpperCase());
 }
 
-function buildQuestOfferCard(q) {
+function buildQuestOfferCard(q, contextRow) {
   const card = document.createElement("div");
   card.className = `msg-quest-card${q.completed ? " completed" : !q.can_accept && !q.active ? " locked" : ""}`;
 
@@ -5143,7 +5145,9 @@ function buildQuestOfferCard(q) {
     btn.addEventListener("click", () => acceptSpecialQuest(q.id));
   }
 
-  card.append(top, brief, chips, offerContextRow("messages", q.id), btn);
+  card.append(top, brief, chips);
+  if (contextRow) card.appendChild(contextRow);
+  card.appendChild(btn);
   return card;
 }
 
@@ -5197,6 +5201,7 @@ function closeMessageThread() {
 function renderMessages() {
   updateMessageUnreadBadge();
   renderJobLockBanner();
+  refreshNearbyJobs();
   renderQuestLive();
 
   const data = state.messages || {};
@@ -5331,13 +5336,13 @@ function renderMessages() {
       const q = quests.find((item) => item.id === m.quest_id);
       if (q && !renderedQuestIds.has(q.id)) {
         renderedQuestIds.add(q.id);
-        bubblesEl.appendChild(buildQuestOfferCard(q));
+        bubblesEl.appendChild(buildQuestOfferCard(q, offerContextRow("messages", q.id)));
       }
     }
   }
   for (const q of quests) {
     if (!renderedQuestIds.has(q.id)) {
-      bubblesEl.appendChild(buildQuestOfferCard(q));
+      bubblesEl.appendChild(buildQuestOfferCard(q, offerContextRow("messages", q.id)));
     }
   }
 }
