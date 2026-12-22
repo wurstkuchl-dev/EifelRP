@@ -1189,14 +1189,15 @@ class EifelDatabase:
 
     def get_economy_summary(self, wallet: dict[str, Any] | None = None) -> dict[str, Any]:
         w = wallet if wallet is not None else self.get_wallet()
-        # Sums per category, money in and money out kept apart. Free starter cars (amount 0) are left out.
+        # Sums per category, money in and money out kept apart. A free starter car (amount 0) counts as a purchase,
+        # any other booking without an amount is left out.
         # A category this version does not know (save from a newer one) counts as "other".
         sums: dict[tuple[str, bool], tuple[float, int]] = {}
         for r in self._conn.execute(
             """
             SELECT category, amount > 0 AS is_in, SUM(amount) AS total, COUNT(*) AS cnt
               FROM transactions
-             WHERE amount <> 0
+             WHERE amount <> 0 OR category = 'purchase'
              GROUP BY category, is_in
             """
         ).fetchall():
