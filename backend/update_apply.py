@@ -8,14 +8,14 @@ Used by update_check.py before the program starts, never while it is running. St
   3. Back up the program files and the save, written through to the disk.
   4. Swap file by file. Each swap is one atomic rename, so no file is ever missing or half written.
 
-Up to step 4 nothing outside data/update/ changes. A journal with the checksums of the old files is written
+Up to step 4 nothing outside data/update/ changes, apart from the copy of the save in data/backups/. A journal with the checksums of the old files is written
 before the swap: if a step fails, or the PC is switched off in between, the old files are put back (at once,
 or at the next start). As long as data/update/journal.json exists, the start scripts do not start EifelRP.
 Nothing from the ZIP is executed here. The checksum is on the same GitHub account as the ZIP: it protects
 against broken downloads, not against a stolen account.
 
-The backup of the last update stays in data/update/vorher-<old version>/, the save next to it as
-eifel_rpg.vorher-<old version>.db ("-2" and so on is appended if the name is taken).
+The backup of the last update stays in data/update/vorher-<old version>/ ("-2" and so on is appended if the
+name is taken). The copy of the save goes to data/backups/ with the other automatic copies, see backups.py.
 """
 
 from __future__ import annotations
@@ -317,8 +317,9 @@ def _unfinished() -> Path:
     return WORK / "unfinished"
 
 
-def _save_name(backup: str) -> str:
-    return f"eifel_rpg.{backup}.db"
+def _save_copies(backup: str) -> list[Path]:
+    """The copies of the save in data/backups/ that belong to this backup."""
+    return list((SAVE.parent / "backups").glob(f"{SAVE.stem}.*.{backup}.db"))
 
 
 def _swap(new: Path, install: list[str], remove: list[str]) -> None:
@@ -395,7 +396,8 @@ def _clean_work() -> None:
         backup = _unfinished().read_text(encoding="utf-8")
         if backup.startswith("vorher-") and _PART_RE.fullmatch(backup):
             _remove(WORK / backup)
-            _remove(WORK / _save_name(backup))
+            for path in _save_copies(backup):
+                _remove(path)
     except (OSError, ValueError):
         pass
     for path in WORK.glob("*"):
@@ -405,7 +407,7 @@ def _clean_work() -> None:
 
 def _new_backup_name(old_version: str) -> str:
     name, n = f"vorher-{old_version}", 1
-    while (WORK / name).exists() or (WORK / _save_name(name)).exists():
+    while (WORK / name).exists() or _save_copies(name):
         n += 1
         name = f"vorher-{old_version}-{n}"
     return name
@@ -424,17 +426,17 @@ def _backup(files: list[str], name: str) -> dict[str, str]:
         _write(WORK / name / rel, data)
         shutil.copystat(ROOT / rel, WORK / name / rel)
     if SAVE.exists():
-        with (
-            closing(sqlite3.connect(f"{SAVE.as_uri()}?mode=ro", uri=True)) as src,
-            closing(sqlite3.connect(WORK / _save_name(name))) as dst,
-        ):
-            src.backup(dst)  # SQLite flushes to the disk itself
+        # imported here: undoing an interrupted update must not depend on other files of the program
+        from backend import backups
+
+        with closing(sqlite3.connect(f"{SAVE.as_uri()}?mode=ro", uri=True)) as src:
+            backups.create(src, SAVE, name)  # SQLite flushes to the disk itself
     return digests
 
 
 def _drop_older_backups(name: str) -> None:
     for old in WORK.glob("*vorher-*"):
-        if old.name not in (name, _save_name(name)):
+        if old.name != name:
             _remove(old)
 
 

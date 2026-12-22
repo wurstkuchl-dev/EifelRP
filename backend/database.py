@@ -21,6 +21,8 @@ import threading
 from types import FunctionType
 from typing import Any, Iterator
 
+from backend import backups
+
 CALIBRATION_VERSION = 2
 
 DEFAULT_MAP_CALIBRATION: dict[str, Any] = {
@@ -188,34 +190,34 @@ class EifelDatabase:
         return int(row["value"]) if row and str(row["value"]).isdigit() else 0
 
     def _backup_before_migration(self, version: int) -> None:
-        """Copy the save to `<name>.v<version>.db` next to it, once per version. Raises if that fails."""
-        target = self.db_path.with_name(f"{self.db_path.stem}.v{version}.db")
-        if target.exists():
-            return
-        part = self.db_path.with_name(f"{self.db_path.stem}.v{version}.part.db")  # a broken copy never counts as backup
+        """Copy the save to data/backups/ (see backups.py) before converting it. Raises if that fails."""
+        newest = backups.copies(self.db_path)[-1:]
+        if newest and backups.same_content(self._conn, newest[0]):
+            return  # e.g. the updater has just made this copy, or the last start failed halfway
         try:
-            part.unlink(missing_ok=True)
-            copy = sqlite3.connect(str(part))
-            try:
-                self._conn.backup(copy)
-            finally:
-                copy.close()
-            part.replace(target)
+            backups.create(self._conn, self.db_path, f"schema{version}")
         except (OSError, sqlite3.Error) as exc:
-            try:
-                part.unlink(missing_ok=True)
-            except OSError:
-                pass
             raise RuntimeError(
-                f"Could not back up the save to {target} before updating it ({exc}). "
+                f"Could not back up the save to {backups.folder(self.db_path)} before updating it ({exc}). "
                 "The save was not changed. Check free disk space and write access, then start again."
             ) from exc
 
+    def _backup_daily(self) -> None:
+        """One copy per day, at the first start. A failure is reported and does not stop the start."""
+        if backups.has_today(self.db_path):
+            return
+        try:
+            backups.create(self._conn, self.db_path, "daily")
+        except (OSError, sqlite3.Error) as exc:
+            print(f"[Backup] Could not back up the save: {exc}", flush=True)
+
     def _init_schema(self) -> None:
         saved_version = self._saved_version()
-        if 0 < saved_version < SCHEMA_VERSION:
+        if saved_version:  # a new save holds nothing worth a copy
             try:
-                self._backup_before_migration(saved_version)
+                if saved_version < SCHEMA_VERSION:
+                    self._backup_before_migration(saved_version)
+                self._backup_daily()
             except BaseException:
                 self._conn.close()
                 raise

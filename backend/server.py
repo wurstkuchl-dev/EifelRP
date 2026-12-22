@@ -33,6 +33,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from backend import APP_VERSION
 from backend import career_jobs, console_de, driving_record, extras, pairing, single_instance
+from backend import backups, diagnose
 console_de.install()
 
 from backend.car_catalog import CAR_BY_ID, match_catalog_car
@@ -241,6 +242,7 @@ class EifelCompanionApp:
         driving_record.install(self)
         career_jobs.install(self)
         extras.install(self)
+        diagnose.install(self)
 
     def _register_routes(self) -> None:
         self.server.add_route("GET", "/api/health", self._api_health)
@@ -517,6 +519,7 @@ class EifelCompanionApp:
         return 200, {"economy": snapshot}
 
     async def _api_reset_economy(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+        backups.before_reset(self.db)  # raises: nothing is reset without a copy of the save
         had_offer = self.economy.has_pending_prompt() or self.lap_tracker.has_pending_exam_offer()
         snapshot = self.db.reset_economy()
         self.economy.reset_tracking(clear_cooldowns=True)
