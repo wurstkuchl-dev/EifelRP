@@ -2,11 +2,11 @@
 
 [English](README.md) · **Deutsch**
 
-Eine Karriere für den Eifel Free Roam in **Assetto Corsa EVO**: ein Smartphone auf deinem Bildschirm mit Kurieraufträgen, Fahrgästen, Garage, Bankkonto und Navi. Diese Ausgabe ergänzt Stammgäste, eine Autoversicherung und eine deutsche Fassung.
+Eine Karriere für den Eifel Free Roam in **Assetto Corsa EVO**: ein Smartphone auf deinem Bildschirm mit Kurieraufträgen, Fahrgästen, Garage, Bankkonto und Navi. Diese Ausgabe ergänzt Stammgäste und eine deutsche Fassung.
 
 > **Inoffizielle erweiterte Version von [EifelRP](https://github.com/stralec/EifelRP) von stralec**, auf Basis von v0.3.0. Das meiste hier stammt von dort. Probleme mit dieser Ausgabe bitte [hier melden](https://github.com/wurstkuchl-dev/EifelRP/issues), nicht beim Autor des Originals.
 
-![Das Handy: Startseite, Karte, EifelBank mit Versicherung und Einstellungen](docs/phone-de.png)
+![Das Handy: Startseite, Karte, EifelBank und Einstellungen](docs/phone-de.png)
 
 **[Herunterladen](https://github.com/wurstkuchl-dev/EifelRP/releases/latest)** · [Installation](INSTALL.de.md) · [Änderungen](CHANGELOG.md) (englisch) · [Mitmachen](CONTRIBUTING.md) (englisch)
 
@@ -17,7 +17,6 @@ Eine Karriere für den Eifel Free Roam in **Assetto Corsa EVO**: ein Smartphone 
 | **Stammgäste** | Fahrgäste merken sich deine letzte Fahrt. Ab 4,5★ werden sie Stammgäste, buchen öfter und zahlen bis zu 30 % mehr. Unter 3★ bleiben sie weg, bis du 5 weitere Aufträge erledigt hast. |
 | **Sonderaufträge** | Neue Handy-App mit vier Auftragsarten: **Pannenhilfe** (schnell hin, helfen, manchmal abschleppen), **Testfahrt** (Rundkurs mit drei Prüfaufgaben, bezahlt nach Punkten), **Überführung** (ein fremdes Auto unbeschädigt ans Ziel bringen) und **Sammelfahrt** (zwei oder drei Fahrgäste, braucht genug Sitze). |
 | **Probefahrt beim Händler** | Jedes Auto, das du nicht besitzt, 5, 10 oder 15 Minuten kostenlos fahren. Schaden und Überziehen kosten. Danach gibt es eine Zusammenfassung mit Kaufen-Knopf. |
-| **Autoversicherung** | Alle 25 km ist ein Beitrag fällig. Unfallfrei wird er Schritt für Schritt günstiger, jeder Unfall macht ihn teurer. [Einzelheiten](#autoversicherung) |
 | **Deutsche Fassung** | Oberfläche, Meldungen im Startfenster und Navi-Stimme. Die Sprache richtet sich nach Windows und lässt sich unter **Einstellungen → Sprache** ändern. |
 | **Hinweis auf Updates** | Meldet beim Start, wenn es eine neuere Version dieser Ausgabe gibt. Lädt und installiert nie etwas. |
 | **Nur einmal starten** | Startet nicht, solange schon ein EifelRP läuft, auch nicht neben dem Original. |
@@ -25,22 +24,7 @@ Eine Karriere für den Eifel Free Roam in **Assetto Corsa EVO**: ein Smartphone 
 
 **Behoben gegenüber v0.3.0:** das abgeschnittene Handy bei einer Windows-Skalierung über 100 %.
 
-Stammgäste und Versicherung lassen sich unter **Einstellungen** einzeln ausschalten.
-
-### Autoversicherung
-
-Du startest in Klasse SF 1. Klasse, Preis und Strecke bis zum nächsten Beitrag stehen in der EifelBank.
-
-| Klasse | M2 | M1 | SF 0 | SF 1 | SF 2 | SF 3 | SF 4 | SF 5 | SF 6 |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Beitrag** | 250 % | 200 % | 150 % | 100 % | 85 % | 70 % | 60 % | 50 % | 40 % |
-
-| Autoklasse | 1 Start | 2 Straße | 3 Sport | 4 Super | 5 GT |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| **100 % je 25 km** | 300 € | 450 € | 650 € | 900 € | 1.250 € |
-
-- **25 km ohne Unfall:** eine Klasse besser.
-- **Unfall:** sofort eine Klasse schlechter. Als Unfall zählen mindestens 40 Punkte neuer Schaden innerhalb von 5 Sekunden. Weitere Treffer in den nächsten 20 Sekunden gehören dazu, kleine Rempler zählen nicht.
+Stammgäste lassen sich unter **Einstellungen** ausschalten.
 
 ## Änderungen am Original
 
@@ -51,27 +35,26 @@ Diese Ausgabe bleibt so nah wie möglich am Original, damit neue Versionen von E
 - **Fahrgastangebote:** Stammgäste ändern, wer dich bucht, wie weit gefahren wird und wie viel es gibt (bis zu 30 % mehr). Enttäuschte Fahrgäste bleiben eine Weile weg.
 - **Mehr Aufträge:** Die Sonderaufträge sind neu und zählen für Rang und saubere Serie wie Kurier und Fahrgäste. Die bisherigen Aufträge bleiben unverändert.
 - **Probefahrt:** neu im Händler. Fremde Autos fahren konntest du auch vorher, die Probefahrt bringt Uhr, Kosten und Zusammenfassung dazu.
-- **Kosten:** Der Versicherungsbeitrag alle 25 km ist neu. Unfälle machen ihn teurer. Mietwagen versicherst nicht du, für sie gilt die Selbstbeteiligung der Vermietung.
-- **Alles andere ist unverändert:** Preise, Kurieraufträge, Garage, NurbTaxi, Mietwagen und Blitzer funktionieren wie im Original. Stammgäste und Versicherung lassen sich in den Einstellungen ausschalten, dann sind Fahrgastaufträge und Kosten wie im Original.
+- **Alles andere ist unverändert:** Preise, Kurieraufträge, Garage, NurbTaxi, Mietwagen und Blitzer funktionieren wie im Original. Stammgäste lassen sich in den Einstellungen ausschalten, dann sind Fahrgastaufträge wie im Original.
 
 **Geänderte Dateien des Originals**
 
 | Datei | Änderung |
 | :--- | :--- |
-| `backend/server.py` | lädt Versicherung, Stammgäste, Sonderaufträge, Probefahrt, Einstellungen und die deutsche Konsole. Nachrichten in der Konsole werden nicht mehr nach 90 Zeichen abgeschnitten. Ein Fehler in einem Durchlauf hält die Telemetrie nicht mehr an |
+| `backend/server.py` | lädt Stammgäste, Sonderaufträge, Probefahrt, Einstellungen und die deutsche Konsole. Nachrichten in der Konsole werden nicht mehr nach 90 Zeichen abgeschnitten. Ein Fehler in einem Durchlauf hält die Telemetrie nicht mehr an |
 | `backend/database.py` | eigener Verlauf für Sonderaufträge |
 | `backend/overlay.py` | verhindert einen zweiten Start, passt das Handy an die Windows-Skalierung an |
 | `frontend/phone.html`, `frontend/index.html` | laden die deutschen Texte, die neuen Einstellungen und die VR-Ansicht |
 | `frontend/phone.html`, `frontend/js/phone.js`, `frontend/phone.css` | App „Sonderaufträge“, Probefahrt im Händler, Anzeige laufender Sonderaufträge in Karte, Startseite und Dynamic Island |
 | `start_eifelrp.bat`, `start_browser_only.bat` | prüfen beim Start, ob es eine neue Version dieser Ausgabe gibt |
 | `tools/build_release_zip.py` | benennt das Archiv nach dieser Ausgabe, lässt `.github` weg |
-| `README.md`, `CHANGELOG.md` | beschreiben diese Ausgabe |
+| `README.md`, `CHANGELOG.md`, `ROADMAP.md` | beschreiben diese Ausgabe |
 
 **Neue Dateien**
 
 | Datei | Inhalt |
 | :--- | :--- |
-| `backend/driving_record.py` | Stammgäste und Versicherung |
+| `backend/driving_record.py` | Stammgäste |
 | `backend/career_jobs.py` | Sonderaufträge und Probefahrt |
 | `backend/extras.py`, `frontend/js/extras.js` | Version, Sprache, Schalter in den Einstellungen |
 | `backend/console_de.py`, `frontend/js/lang_de.js`, `frontend/audio/gps/de_*` | deutsche Konsole, Oberfläche und Navi-Stimme |

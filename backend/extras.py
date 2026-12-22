@@ -16,7 +16,8 @@ EDITION_VERSION = "0.3.0.2"  # upstream version plus our own build number
 
 SETTINGS_FILE = Path(__file__).resolve().parent.parent / "data" / "extras.json"
 LANGUAGES = ("auto", "de", "en")
-DEFAULTS: dict[str, Any] = {"language": "auto", "regular_guests": True, "insurance": True}
+DEFAULTS: dict[str, Any] = {"language": "auto", "regular_guests": True}
+REMOVED = {"insurance"}  # settings of older versions, ignored when an old page still sends them
 
 
 def _valid(key: str, value: Any) -> bool:
@@ -37,6 +38,7 @@ settings = _load()
 
 
 def update(changes: dict[str, Any]) -> None:
+    changes = {k: v for k, v in changes.items() if k not in REMOVED}
     for key, value in changes.items():
         if key not in DEFAULTS or not _valid(key, value):
             raise ValueError(f"Invalid setting '{key}'.")
