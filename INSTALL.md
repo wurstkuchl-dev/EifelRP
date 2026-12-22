@@ -49,6 +49,10 @@ Never run both at the same time. This edition checks for that at startup, the or
 
 ## Update
 
+From the first release that contains the updater, EifelRP asks at startup when a newer release exists: **Update now**, **Later** or **Skip this version**. It downloads the ZIP from this project's GitHub releases, checks it, backs up your save and the old program files to `data/update/` and replaces the program files. If anything fails, the old version is put back and starts as usual. Files you changed yourself are named before they are replaced. **Settings → Updates** switches between OFF, Ask and Automatic, `start_eifelrp.bat --no-update` skips the check once. To go one version back, copy the folder `data/update/vorher-<version>/` over the EifelRP folder; if the newer version converted your save, also restore `data/update/eifel_rpg.vorher-<version>.db` as `data/eifel_rpg.db`.
+
+By hand (needed once to get the updater, and always possible):
+
 1. Close EifelRP and [back up your save](#back-up-your-save).
 2. Download the new ZIP and extract it over the existing folder. The ZIP contains a folder named `EifelRP`, so extract it to the place where that folder is. Replace files when asked.
 
@@ -57,6 +61,8 @@ Your save and your settings stay, the ZIP does not contain any.
 ## Back up your save
 
 Close EifelRP and copy **all** files named `eifel_rpg.db*` from the `data` folder to a safe place. The latest changes can be in a second file, so one file alone is not enough. To restore, delete the `eifel_rpg.db*` files in `data` and copy the saved ones back.
+
+When a new version converts the save to a new format, EifelRP makes a copy first: `data/eifel_rpg.v8.db` is the save before the conversion from format 8. To go back to the old version, close EifelRP, delete the `eifel_rpg.db*` files, rename the copy to `eifel_rpg.db` and start the old version.
 
 To start over, use **Settings → Reset Career Progress**.
 

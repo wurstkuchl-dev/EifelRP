@@ -8,6 +8,8 @@ or GitHub Releases. Automatically:
   - Compiles every Python module before packaging
   - Scans every included text file to block accidental personal path/username leaks
   - Wraps files cleanly under a single `EifelRP/` root folder inside the ZIP
+  - Adds `release_files.json` (version and SHA-256 of every file) to the ZIP and writes `<zip name>.sha256`
+    next to it. The built-in updater needs both files as release assets, see backend/update_apply.py
 
 Usage:
     python tools/build_release_zip.py
@@ -19,6 +21,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import json
 from pathlib import Path
 import py_compile
 import subprocess
@@ -28,9 +31,10 @@ import zipfile
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
-from backend import extras
+from backend import extras, update_apply
 
 DEFAULT_VERSION_TAG = f"career-v{extras.EDITION_VERSION}"
+LIST_NAME = update_apply.LIST_NAME
 
 # Always excluded regardless of .gitignore edits
 HARD_EXCLUDED_DIRS = {".git", ".github", "__pycache__", ".venv", "venv", "env", "dist", "build", ".vscode", ".idea"}
@@ -92,7 +96,10 @@ def list_release_files(repo: Path = REPO_ROOT) -> list[tuple[Path, str]]:
             + detail.decode("utf-8", errors="replace").strip()
         ) from exc
     patterns = _load_gitignore(repo)
-    rels = sorted(r for r in out.decode("utf-8").split("\0") if r and not _is_ignored(r, patterns))
+    # The updater refuses anything below data/. EifelRP creates the folder itself.
+    rels = sorted(
+        r for r in out.decode("utf-8").split("\0") if r and not r.startswith("data/") and not _is_ignored(r, patterns)
+    )
     missing = [r for r in rels if not (repo / r).is_file()]
     if missing:
         raise RuntimeError(f"Blocked release: tracked file(s) missing on disk: {', '.join(missing[:5])}")
@@ -133,17 +140,24 @@ def build_release_zip(version: str = DEFAULT_VERSION_TAG, out_dir: Path | None =
     zip_name = f"eifelrp-{ver}.zip"
     zip_path = target_dir / zip_name
 
+    checksums: dict[str, str] = {}
     with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for fp, rel in files:
-            arcname = f"EifelRP/{rel}"
-            zf.write(fp, arcname=arcname)
+            data = fp.read_bytes()
+            checksums[rel] = hashlib.sha256(data).hexdigest()
+            zf.writestr(zipfile.ZipInfo.from_file(fp, f"EifelRP/{rel}"), data, zipfile.ZIP_DEFLATED, 9)
+        listing = {"version": extras.EDITION_VERSION, "files": checksums}
+        zf.writestr(f"EifelRP/{LIST_NAME}", json.dumps(listing, indent=1) + "\n")
 
     sha256 = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+    sum_path = target_dir / f"{zip_name}.sha256"
+    sum_path.write_text(f"{sha256}  {zip_name}\n", encoding="ascii", newline="\n")
     size_kb = zip_path.stat().st_size / 1024.0
     print(f"[OK] Built release archive: {zip_path}")
     print(f"     Files   : {len(files)} ({py_count} Python modules compiled & verified)")
     print(f"     Size    : {size_kb:.1f} KB")
     print(f"     SHA-256 : {sha256}")
+    print(f"     Upload  : {zip_name} and {sum_path.name}, release tag v{extras.EDITION_VERSION}")
     return zip_path
 
 

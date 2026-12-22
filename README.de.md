@@ -18,7 +18,7 @@ Eine Karriere für den Eifel Free Roam in **Assetto Corsa EVO**: ein Smartphone 
 | **Sonderaufträge** | Neue Handy-App mit vier Auftragsarten: **Pannenhilfe** (schnell hin, helfen, manchmal abschleppen), **Testfahrt** (Rundkurs mit drei Prüfaufgaben, bezahlt nach Punkten), **Überführung** (ein fremdes Auto unbeschädigt ans Ziel bringen) und **Sammelfahrt** (zwei oder drei Fahrgäste, braucht genug Sitze). |
 | **Probefahrt beim Händler** | Jedes Auto, das du nicht besitzt, 5, 10 oder 15 Minuten kostenlos fahren. Schaden und Überziehen kosten. Danach gibt es eine Zusammenfassung mit Kaufen-Knopf. |
 | **Deutsche Fassung** | Oberfläche, Meldungen im Startfenster und Navi-Stimme. Die Sprache richtet sich nach Windows und lässt sich unter **Einstellungen → Sprache** ändern. |
-| **Hinweis auf Updates** | Meldet beim Start, wenn es eine neuere Version dieser Ausgabe gibt. Lädt und installiert nie etwas. |
+| **Updates** | Fragt beim Start, wenn es eine neuere Version dieser Ausgabe gibt, und spielt sie ein, wenn du zustimmst. Der Spielstand wird vorher gesichert, die vorige Version bleibt liegen. In den Einstellungen auf Aus oder Automatisch umstellbar. |
 | **Nur einmal starten** | Startet nicht, solange schon ein EifelRP läuft, auch nicht neben dem Original. |
 | **VR (experimentell)** | Karte und Handy im Headset über OpenKneeboard. Noch nicht im Headset getestet. [Einrichtung](INSTALL.de.md#vr-mit-openkneeboard-experimentell) |
 
@@ -62,7 +62,7 @@ Diese Ausgabe bleibt so nah wie möglich am Original, damit neue Versionen von E
 | `backend/pairing.py` | Kopplungs-Token für den WLAN-Zugriff |
 | `backend/extras.py`, `frontend/js/extras.js` | Version, Sprache, Schalter in den Einstellungen |
 | `backend/console_de.py`, `frontend/js/lang_de.js`, `frontend/audio/gps/de_*` | deutsche Konsole, Oberfläche und Navi-Stimme |
-| `backend/update_check.py` | Hinweis auf neue Versionen beim Start |
+| `backend/update_check.py`, `backend/update_apply.py` | Prüfung auf neue Versionen beim Start, Laden und Einspielen eines neuen Release |
 | `backend/single_instance.py` | Schutz gegen doppelten Start |
 | `backend/webview_fit.py` | Korrektur für Windows-Skalierung über 100 % |
 | `frontend/vr.html`, `frontend/js/vr_mode.js`, `start_vr.bat`, `tools/openkneeboard_setup.py` | VR über OpenKneeboard |
@@ -77,7 +77,7 @@ Alle Änderungen je Version stehen im [Changelog](CHANGELOG.md) (englisch).
 - **Navi:** Karte von oben, Satellitenbild, Tempolimit-Schilder, Blitzerwarnung, Abbiegehinweise mit Stimme, 27 markierte Orte.
 - **Geld:** Du startest mit 5.000 €. Tanken, Reparaturen und Blitzer kosten.
 - **Garage:** 77 Autos in 5 Klassen zum Kaufen und Eintauschen, mit Fahrtenbuch für jedes Auto. Das erste Startauto ist kostenlos.
-- **Mietwagen:** ein Auto, das dir nicht gehört, für 1, 2 oder 4 Runden auf der Nordschleife mieten.
+- **Mietwagen:** ein Auto, das dir nicht gehört, für 1, 2 oder 4 Runden auf der Nordschleife mieten. Eine bestätigte Runde verbraucht eine bezahlte Runde, auch wenn du sie abbrichst. Ohne Restrunden kostet jede weitere Runde Überzeit, auch eine Prüfungsrunde für NurbTaxi. Der Mietwagen bleibt auf Strecke und Parkplatz: Wer länger als 45 Sekunden auf öffentlicher Straße fährt, zahlt 350 €, danach jede Minute 500 €, beim dritten Mal wird der Wagen eingezogen.
 - **Aufträge:** Kurierfahrten, Fahrgäste mit Sternebewertung, 8 Sonderaufträge und NurbTaxi nach bestandener Prüfung auf der Nordschleife.
 - **Radio:** 11 Sender aus der Region und eine Suche nach weiteren.
 
@@ -121,6 +121,7 @@ Weitere Optionen stehen in der [englischen Fassung](README.md#ways-to-start).
 - **Liest nur mit:** EifelRP liest den Speicherbereich, den das Spiel dafür bereitstellt. Es ändert keine Spieldateien und schreibt nicht ins Spiel.
 - **Bleibt auf deinem PC:** Dein Spielstand liegt im Ordner `data`. Solange du den WLAN-Zugriff nicht einschaltest (Einstellungen oder `--lan`), ist EifelRP nur von deinem PC aus erreichbar.
 - **Internet:** Es gibt kein Konto und keine Auswertung deiner Nutzung. EifelRP lädt Karten, Satellitenbilder, Suchergebnisse, Radiosender und die Nummer der neuesten Version von den Diensten in den [Hinweisen zu Dritten](THIRD_PARTY_NOTICES.md) (englisch). Wie bei jeder Webseite sehen sie deine IP-Adresse.
+- **Updates:** Mit deiner Zustimmung (oder ungefragt, wenn du Updates auf Automatisch stellst) lädt EifelRP die ZIP-Datei einer neueren Version, nur aus den Releases von `github.com/wurstkuchl-dev/EifelRP`, und ersetzt damit seine eigenen Programmdateien. Der Download wird gegen eine SHA-256-Prüfsumme geprüft, die mit dem Release veröffentlicht wird. Das schützt vor kaputten Downloads, nicht vor einem übernommenen GitHub-Konto. Im Ordner `data` wird nichts ersetzt. Abschalten: **Einstellungen → Updates → AUS** oder die Startoption `--no-update`. Ein Ordner mit `.git` wird nie verändert, dort kommt nur der Hinweis.
 
 ## Dank und Lizenz
 

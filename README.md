@@ -18,7 +18,7 @@ A career for the Eifel Free Roam in **Assetto Corsa EVO**: a smartphone on your 
 | **Special jobs** | A new phone app with four job types: **Roadside Assistance** (get there fast, help, sometimes tow), **Test Run** (a loop with three driving tasks, paid by score), **Vehicle Transfer** (deliver someone else's car without damage) and **Group Ride** (two or three passengers, needs enough seats). |
 | **Dealer test drive** | Drive any car you do not own for 5, 10 or 15 minutes for free. Damage and overtime cost money. Afterwards you get a summary with a Buy button. |
 | **German version** | Interface, console messages and GPS voice. The language follows Windows and can be changed under **Settings → Language**. |
-| **Update notice** | Tells you at startup when a newer release of this edition exists. It never downloads or installs anything. |
+| **Updates** | Asks at startup when a newer release of this edition exists and installs it if you agree. Your save is backed up first, the previous version is kept. Switch it to off or automatic in Settings. |
 | **Only one at a time** | Refuses to start while another EifelRP, including the original, is running. |
 | **VR (experimental)** | Map and phone in the headset via OpenKneeboard. Not tested in a headset yet. [Setup](INSTALL.md#vr-with-openkneeboard-experimental) |
 
@@ -62,7 +62,7 @@ This edition stays as close to the original as possible, so new versions of Eife
 | `backend/pairing.py` | pairing token for Wi-Fi access |
 | `backend/extras.py`, `frontend/js/extras.js` | edition version, language, switches in Settings |
 | `backend/console_de.py`, `frontend/js/lang_de.js`, `frontend/audio/gps/de_*` | German console, interface and GPS voice |
-| `backend/update_check.py` | update notice at startup |
+| `backend/update_check.py`, `backend/update_apply.py` | update check at startup, download and install of a new release |
 | `backend/single_instance.py` | protection against starting twice |
 | `backend/webview_fit.py` | fix for Windows scaling above 100 % |
 | `frontend/vr.html`, `frontend/js/vr_mode.js`, `start_vr.bat`, `tools/openkneeboard_setup.py` | VR via OpenKneeboard |
@@ -77,7 +77,7 @@ The full list of changes per version is in the [Changelog](CHANGELOG.md).
 - **Sat-nav:** top-down map, satellite view, speed limit signs, speed camera warnings, turn-by-turn directions with voice, 27 marked places.
 - **Economy:** you start with €5,000. Fuel, repairs and speeding tickets cost money.
 - **Garage:** 77 cars in 5 tiers to buy and trade in, with a logbook for each car. The first starter car is free.
-- **Track rentals:** rent a car you do not own for 1, 2 or 4 laps of the Nordschleife.
+- **Track rentals:** rent a car you do not own for 1, 2 or 4 laps of the Nordschleife. A confirmed lap uses up a paid lap even if you abort it. With no laps left, every further lap is billed as overtime, including a NurbTaxi exam lap. The rental stays on the track and its car park: more than 45 seconds on public roads cost €350, then €500 every minute, and the third time the car is taken back.
 - **Jobs:** courier runs, passengers with star ratings, 8 special quests, and NurbTaxi after passing the exam on the Nordschleife.
 - **Radio:** 11 regional stations, plus search for others.
 
@@ -134,6 +134,7 @@ Both keys can be changed under **Settings**.
 - **Reads only:** EifelRP reads the shared memory that the game provides. It does not change game files and does not write to the game.
 - **Stays on your PC:** Your save is in the `data` folder. Unless you switch on Wi-Fi access (Settings or `--lan`), only your own PC can reach EifelRP.
 - **Internet:** There is no account and no usage tracking. EifelRP loads maps, satellite images, search results, radio streams and the version number of the latest release from the services listed in [Third-party notices](THIRD_PARTY_NOTICES.md). As with any website, they see your IP address.
+- **Updates:** With your consent (or unasked, if you set Updates to automatic) EifelRP downloads the ZIP of a newer release, only from the releases of `github.com/wurstkuchl-dev/EifelRP`, and replaces its own program files with it. The download is checked against a SHA-256 checksum published with the release. That protects against broken downloads, not against a taken-over GitHub account. Nothing in `data` is replaced. Switch it off with **Settings → Updates → OFF** or the start option `--no-update`. A folder with `.git` is never changed, it only gets the notice.
 
 ## Thanks and license
 

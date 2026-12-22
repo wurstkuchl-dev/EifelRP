@@ -148,6 +148,7 @@
     "Language": "Sprache",
     "Automatic": "Automatisch",
     "Regular Guests": "Stammgäste",
+    "Ask": "Fragen",
     "Super": "Supersport",
     // Car insurance was removed, old saves still contain its transactions
     "Insurance": "Versicherung",

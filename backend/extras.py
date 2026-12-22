@@ -15,13 +15,13 @@ EDITION_NAME = "EifelRP Career Edition"
 EDITION_VERSION = "0.3.0.2"  # upstream version plus our own build number
 
 SETTINGS_FILE = Path(__file__).resolve().parent.parent / "data" / "extras.json"
-LANGUAGES = ("auto", "de", "en")
-DEFAULTS: dict[str, Any] = {"language": "auto", "regular_guests": True}
+CHOICES = {"language": ("auto", "de", "en"), "updates": ("off", "ask", "auto")}  # all other settings are on/off
+DEFAULTS: dict[str, Any] = {"language": "auto", "regular_guests": True, "updates": "ask"}
 REMOVED = {"insurance"}  # settings of older versions, ignored when an old page still sends them
 
 
 def _valid(key: str, value: Any) -> bool:
-    return value in LANGUAGES if key == "language" else isinstance(value, bool)
+    return value in CHOICES[key] if key in CHOICES else isinstance(value, bool)
 
 
 def _load() -> dict[str, Any]:

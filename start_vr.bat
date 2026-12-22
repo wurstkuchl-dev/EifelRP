@@ -23,14 +23,21 @@ exit /b 1
 
 :launch
 echo Starting EifelRP...
-start "" "%~dp0start_eifelrp.bat"
-for /l %%i in (1,1,40) do (
-    curl.exe -s -f -m 1 %URL% | "%SystemRoot%\System32\find.exe" "edition" >nul && goto :ready
-    ping -n 2 127.0.0.1 >nul
+cd /d "%~dp0"
+rem The other window asks about updates in its console. An update may replace this file while it runs:
+rem cmd reads a block in brackets completely before running it, and the label "ready" has to stay.
+rem 150 tries are about 5 minutes, enough for the question and the download.
+set "EIFELRP_UPDATE_CONSOLE=1"
+start "" .\start_eifelrp.bat %*
+(
+    for /l %%i in (1,1,150) do (
+        curl.exe -s -f -m 1 %URL% | "%SystemRoot%\System32\find.exe" "edition" >nul && goto :ready
+        ping -n 2 127.0.0.1 >nul
+    )
+    echo [ERROR] EifelRP does not answer on port 8765. Check the messages in the other window.
+    pause
+    exit /b 1
 )
-echo [ERROR] EifelRP does not answer on port 8765. Check the messages in the other window.
-pause
-exit /b 1
 
 :ready
 rem Start OpenKneeboard last: it loads the pages only once at startup.

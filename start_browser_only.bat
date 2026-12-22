@@ -15,11 +15,26 @@ if not defined PY_EXE goto :no_python
 
 echo Starting EifelRP Companion Server (zero-dependency browser mode)...
 echo.
-"%PY_EXE%" %PY_ARGS% backend\update_check.py
-"%PY_EXE%" %PY_ARGS% backend\server.py %*
-set "EXIT_CODE=%errorlevel%"
-pause
-exit /b %EXIT_CODE%
+set ALL_ARGS=%*
+rem Delayed expansion: the values are inserted after parsing, so brackets in them cannot end the block below.
+setlocal EnableDelayedExpansion
+rem --no-update is only for the update check, the program itself does not know it.
+set "APP_ARGS="
+if defined ALL_ARGS set "APP_ARGS=!ALL_ARGS:--no-update=!"
+rem An update may replace this file while it runs. cmd reads a block in brackets completely before
+rem running it, so everything from here to the last "exit" has to stay inside the block.
+(
+    "!PY_EXE!" !PY_ARGS! backend\update_check.py !ALL_ARGS!
+    if exist data\update\journal.json (
+        echo [ERROR] An update is unfinished, so EifelRP was not started. Start this file again.
+        set "EXIT_CODE=3"
+    ) else (
+        "!PY_EXE!" !PY_ARGS! backend\server.py !APP_ARGS!
+        set "EXIT_CODE=!errorlevel!"
+    )
+    pause
+    exit /b !EXIT_CODE!
+)
 
 :no_python
 echo [ERROR] Python 3.10 or newer was not found on this PC.

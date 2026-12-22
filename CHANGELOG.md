@@ -14,11 +14,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Vehicle Transfer offers are at most one tier above your best own car. Rolling new special jobs by hand has the same 20 minute in-game cooldown as passenger rides, the refill after a finished job stays free.
 - Cancelling after the pickup counts as a failure: the clean streak is lost, damage to a transfer car is charged and a passenger leaves a 1.0★ rating. Cancelling before the pickup, a test run or a NurbTaxi lap is still free.
 - Pay uses the lower car tier multiplier of accepting and arriving, so accepting in a GT and driving in the starter car no longer pays GT rates.
-- While a dealer test drive is open, quests and rentals are refused as well. All accept buttons are disabled and a banner leads to the garage.
+- While a dealer test drive is open, quests and rentals are refused as well. All accept buttons are disabled and a banner leads to the garage, also in Garage → Rentals.
 - Vehicle transfers: if the customer refuses the car at 30 damage or more, the damage is charged like a cancellation after the pickup (3 % of base pay per point, up to the base pay). Wrecking the car is no longer cheaper than cancelling.
 - Track rentals: a confirmed Nordschleife lap uses up a paid lap even if it is aborted (leaving the track, teleport, ending the exam, restarting EifelRP). With no laps left, the next lap is billed as overtime, including consecutive exam laps.
 
 ### Added
+- Built-in update: when a newer release of this edition exists, a small window at startup offers Update now, Later or Skip this version (browser-only and VR start ask in the console). The ZIP comes only from this project's GitHub releases and is checked against a published SHA-256 checksum. Save and old program files are backed up to `data/update/`, a failed update is rolled back. New setting Updates (OFF, Ask, Automatic) and start option `--no-update`. Git checkouts only get the notice. Releases before this one have to be updated by hand once.
 - Special Jobs app with four new job types: Roadside Assistance (timed, sometimes with towing), Test Run (three scored driving tasks on a loop), Vehicle Transfer (a dealer car from A to B, damage reduces pay, 30 damage fails the job) and Group Ride (two or three passengers, needs enough seats, paid per passenger). They count towards rank and clean streak.
 - Dealer test drive: any car you do not own, free for 5, 10 or 15 minutes of driving. The clock only runs while you drive it. Damage and overtime are charged, then a summary offers to buy the car.
 
@@ -27,6 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Security
 - Other websites open in a browser on the PC can no longer change your save: the server no longer allows cross-origin access and rejects changes and live connections that come from another site. Request bodies must be sent as `application/json`.
+- The console no longer prints the pairing token: it shows the plain address and points to the QR code in Settings.
 - Wi-Fi access needs pairing: the QR code and link carry a random token, stored in `data/lan_token.txt`. Devices without it are rejected, so **phones used before this version have to scan the code once more**. Switching Wi-Fi access off and on creates a new token and disconnects all devices. Only the PC can switch it.
 
 ### Fixed

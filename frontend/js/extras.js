@@ -7,6 +7,8 @@
 (() => {
   "use strict";
   const LANGUAGES = { auto: "Automatic", de: "Deutsch", en: "English" };
+  // How a new release is handled at start (backend/update_apply.py): never, after asking, or unasked
+  const UPDATES = { off: "OFF", ask: "Ask", auto: "Automatic" };
 
   async function api(path, body) {
     const res = await fetch(path, body && {
@@ -47,10 +49,14 @@
 
     const onOff = (on) => (on ? "ON" : "OFF");
     const codes = Object.keys(LANGUAGES);
+    const modes = Object.keys(UPDATES);
     const rows = [
       addRow("language", "Language", (v) => LANGUAGES[v], (v) => codes[(codes.indexOf(v) + 1) % codes.length]),
       addRow("regular_guests", "Regular Guests", onOff, (v) => !v),
     ];
+    if (current.updates in UPDATES) {
+      rows.push(addRow("updates", "Updates", (v) => UPDATES[v] || v, (v) => modes[(modes.indexOf(v) + 1) % modes.length]));
+    }
     if (document.getElementById("set-extra-language")) return; // a parallel attempt was faster
     const first = list.querySelector(".set-info");
     if (first) first.after(...rows);
