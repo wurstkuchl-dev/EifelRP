@@ -8,9 +8,10 @@ Used by update_check.py before the program starts, never while it is running. St
   3. Back up the program files and the save, written through to the disk.
   4. Swap file by file. Each swap is one atomic rename, so no file is ever missing or half written.
 
-Up to step 4 nothing outside data/update/ changes, apart from the copy of the save in data/backups/. A journal with the checksums of the old files is written
-before the swap: if a step fails, or the PC is switched off in between, the old files are put back (at once,
-or at the next start). As long as data/update/journal.json exists, the start scripts do not start EifelRP.
+Up to step 4 nothing outside data/update/ changes, apart from the copy of the save in data/backups/. A journal
+with the checksums of the old files is written before the swap: if a step fails, or the PC is switched off in
+between, the old files are put back (at once, or at the next start). As long as data/update/journal.json
+exists, the start scripts do not start EifelRP.
 Nothing from the ZIP is executed here. The checksum is on the same GitHub account as the ZIP: it protects
 against broken downloads, not against a stolen account.
 
@@ -319,7 +320,8 @@ def _unfinished() -> Path:
 
 def _save_copies(backup: str) -> list[Path]:
     """The copies of the save in data/backups/ that belong to this backup."""
-    return list((SAVE.parent / "backups").glob(f"{SAVE.stem}.*.{backup}.db"))
+    name = re.compile(rf"{re.escape(SAVE.stem)}\.\d{{8}}-\d{{6}}-\d{{6}}\.{re.escape(backup)}\.db")
+    return [p for p in (SAVE.parent / "backups").glob("*.db") if name.fullmatch(p.name)]
 
 
 def _swap(new: Path, install: list[str], remove: list[str]) -> None:
@@ -430,7 +432,8 @@ def _backup(files: list[str], name: str) -> dict[str, str]:
         from backend import backups
 
         with closing(sqlite3.connect(f"{SAVE.as_uri()}?mode=ro", uri=True)) as src:
-            backups.create(src, SAVE, name)  # SQLite flushes to the disk itself
+            # SQLite flushes to the disk itself. Older copies stay until the new version is installed.
+            backups.create(src, SAVE, name, tidy=False)
     return digests
 
 
@@ -438,6 +441,13 @@ def _drop_older_backups(name: str) -> None:
     for old in WORK.glob("*vorher-*"):
         if old.name != name:
             _remove(old)
+    if SAVE.exists():
+        from backend import backups  # already loaded by _backup(), so still the old version
+
+        try:
+            backups.prune(SAVE)
+        except OSError:
+            pass
 
 
 def _check_places(files: list[str]) -> None:

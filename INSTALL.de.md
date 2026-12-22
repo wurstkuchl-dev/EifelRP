@@ -49,7 +49,7 @@ Starte nie beide gleichzeitig. Diese Ausgabe prüft das beim Start, das Original
 
 ## Aktualisieren
 
-Ab der ersten Version mit eingebautem Update fragt EifelRP beim Start, wenn es eine neuere Version gibt: **Jetzt aktualisieren**, **Später** oder **Diese Version überspringen**. Es lädt die ZIP-Datei aus den GitHub-Releases dieses Projekts, prüft sie, sichert Spielstand und alte Programmdateien nach `data/update/` und ersetzt die Programmdateien. Scheitert etwas, wird die alte Version zurückgespielt und startet wie gewohnt. Dateien, die du selbst geändert hast, werden genannt, bevor sie ersetzt werden. **Einstellungen → Updates** schaltet zwischen AUS, Fragen und Automatisch, `start_eifelrp.bat --no-update` überspringt die Prüfung einmal. Einen Schritt zurück: den Ordner `data/update/vorher-<Version>/` über den EifelRP-Ordner kopieren; hat die neuere Version den Spielstand umgestellt, zusätzlich `data/update/eifel_rpg.vorher-<Version>.db` als `data/eifel_rpg.db` zurücklegen.
+Ab der ersten Version mit eingebautem Update fragt EifelRP beim Start, wenn es eine neuere Version gibt: **Jetzt aktualisieren**, **Später** oder **Diese Version überspringen**. Es lädt die ZIP-Datei aus den GitHub-Releases dieses Projekts, prüft sie, sichert den Spielstand nach `data/backups/` und die alten Programmdateien nach `data/update/` und ersetzt die Programmdateien. Scheitert etwas, wird die alte Version zurückgespielt und startet wie gewohnt. Dateien, die du selbst geändert hast, werden genannt, bevor sie ersetzt werden. **Einstellungen → Updates** schaltet zwischen AUS, Fragen und Automatisch, `start_eifelrp.bat --no-update` überspringt die Prüfung einmal. Einen Schritt zurück: den Ordner `data/update/vorher-<Version>/` über den EifelRP-Ordner kopieren; hat die neuere Version den Spielstand umgestellt, zusätzlich die [Sicherung zurückholen](#spielstand-sichern): `data/backups/eifel_rpg.<Datum>.vorher-<Version>.db`.
 
 Von Hand (einmal nötig, um das eingebaute Update zu bekommen, und immer möglich):
 
@@ -62,7 +62,15 @@ Spielstand und Einstellungen bleiben erhalten, in der ZIP-Datei sind keine.
 
 EifelRP schließen und **alle** Dateien mit dem Namen `eifel_rpg.db*` aus dem Ordner `data` an einen sicheren Ort kopieren. Die neuesten Änderungen können in einer zweiten Datei stehen, eine allein reicht also nicht. Zum Wiederherstellen die Dateien `eifel_rpg.db*` in `data` löschen und die gesicherten zurückkopieren.
 
-Stellt eine neue Version den Spielstand auf ein neues Format um, legt EifelRP vorher selbst eine Kopie an: `data/eifel_rpg.v8.db` ist der Stand vor der Umstellung von Format 8. Zurück zur alten Version: EifelRP schließen, die Dateien `eifel_rpg.db*` löschen, die Kopie in `eifel_rpg.db` umbenennen und die alte Version starten.
+EifelRP legt auch selbst Kopien an, in `data/backups/`: beim ersten Start des Tages (`daily`), vor dem Zurücksetzen der Karriere (`reset`), vor einem Update (`vorher-<Version>`) und bevor eine neue Version den Spielstand auf ein neues Format umstellt (`schema8` ist der Stand vor der Umstellung von Format 8). Die neuesten fünf bleiben, dazu die neueste je `schema`. Datum und Uhrzeit stehen im Dateinamen.
+
+So holst du eine solche Kopie zurück:
+
+1. EifelRP schließen.
+2. In `data` die Dateien `eifel_rpg.db-wal` und `eifel_rpg.db-shm` löschen, falls vorhanden.
+3. Die Sicherung als `eifel_rpg.db` nach `data` kopieren und die Datei dort ersetzen.
+
+Nach einer `schema`-Kopie die alte Version starten, die neue würde den Spielstand sonst wieder umstellen. Eine Datei `data/eifel_rpg.v8.db` aus einer früheren Version bleibt liegen und lässt sich genauso zurückholen.
 
 Von vorn anfangen: **Einstellungen → Karriere zurücksetzen**.
 

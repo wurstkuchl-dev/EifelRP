@@ -191,10 +191,9 @@ class EifelDatabase:
 
     def _backup_before_migration(self, version: int) -> None:
         """Copy the save to data/backups/ (see backups.py) before converting it. Raises if that fails."""
-        newest = backups.copies(self.db_path)[-1:]
-        if newest and backups.same_content(self._conn, newest[0]):
-            return  # e.g. the updater has just made this copy, or the last start failed halfway
         try:
+            if backups.has_schema_copy(self._conn, self.db_path, version):
+                return  # the last start failed halfway
             backups.create(self._conn, self.db_path, f"schema{version}")
         except (OSError, sqlite3.Error) as exc:
             raise RuntimeError(
@@ -204,10 +203,9 @@ class EifelDatabase:
 
     def _backup_daily(self) -> None:
         """One copy per day, at the first start. A failure is reported and does not stop the start."""
-        if backups.has_today(self.db_path):
-            return
         try:
-            backups.create(self._conn, self.db_path, "daily")
+            if not backups.has_today(self.db_path):
+                backups.create(self._conn, self.db_path, "daily")
         except (OSError, sqlite3.Error) as exc:
             print(f"[Backup] Could not back up the save: {exc}", flush=True)
 
@@ -217,7 +215,8 @@ class EifelDatabase:
             try:
                 if saved_version < SCHEMA_VERSION:
                     self._backup_before_migration(saved_version)
-                self._backup_daily()
+                else:
+                    self._backup_daily()
             except BaseException:
                 self._conn.close()
                 raise
