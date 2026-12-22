@@ -66,6 +66,11 @@ LAP_MIN_TIME_SEC = 240.0
 LAP_ARM_TIMEOUT_M = 5500.0
 LAP_CONFIRM_GATE_IDX = 1  # Confirm casual laps cleanly once past Bridge into Tiergarten
 ON_TRACK_RACEWAY_RADIUS_M = 18.0  # Covers circuit width & toll chute; stays clear of parallel B258
+# Career Edition: a lap ends once the car drove this far outside the band around the raceway
+# centerline. The band matches the rental geofence and stays clear of the B258 (~46 m away);
+# the distance leaves room for run-off areas and the pit lane.
+LAP_TRACK_BAND_M = 34.0
+LAP_LEAVE_TRACK_M = 300.0
 _RACEWAY_GRID_CELL_M = 64.0
 _RACEWAY_GRID_PAD_M = 36.0
 
@@ -529,6 +534,8 @@ class NordschleifeLapTracker:
         self._next_idx: int = 0
         self._elapsed_sec: float = 0.0
         self._arm_dist_m: float = 0.0
+        self._off_track_m: float = 0.0
+        self._is_rental_lap: bool = False
         self._damage_taken: float = 0.0
         self._max_damage: float = 0.0
         self._car_model: str = ""
@@ -745,10 +752,13 @@ class NordschleifeLapTracker:
         return round(best, 1) if best <= lim else None
 
     def is_on_track(self, x: float, z: float, *, radius_m: float = ON_TRACK_RACEWAY_RADIUS_M) -> bool:
-        """Return True while on an armed Nordschleife lap or directly on a cached raceway surface."""
+        """Return True while the position lies on a cached raceway surface (wider band on an armed lap)."""
         if self._armed:
+            radius_m = max(radius_m, LAP_TRACK_BAND_M)
+        if self.distance_to_raceway(x, z, max_dist=radius_m) is not None:
             return True
-        return self.distance_to_raceway(x, z, max_dist=radius_m) is not None
+        # Without cached raceway geometry the armed lap is the only hint left
+        return self._armed and not self._raceway_grid
 
     def _clear_attempt(self) -> None:
         self._armed = False
@@ -756,6 +766,8 @@ class NordschleifeLapTracker:
         self._next_idx = 0
         self._elapsed_sec = 0.0
         self._arm_dist_m = 0.0
+        self._off_track_m = 0.0
+        self._is_rental_lap = False
         self._damage_taken = 0.0
         self._max_damage = 0.0
         self._car_model = ""
@@ -861,6 +873,7 @@ class NordschleifeLapTracker:
         car_m = self._car_model
         was_taxi = is_taxi_run or self._is_taxi_lap
         was_exam = self._is_exam_lap
+        rental_only = self._is_rental_lap and not was_taxi
         should_report = self._confirmed or was_taxi or was_exam
         self._clear_attempt()
         if was_exam:
@@ -870,7 +883,7 @@ class NordschleifeLapTracker:
             self._awaiting_consecutive = False
             self._exam_exit_dwell_sec = 0.0
         if should_report:
-            rec = self.db.record_nordschleife_lap(
+            rec = None if rental_only else self.db.record_nordschleife_lap(
                 lap_time_sec=elapsed,
                 damage_taken=dmg_taken,
                 max_damage=max_dmg,
@@ -889,6 +902,7 @@ class NordschleifeLapTracker:
                     "reason": reason,
                     "is_taxi": was_taxi,
                     "is_exam": was_exam,
+                    "is_rental_only": rental_only,
                     "title": "Exam Lap Failed" if was_exam else "Lap Invalidated",
                     "message": f"{reason} · Pull back to the toll gate to retry (€{EXAM_LAP_FEE_EUR:.0f})." if was_exam else reason,
                     "icon": "✕",
@@ -903,6 +917,7 @@ class NordschleifeLapTracker:
         telemetry: dict[str, Any],
         *,
         is_taxi_run: bool = False,
+        is_rental_run: bool = False,
         now: float | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         ts = time.monotonic() if now is None else float(now)
@@ -1082,6 +1097,7 @@ class NordschleifeLapTracker:
             else:
                 is_teleport = True
 
+        section_missed = False
         if self._armed:
             if is_taxi_run:
                 self._is_taxi_lap = True
@@ -1117,9 +1133,24 @@ class NordschleifeLapTracker:
                 # Car stayed on adjacent public road (e.g. B258) rather than entering Hatzenbach
                 self._clear_attempt()
 
-        if not self._armed and not is_teleport:
-            # While unlicensed, only paid NurbTaxi exam runs count; once licensed, free PB & taxi laps track automatically
-            can_track = bool(is_taxi_run or lic_unlocked or self._exam_session_active)
+            if self._armed:
+                if self.is_on_track(x, z):
+                    self._off_track_m = 0.0
+                else:
+                    self._off_track_m += step_m
+                if self._off_track_m > LAP_LEAVE_TRACK_M:
+                    self._invalidate("Left the track", ts=ts, game_clock=game_clock, is_taxi_run=is_taxi_run, events=events)
+                elif self._confirmed and self._next_idx >= 3:
+                    # Back at the Bridge without the Gantry: a gate was missed, the lap can no longer finish
+                    _, bx, bz, bdx, bdz, brad = BTG_GATES[0]
+                    if _seg_point_dist(prev_x, prev_z, x, z, bx, bz) <= brad and _heading_dot(car, prev_x, prev_z, x, z, bdx, bdz) >= 0.30:
+                        section_missed = True  # arm the next lap on the next tick, after listeners saw this one end
+                        self._invalidate("Track section missed", ts=ts, game_clock=game_clock, is_taxi_run=is_taxi_run, events=events)
+
+        if not self._armed and not is_teleport and not section_missed:
+            # While unlicensed, only paid NurbTaxi exam runs count; once licensed, free PB & taxi laps track automatically.
+            # Laps in an active rental are tracked too, unlicensed ones only for the rental's lap count.
+            can_track = bool(is_taxi_run or lic_unlocked or self._exam_session_active or is_rental_run)
             # Arm at Antoniusbuche / Bridge (gate 0) or fallback Tiergarten (gate 1) when heading SW
             for start_idx in (0, 1) if can_track else ():
                 _, gx, gz, dx, dz, rad = BTG_GATES[start_idx]
@@ -1199,6 +1230,7 @@ class NordschleifeLapTracker:
                         self._car_model = car_model
                         self._is_taxi_lap = bool(is_taxi_run)
                         self._is_exam_lap = bool(starting_exam)
+                        self._is_rental_lap = not (is_taxi_run or lic_unlocked or starting_exam)
                         self._awaiting_consecutive = False
                         self._exam_exit_dwell_sec = 0.0
                         self._last_invalid_reason = ""
@@ -1269,7 +1301,8 @@ class NordschleifeLapTracker:
                         lap_sec = round(self._elapsed_sec, 2)
                         was_taxi = self._is_taxi_lap or is_taxi_run
                         was_exam = self._is_exam_lap
-                        rec = self.db.record_nordschleife_lap(
+                        rental_only = self._is_rental_lap and not was_taxi
+                        rec = None if rental_only else self.db.record_nordschleife_lap(
                             lap_time_sec=lap_sec,
                             damage_taken=self._damage_taken,
                             max_damage=self._max_damage,
@@ -1280,7 +1313,7 @@ class NordschleifeLapTracker:
                         )
                         new_lic = self._refresh_license()
                         just_unlocked = (not prev_lic["unlocked"]) and new_lic["unlocked"]
-                        is_pb = prev_best is None or lap_sec < float(prev_best)
+                        is_pb = not rental_only and (prev_best is None or lap_sec < float(prev_best))
                         self._clear_attempt()
                         if was_exam:
                             self._exam_lap_paid = False
@@ -1301,6 +1334,9 @@ class NordschleifeLapTracker:
                         elif was_exam:
                             title = f"Exam Lap {new_lic['valid_laps']}/{self.required_laps} · {fmt}"
                             msg = f"Keep going for next lap (-€{EXAM_LAP_FEE_EUR:.0f}) or park at Devil's Diner to exit."
+                        elif rental_only:
+                            title = f"Lap Complete · {fmt}"
+                            msg = "Rental lap · no personal best without NurbTaxi license"
                         else:
                             msg = f"New PB · {new_lic['valid_laps']} clean laps" if is_pb else f"Clean lap #{new_lic['valid_laps']}"
                             title = f"Lap Complete · {fmt}"
@@ -1309,6 +1345,7 @@ class NordschleifeLapTracker:
                                 "kind": "lap_completed",
                                 "is_taxi": was_taxi,
                                 "is_exam": was_exam,
+                                "is_rental_only": rental_only,
                                 "lap_time_sec": lap_sec,
                                 "lap_formatted": fmt,
                                 "just_unlocked": just_unlocked,
