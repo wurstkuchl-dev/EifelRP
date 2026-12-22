@@ -7637,9 +7637,9 @@ function renderCareerResetModal() {
     btn.disabled = false;
   } else {
     kicker.textContent = "STEP 2 OF 2 · FINAL CONFIRMATION";
-    title.textContent = "This Cannot Be Undone";
+    title.textContent = "Reset Career Now?";
     note.textContent =
-      "Confirm permanent wipe of your current EifelRP career save. You will pick a new free Tier 1 starter car in Garage afterward.";
+      "Your save is backed up to data/backups first. Then you start over and pick a free Tier 1 starter car in Garage.";
     btn.textContent = state.careerResetBusy ? "Resetting…" : "Wipe Career";
     btn.classList.add("final");
     btn.disabled = state.careerResetBusy;
@@ -7718,7 +7718,9 @@ document.getElementById("crm-confirm-btn").addEventListener("click", async () =>
     } catch (err) {
       state.careerResetBusy = false;
       renderCareerResetModal();
-      showNotif("Reset Failed", err.message, "!", 3200, "warn");
+      // the dialog stays open with the reason until the player closes it
+      document.getElementById("crm-title").textContent = "Reset Failed";
+      document.getElementById("crm-note").textContent = err.message;
     }
   }
 });

@@ -23,6 +23,7 @@ data/pois_demo.json
 data/extras.json
 data/eifel_vectors.json
 data/update/
+data/backups/
 !data/.gitkeep
 
 # OS / Editor

@@ -1167,9 +1167,9 @@
       "Dein Konto geht zurück auf €5,000. Umsätze, Strafzettel, Punkte, Aufträge und deine Autos werden gelöscht. Orte, Handy-Einstellungen und gespeicherte Index-Werte bleiben.",
     "This resets your balance to €5,000 and clears ledger activity, speeding tickets & points, active/past contracts, and owned garage cars. Your POIs, phone settings, and saved ACE PI ratings stay untouched.":
       "Dein Konto geht zurück auf €5,000. Umsätze, Strafzettel, Punkte, Aufträge und deine Autos werden gelöscht. Orte, Handy-Einstellungen und gespeicherte Index-Werte bleiben.",
-    "This Cannot Be Undone": "Das lässt sich nicht rückgängig machen",
-    "Confirm permanent wipe of your current EifelRP career save. You will pick a new free Tier 1 starter car in Garage afterward.":
-      "Dein EifelRP-Spielstand wird endgültig gelöscht. Danach wählst du in der Garage ein neues kostenloses Startauto.",
+    "Reset Career Now?": "Karriere jetzt zurücksetzen?",
+    "Your save is backed up to data/backups first. Then you start over and pick a free Tier 1 starter car in Garage.":
+      "Vorher wird dein Spielstand in data/backups gesichert. Danach fängst du neu an und wählst in der Garage ein kostenloses Startauto.",
     "Resetting…": "Wird zurückgesetzt…",
     "Wipe Career": "Karriere löschen",
     "Career Reset": "Karriere zurückgesetzt",
@@ -1403,6 +1403,40 @@
     "Restore any missing preset AC EVO Eifel POIs & starter speed cameras": "Fehlende vorgegebene Orte und Blitzer laden",
     "Save exact AC EVO index rating": "Genauen Index aus dem Spiel speichern",
     "Verified AC EVO index": "Geprüfter Index aus dem Spiel",
+
+    // --- Diagnose und Sicherungen (backend/diagnose.py, backend/backups.py, diagnose.html) ---
+    "Diagnostics": "Diagnose",
+    "EifelRP Diagnostics": "EifelRP Diagnose",
+    "No answer from EifelRP for": "Keine Antwort von EifelRP seit",
+    "Last tick": "Letzter Takt vor",
+    "Game": "Spiel",
+    "Connected": "Verbunden",
+    "Not connected": "Nicht verbunden",
+    "Last error": "Letzter Fehler",
+    "From an earlier run": "Aus einem früheren Start",
+    "Connected devices": "Verbundene Geräte",
+    "Phone view": "Handy-Ansicht",
+    "Browser": "Browser",
+    "This PC": "Dieser PC",
+    "Database schema": "Datenbank-Schema",
+    "Database size": "Größe der Datenbank",
+    "Backups of this save": "Sicherungen dieses Spielstands",
+    "Running for": "Läuft seit",
+    "Copy error report": "Fehlerbericht kopieren",
+    "Error report": "Fehlerbericht",
+    "Error report copied.": "Fehlerbericht kopiert.",
+    "No errors recorded so far.": "Bisher wurde kein Fehler aufgezeichnet.",
+    "Could not copy. Mark the text below and copy it yourself.": "Kopieren nicht möglich. Markiere den Text unten und kopiere ihn selbst.",
+    "Could not load the error report.": "Der Fehlerbericht konnte nicht geladen werden.",
+    "Could not back up the save, nothing was reset. The disk is full.":
+      "Der Spielstand konnte nicht gesichert werden, es wurde nichts zurückgesetzt. Die Festplatte ist voll.",
+    "Could not back up the save, nothing was reset. EifelRP cannot write to data/backups.":
+      "Der Spielstand konnte nicht gesichert werden, es wurde nichts zurückgesetzt. EifelRP kann nicht nach data/backups schreiben.",
+    "Could not back up the save, nothing was reset. The save file could not be copied.":
+      "Der Spielstand konnte nicht gesichert werden, es wurde nichts zurückgesetzt. Die Spielstand-Datei ließ sich nicht kopieren.",
+    "Read it through before you publish it.": "Vor dem Veröffentlichen durchlesen.",
+    "If EifelRP does not answer at all, only the file data/eifelrp_errors.txt helps.":
+      "Antwortet EifelRP gar nicht, hilft nur die Datei data/eifelrp_errors.txt.",
 
     // --- v0.3.0: Einstellungen, echtes Handy per WLAN-QR (backend/qr.py) ---
     "Hide Phone": "Handy ausblenden",

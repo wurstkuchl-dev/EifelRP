@@ -33,6 +33,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from backend import APP_VERSION
 from backend import career_jobs, console_de, driving_record, extras, nearby, pairing, single_instance
+from backend import backups, diagnose
 console_de.install()
 
 from backend.car_catalog import CAR_BY_ID, match_catalog_car
@@ -152,7 +153,7 @@ class EifelCompanionApp:
             db_path=data_dir / ("eifel_rpg_demo.db" if demo_mode else "eifel_rpg.db"),
             pois_json_path=data_dir / ("pois_demo.json" if demo_mode else "pois.json"),
         )
-        self.db.report_error = self._report_loop_error
+        self.db.report_error = lambda step: self._report_loop_error(step)  # late lookup: diagnose.install wraps the method
         saved_ov = self.db.get_overlay_config()
         if self.host == "127.0.0.1" and bool(saved_ov.get("lan_enabled", False)):
             self.host = "0.0.0.0"
@@ -243,6 +244,7 @@ class EifelCompanionApp:
         career_jobs.install(self)
         nearby.install(self)
         extras.install(self)
+        diagnose.install(self)
 
     def _register_routes(self) -> None:
         self.server.add_route("GET", "/api/health", self._api_health)
@@ -519,6 +521,7 @@ class EifelCompanionApp:
         return 200, {"economy": snapshot}
 
     async def _api_reset_economy(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
+        backups.before_reset(self.db)  # raises: nothing is reset without a copy of the save
         had_offer = self.economy.has_pending_prompt() or self.lap_tracker.has_pending_exam_offer()
         snapshot = self.db.reset_economy()
         self.economy.reset_tracking(clear_cooldowns=True)

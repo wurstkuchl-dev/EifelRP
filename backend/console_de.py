@@ -24,6 +24,9 @@ from backend import extras
 LANG_FILE = Path(__file__).resolve().parent.parent / "frontend" / "js" / "lang_de.js"
 
 LINES: list[tuple[str, str]] = [
+    # Sicherungen (backend/backups.py)
+    ("[Backup] Could not back up the save: {x}", "[Sicherung] Der Spielstand konnte nicht gesichert werden: {x}"),
+    ("[Backup] The save looks damaged, older backups in {x} are kept.", "[Sicherung] Der Spielstand wirkt beschädigt, ältere Sicherungen in {x} bleiben erhalten."),
     # Startblock
     ("  EIFELRP v{x} — Companion Server (DEMO MODE (synthetic Eifel drive))", "  EIFELRP v{x} — Server (DEMO: simulierte Fahrt)"),
     ("  EIFELRP v{x} — Companion Server (LIVE ACE 0.10 (read-only))", "  EIFELRP v{x} — Server (LIVE mit AC EVO 0.10, liest nur mit)"),

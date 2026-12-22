@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EifelRP Diagnostics</title>
+  <script src="/js/pair.js"></script>
+  <script src="/js/lang_de.js"></script>
+  <style>
+    body { margin: 0; padding: 14px; background: #11141a; color: #e7ebf2; font: 14px/1.4 "Segoe UI", system-ui, sans-serif; }
+    main { max-width: 560px; margin: 0 auto; }
+    header { display: flex; align-items: center; gap: 10px; }
+    h1 { font-size: 19px; margin: 6px 0; }
+    a { color: #f4c83a; text-decoration: none; }
+    dl { margin: 10px 0; }
+    .row { display: flex; justify-content: space-between; gap: 12px; padding: 8px 11px; margin-bottom: 6px;
+           background: #1b202a; border: 1px solid #2b3240; border-radius: 10px; }
+    dt { color: #9aa4b5; }
+    dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+    .bad { border-color: #ef4444; background: #36121a; }
+    .banner { padding: 9px 11px; border-radius: 10px; background: #36121a; border: 1px solid #ef4444; }
+    button { width: 100%; padding: 11px; border-radius: 10px; border: 1px solid #f4c83a; background: transparent;
+             color: #f4c83a; font: inherit; cursor: pointer; }
+    textarea { box-sizing: border-box; width: 100%; height: 180px; margin-top: 8px; background: #0b0d12; color: #cbd3e1;
+               border: 1px solid #2b3240; border-radius: 10px; font: 11px/1.35 Consolas, monospace; }
+    .hint { margin: 6px 2px; color: #9aa4b5; font-size: 12px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <a id="back" href="/phone.html" title="Back">‹ <span>Back</span></a>
+      <h1>Diagnostics</h1>
+    </header>
+    <p class="banner" id="offline" hidden><span>No answer from EifelRP for</span> <strong id="offline-age" data-no-i18n></strong></p>
+    <dl>
+      <div class="row" id="row-tick"><dt>Last tick</dt><dd id="tick" data-no-i18n>–</dd></div>
+      <div class="row"><dt>Game</dt><dd id="game">–</dd></div>
+      <div class="row" id="row-error"><dt>Last error</dt><dd id="error">–</dd></div>
+      <div class="row"><dt>Connected devices</dt><dd id="devices">–</dd></div>
+      <div class="row"><dt>Version</dt><dd id="version" data-no-i18n>–</dd></div>
+      <div class="row"><dt>Database schema</dt><dd id="schema" data-no-i18n>–</dd></div>
+      <div class="row"><dt>Database size</dt><dd id="size" data-no-i18n>–</dd></div>
+      <div class="row"><dt>Backups of this save</dt><dd id="backups" data-no-i18n>–</dd></div>
+      <div class="row"><dt>Running for</dt><dd id="uptime" data-no-i18n>–</dd></div>
+    </dl>
+    <button id="copy" type="button">Copy error report</button>
+    <p class="hint">Read it through before you publish it.</p>
+    <p id="copy-state" role="status"></p>
+    <textarea id="report" readonly hidden aria-label="Error report"></textarea>
+    <p class="hint">If EifelRP does not answer at all, only the file data/eifelrp_errors.txt helps.</p>
+  </main>
+  <script>
+  (() => {
+    "use strict";
+    const $ = (id) => document.getElementById(id);
+    // Inside the phone the sheet has its own close button
+    if (new URLSearchParams(location.search).has("embed")) $("back").hidden = true;
+
+    const locale = () => (document.documentElement.lang === "de" ? "de-DE" : "en-US");
+    const num = (v, digits = 0) => v.toLocaleString(locale(), { maximumFractionDigits: digits });
+    // lang_de.js translates whatever is written here, so only changed values are written
+    const set = (el, text) => { if (el.dataset.raw !== text) { el.dataset.raw = text; el.textContent = text; } };
+    const lines = (el, items) => {
+      const key = JSON.stringify(items);
+      if (el.dataset.raw === key) return;
+      el.dataset.raw = key;
+      el.replaceChildren(...items.map(([text, keep]) => {
+        const div = document.createElement("div");
+        if (keep) div.dataset.noI18n = "";
+        div.textContent = text;
+        return div;
+      }));
+    };
+    const duration = (s) => (s < 60 ? `${num(s)} s` : s < 3600 ? `${num(Math.floor(s / 60))} min` : `${num(s / 3600, 1)} h`);
+    const KINDS = { overlay: "Overlay", phone: "Phone view", browser: "Browser" };
+
+    let lastAnswer = Date.now();
+
+    function show(d) {
+      const age = d.tick_age_sec;
+      set($("tick"), age === null ? "–" : `${num(age, 1)} s`);
+      $("row-tick").classList.toggle("bad", age === null || age > 3);
+      set($("game"), d.game_connected ? "Connected" : "Not connected");
+      const e = d.last_error;
+      lines($("error"), e
+        ? [[e.subsystem, true], [e.time, true], [e.message, true], ...(e.this_run ? [] : [["From an earlier run", false]])]
+        : [["None", false]]);
+      $("row-error").classList.toggle("bad", Boolean(e && e.this_run));
+      const devices = [];
+      for (const dev of d.devices) {
+        devices.push([KINDS[dev.kind] || dev.kind, false]);
+        devices.push(dev.local ? ["This PC", false] : [dev.ip, true]);
+      }
+      // kind and place share one line each
+      const key = JSON.stringify(devices);
+      if ($("devices").dataset.raw !== key) {
+        $("devices").dataset.raw = key;
+        const out = [];
+        for (let i = 0; i < devices.length; i += 2) {
+          const div = document.createElement("div");
+          for (const [text, keep] of [devices[i], devices[i + 1]]) {
+            const span = document.createElement("span");
+            if (keep) span.dataset.noI18n = "";
+            span.textContent = text;
+            if (div.childNodes.length) div.append(" · ");
+            div.append(span);
+          }
+          out.push(div);
+        }
+        if (!out.length) out.push(Object.assign(document.createElement("div"), { textContent: "None" }));
+        $("devices").replaceChildren(...out);
+      }
+      set($("version"), `v${d.version}${d.demo_mode ? " (demo)" : ""}`);
+      set($("schema"), d.schema === null ? "–" : String(d.schema));
+      set($("size"), `${num(d.db_bytes / 1024 / 1024, 2)} MB`);
+      set($("backups"), String(d.backups));
+      set($("uptime"), duration(d.uptime_sec));
+    }
+
+    async function get(path) {
+      const res = await fetch(path, { signal: AbortSignal.timeout(4000) });
+      if (!res.ok) throw new Error(String(res.status));
+      return res.json();
+    }
+
+    async function refresh() {
+      try {
+        show(await get("/api/diagnose"));
+        lastAnswer = Date.now();
+        $("offline").hidden = true;
+      } catch {
+        set($("offline-age"), duration(Math.round((Date.now() - lastAnswer) / 1000)));
+        $("offline").hidden = false;
+        $("row-tick").classList.add("bad");
+      }
+      setTimeout(refresh, 1000);
+    }
+
+    async function copy(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // no clipboard API over plain http on a real phone
+        $("report").select();
+        return document.execCommand("copy");
+      }
+    }
+
+    $("copy").addEventListener("click", async () => {
+      const state = $("copy-state");
+      try {
+        const d = await get("/api/diagnose/report");
+        $("report").hidden = !d.errors;
+        if (!d.errors) {
+          state.textContent = "No errors recorded so far.";
+          return;
+        }
+        $("report").value = d.report;
+        state.textContent = (await copy(d.report))
+          ? "Error report copied."
+          : "Could not copy. Mark the text below and copy it yourself.";
+      } catch {
+        state.textContent = "Could not load the error report.";
+      }
+    });
+
+    refresh();
+  })();
+  </script>
+</body>
+</html>
