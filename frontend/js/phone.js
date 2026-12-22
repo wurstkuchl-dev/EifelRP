@@ -4391,15 +4391,37 @@ function renderContractLive() {
 
 const tourExtra = (st) => (Number(st.extra_pct || 0) > 0 ? ` (+${st.extra_pct}%)` : "");
 
+/** Pay of a running tour with the current car, as the server would book it. `mult` is 1 if the stops differ. */
+function tourPay(active, live) {
+  // Right after a delivery the live values may still belong to the stop before
+  const cl = live && live.job_type === active.job_type && live.current_stop_idx === active.stop_idx ? live : null;
+  const stops = active.stops || [];
+  const mult = Number(cl?.pay_mult ?? active.payout_mult ?? 1);
+  const pays = stops.map((st, i) => Number(cl?.stop_pay_eur?.[i] ?? st.pay_eur ?? 0));
+  return {
+    cl,
+    pays,
+    base: pays.reduce((a, b) => a + b, 0),
+    clean: Number(cl?.clean_bonus_eur ?? active.clean_bonus_eur ?? 0),
+    time: Number(cl?.time_bonus_eur ?? active.time_bonus_eur ?? 0),
+    mult: stops.every((st) => !st.paid || st.mult === mult) ? mult : 1,
+  };
+}
+
 /** Running tour: progress, what the next delivery pays and its own deadline. */
 function renderTourLive(active, live) {
-  // Right after a delivery the live values may still belong to the stop before
-  const cl = live && live.current_stop_idx === active.stop_idx ? live : null;
+  const now = tourPay(active, live);
+  const cl = now.cl;
   const stops = active.stops || [];
   const idx = Number(active.stop_idx || 0);
   const n = stops.length - 1;
   const next = stops[Math.max(1, idx)] || {};
   document.getElementById("ja-stage").textContent = idx < 1 ? "STEP 1 · PICK UP" : `STOP ${idx} OF ${n}`;
+  const payEl = document.getElementById("ja-pay");
+  payEl.textContent = formatEur(now.base, 0) + (now.mult > 1 ? ` (incl. ${now.mult}×)` : "");
+  if (cl ? cl.clean : active.clean !== false) {
+    document.getElementById("ja-clean-chip").textContent = `Clean +${formatEur(now.clean, 0)}`;
+  }
 
   document.getElementById("ja-tour-stops").replaceChildren(
     ...stops.map((st, i) => {
@@ -4412,7 +4434,7 @@ function renderTourLive(active, live) {
       if (i > 0) {
         const pay = document.createElement("span");
         pay.className = "tour-pay";
-        pay.textContent = formatEur(st.pay_eur, 0);
+        pay.textContent = formatEur(now.pays[i], 0);
         row.append(pay);
       }
       return row;
@@ -4436,14 +4458,14 @@ function renderTourLive(active, live) {
   } else if (idx < 1) {
     addRow("Time for this delivery", formatClockSec(next.target_sec || 0));
   }
-  addRow("Next delivery pays", `${formatEur(next.pay_eur, 0)}${tourExtra(next)}`, "good");
+  addRow("Next delivery pays", `${formatEur(now.pays[Math.max(1, idx)], 0)}${tourExtra(next)}`, "good");
   if (Number(active.paid_eur || 0) > 0) addRow("Already paid", formatEur(active.paid_eur, 0));
   document.getElementById("ja-tour-live").replaceChildren(...rows);
 
   const timeEl = document.getElementById("ja-time-chip");
   if (timeEl) {
     const inTime = cl ? Boolean(cl.on_time) : active.on_time !== false;
-    timeEl.textContent = inTime ? `Time bonus +${formatEur(active.time_bonus_eur, 0)}` : "Time bonus lost";
+    timeEl.textContent = inTime ? `Time bonus +${formatEur(now.time, 0)}` : "Time bonus lost";
     timeEl.classList.toggle("lost", !inTime);
     timeEl.classList.remove("hidden");
   }
@@ -4531,7 +4553,7 @@ function renderContracts() {
       sub.className = "tx-sub";
       const flags = [`${Number(h.distance_km).toFixed(1)} km`];
       if (h.clean) flags.push("clean");
-      if (h.on_time) flags.push("express");
+      if (h.on_time) flags.push(String(h.tier).startsWith("chain") ? "on time" : "express");
       sub.replaceChildren(noI18n(h.dropoff_name), ` · ${flags.join(" · ")}`);
       body.append(title, sub);
       const amt = document.createElement("div");
@@ -7953,8 +7975,8 @@ function cancelConfirmText() {
   const parts = ["Confirm? Streak lost"];
   if (active.job_type === "passenger") parts.push("1.0★ rating");
   if (isTourType(active.job_type)) {
-    const open = (active.stops || []).slice(Math.max(1, Number(active.stop_idx || 0)));
-    const sum = open.reduce((s, st) => s + Number(st.pay_eur || 0), 0);
+    const open = tourPay(active, state.contractLive).pays.slice(Math.max(1, Number(active.stop_idx || 0)));
+    const sum = open.reduce((a, b) => a + b, 0);
     parts.push(`${open.length} open: ${formatEur(sum, 0)} lost`, "no tour bonus");
   }
   if (active.job_type === "transfer" && Number(cl?.damage_taken ?? active.damage_taken ?? 0) > 0) {

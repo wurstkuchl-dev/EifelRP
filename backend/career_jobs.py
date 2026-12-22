@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import math
 import random
+import threading
 import time
 import uuid
 from typing import Any
@@ -141,6 +142,7 @@ TOUR_CLEAN_PCT, TOUR_TIME_PCT = 20, 15  # of the pay of all deliveries, like cou
 TOUR_LEG_MIN_M, TOUR_LEG_MAX_M = 1000.0, 5000.0
 TOUR_APART_M = 500.0  # straight line between any two stops
 TOUR_MAX_DETOUR = 1.5  # way driven so far compared to the direct road from the pickup
+TOUR_MAX_ROUTES = 150  # road routes tried for one offer
 TOUR_BUFFER_SEC = 20.0  # per delivery, on top of the express pace: setting off and stopping
 TOUR_PART_TIER = "chain:part"  # history entry of a delivery that does not end the tour, not a job of its own
 
@@ -230,6 +232,8 @@ class CareerJobs:
         self.garage = app.garage
         self._rng = rng or random.Random()
         self._tour_rng = random.Random()  # own source: rolling a tour leaves the dice of the special jobs alone
+        # Offers are built in worker threads: held while the list is replaced, never while saving or building
+        self._offers_lock = threading.Lock()
         self.offers: list[dict[str, Any]] = self._load_offers()
         self._refresh_rem_sec = self._load_refresh_rem()
         self._last_cd_persist_ts = 0.0
@@ -306,6 +310,7 @@ class CareerJobs:
 
     def _reset_runtime(self) -> None:
         self._dwell_since: float | None = None
+        self._tour_mult: float | None = None  # car tier multiplier a delivery would be paid with right now
         self._last_model: str | None = None
         self._last_ts: float | None = None
         self._last_damage: float | None = None
@@ -579,30 +584,40 @@ class CareerJobs:
 
     def _tour_route(self, pois: list[dict[str, Any]], n: int) -> tuple[list[dict[str, Any]], list[float]] | None:
         """Pickup and n deliveries that lead onwards: no stop is far back towards an earlier one."""
-        starts = list(pois)
-        self._tour_rng.shuffle(starts)
-        for start in starts[:16]:
-            route, legs = [start], []
-            cands = [p for p in pois if p is not start]
-            self._tour_rng.shuffle(cands)
-            for cand in cands:
-                if len(route) == n + 1:
-                    break
-                x, z = float(cand["x"]), float(cand["z"])
-                gaps = [math.hypot(x - float(p["x"]), z - float(p["z"])) for p in route]
-                if min(gaps) < TOUR_APART_M or gaps[-1] > TOUR_LEG_MAX_M:
-                    continue
-                leg = self._road(float(route[-1]["x"]), float(route[-1]["z"]), x, z)
-                if leg is None or not (TOUR_LEG_MIN_M <= leg[0] <= TOUR_LEG_MAX_M):
-                    continue
-                if legs:
-                    direct = self._road(float(start["x"]), float(start["z"]), x, z)
-                    if direct is None or sum(legs) + leg[0] > TOUR_MAX_DETOUR * direct[0]:
-                        continue
-                route.append(cand)
-                legs.append(leg[0])
+        roads: dict[tuple[int, int], float | None] = {}
+
+        def road_m(a: dict[str, Any], b: dict[str, Any]) -> float | None:
+            key = (id(a), id(b))
+            if key not in roads:
+                r = self._road(float(a["x"]), float(a["z"]), float(b["x"]), float(b["z"]))
+                roads[key] = r[0] if r is not None else None
+            return roads[key]
+
+        def extend(route: list[dict[str, Any]], legs: list[float]) -> tuple[list[dict[str, Any]], list[float]] | None:
             if len(route) == n + 1:
                 return route, legs
+            for cand in self._tour_rng.sample(pois, len(pois)):
+                if len(roads) >= TOUR_MAX_ROUTES:
+                    return None
+                gaps = [math.hypot(float(cand["x"]) - float(p["x"]), float(cand["z"]) - float(p["z"])) for p in route]
+                if min(gaps) < TOUR_APART_M or gaps[-1] > TOUR_LEG_MAX_M:
+                    continue
+                leg = road_m(route[-1], cand)
+                if leg is None or not (TOUR_LEG_MIN_M <= leg <= TOUR_LEG_MAX_M):
+                    continue
+                if legs:
+                    direct = road_m(route[0], cand)
+                    if direct is None or sum(legs) + leg > TOUR_MAX_DETOUR * direct:
+                        continue
+                found = extend(route + [cand], legs + [leg])
+                if found is not None:
+                    return found
+            return None
+
+        for start in self._tour_rng.sample(pois, len(pois)):
+            found = extend([start], [])
+            if found is not None or len(roads) >= TOUR_MAX_ROUTES:
+                return found
         return None
 
     def _make_chain(self, pois: list[dict[str, Any]], pos: tuple[float, float] | None) -> dict[str, Any] | None:
@@ -659,16 +674,26 @@ class CareerJobs:
         """Offers of the Special Jobs app."""
         return [o for o in self.offers if o["job_type"] != "chain"]
 
+    def _on_tour(self) -> bool:
+        """While a tour is running there is no other one on the board, its offer may still come back."""
+        return (self.contracts.active or {}).get("job_type") == "chain"
+
     def ensure_tour(self, pois: list[dict[str, Any]], telemetry: dict[str, Any] | None = None) -> None:
-        if (self.contracts.active or {}).get("job_type") != "chain":
+        if not self._on_tour():
             self.replace_one("chain", pois, telemetry)
 
     def reroll_tour(self, pois: list[dict[str, Any]], telemetry: dict[str, Any] | None = None) -> None:
         """New tour together with the new courier offers. Without a route the old one stays."""
+        if self._on_tour():
+            return
         o = self._build("chain", self._eligible(pois), self._car_pos(telemetry))
-        if o is not None:
+        if o is None:
+            return
+        with self._offers_lock:
+            if self._on_tour():  # accepted while building
+                return
             self.offers = self.special_offers() + [o]
-            self._save_offers()
+        self._save_offers()
 
     def generate(
         self, pois: list[dict[str, Any]], telemetry: dict[str, Any] | None = None, *, keep_tour: bool = False
@@ -680,12 +705,19 @@ class CareerJobs:
             return []
         pos = self._car_pos(telemetry)
         offers = []
-        kept = self.tours() if keep_tour else []
         for jt in CAREER_TYPES:
-            o = kept[0] if jt == "chain" and kept else self._build(jt, eligible, pos)
+            if jt == "chain" and (self._on_tour() or (keep_tour and self.tours())):
+                continue
+            o = self._build(jt, eligible, pos)
             if o is not None:
                 offers.append(o)
-        self.offers = offers
+        with self._offers_lock:
+            # The tour of the board as it is now: it may have been accepted while the others were built
+            if self._on_tour():
+                offers = [o for o in offers if o["job_type"] != "chain"]
+            elif keep_tour and self.tours():
+                offers = [o for o in offers if o["job_type"] != "chain"] + self.tours()
+            self.offers = offers
         self._save_offers()
         return list(self.offers)
 
@@ -704,9 +736,13 @@ class CareerJobs:
         if job_type not in CAREER_TYPES or any(o["job_type"] == job_type for o in self.offers):
             return
         o = self._build(job_type, self._eligible(pois), self._car_pos(telemetry))
-        if o is not None and not any(x["job_type"] == job_type for x in self.offers):
-            self.offers = sorted(self.offers + [o], key=lambda x: CAREER_TYPES.index(x["job_type"]))  # one assignment
-            self._save_offers()
+        if o is None:
+            return
+        with self._offers_lock:
+            if any(x["job_type"] == job_type for x in self.offers) or (job_type == "chain" and self._on_tour()):
+                return
+            self.offers = sorted(self.offers + [o], key=lambda x: CAREER_TYPES.index(x["job_type"]))
+        self._save_offers()
 
     def find(self, offer_id: str) -> dict[str, Any] | None:
         oid = str(offer_id or "").strip()
@@ -795,12 +831,13 @@ class CareerJobs:
         if offer["job_type"] == "test_run":
             active["tasks"] = [dict(t, score=None, done=False) for t in offer["tasks"]]
             active["leg_acc"] = {"ok": 0.0, "total": 0.0, "dist": 0.0, "time": 0.0}
-        c.active = active
+        with self._offers_lock:
+            c.active = active
+            self.offers = [o for o in self.offers if o["id"] != offer["id"]]
         c.latest_live = None
         self._reset_runtime()
         self._last_persist_ts = time.monotonic()
         self.db.set_active_contract(active)
-        self.offers = [o for o in self.offers if o["id"] != offer["id"]]
         self._save_offers()
         return dict(active)
 
@@ -976,6 +1013,8 @@ class CareerJobs:
         events: list[dict[str, Any]] = []
 
         ok, reason = self.vehicle_state(active, telemetry, vehicle_allowed)
+        if jt == "chain":  # in a car that is not allowed nothing is paid, so show the accepted value
+            self._tour_mult = self._delivery_mult(active, telemetry) if ok else None
         if not ok and jt != "rescue":  # a rescue keeps its deadline and damage count in any car
             self._dwell_since = None
             self._last_ts = None
@@ -1131,7 +1170,15 @@ class CareerJobs:
             live["on_time"] = bool(active.get("on_time")) and (left is None or left >= 0)
             live["delivery"] = idx  # 0 = still to be loaded
             live["deliveries"] = len(active["stops"]) - 1
-            live["next_pay_eur"] = nxt["pay_eur"]
+            # What would be paid in the current car. Deliveries already made keep their amount.
+            mult = self._tour_mult or float(active.get("payout_mult") or 1.0)
+            offer = active["_offer_backup"]
+            pays = [s["pay_eur"] if s.get("paid") else _scale10(s["list_eur"], mult) for s in active["stops"][1:]]
+            live["pay_mult"] = round(mult, 2)
+            live["stop_pay_eur"] = [0.0] + pays
+            live["clean_bonus_eur"] = _scale10(offer["clean_bonus_eur"], mult)
+            live["time_bonus_eur"] = _scale10(offer["time_bonus_eur"], mult)
+            live["next_pay_eur"] = live["stop_pay_eur"][max(1, idx)]
             live["next_extra_pct"] = nxt["extra_pct"]
             live["paid_eur"] = active["paid_eur"]
         if jt == "group" or (jt == "rescue" and active.get("tow")):
@@ -1236,6 +1283,10 @@ class CareerJobs:
         self.contracts.latest_live = live
         return events, dict(live)
 
+    def _delivery_mult(self, active: dict[str, Any], telemetry: dict[str, Any]) -> float:
+        """The lower car tier multiplier of accepting and now."""
+        return max(1.0, min(float(active.get("payout_mult") or 1.0), self.current_payout_mult(telemetry)))
+
     def _deliver(
         self, events: list, active: dict[str, Any], telemetry: dict[str, Any], ts: float
     ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
@@ -1243,8 +1294,7 @@ class CareerJobs:
         no = int(active["stop_idx"])
         n = len(active["stops"]) - 1
         last = no >= n
-        accepted = float(active.get("payout_mult") or 1.0)
-        mult = max(1.0, min(accepted, self.current_payout_mult(telemetry)))
+        mult = self._delivery_mult(active, telemetry)
         # Everything goes into a copy: if saving fails, the job stays as it was and the next tick tries again.
         nxt = json.loads(json.dumps(active))
         stop = nxt["stops"][no]
@@ -1333,6 +1383,7 @@ class CareerJobs:
                 nxt["on_time"] = bool(active.get("on_time")) and rec["on_time"]
                 stop["pay_eur"] = rec["total_eur"]
                 stop["paid"] = True
+                stop["mult"] = round(mult, 2)
                 nxt["paid_eur"] = round(float(active["paid_eur"]) + rec["total_eur"], 2)
                 nxt["base_eur"] = sum(s["pay_eur"] for s in nxt["stops"][1:])
                 nxt["max_eur"] = nxt["base_eur"] + nxt["clean_bonus_eur"] + nxt["time_bonus_eur"]
