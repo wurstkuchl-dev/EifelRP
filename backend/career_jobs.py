@@ -26,17 +26,20 @@ import time
 import uuid
 from typing import Any
 
-from backend.car_catalog import CAR_BY_ID, CAR_CATALOG, SINGLE_SEATER_IDS, match_catalog_car, normalize_car_name
+from backend.car_catalog import CAR_BY_ID, CAR_CATALOG, CAR_TIERS, SINGLE_SEATER_IDS, match_catalog_car, normalize_car_name
 from backend.contracts import (
     CLEAN_DAMAGE_LIMIT,
     CLEAN_STREAK_MAX,
     CLEAN_STREAK_STEP_PCT,
+    RIDE_REFRESH_COOLDOWN_SEC,
     STOP_MAX_SPEED_KMH,
     STOP_MIN_RADIUS_M,
     _extract_damage,
     _extract_horiz_g,
     _poi_stop,
     _round10,
+    cap_payout_mult,
+    format_cooldown_mmss,
     satisfaction_to_stars,
 )
 from backend.rentals import compute_deductible, compute_rental_quote
@@ -45,6 +48,8 @@ from backend.telemetry import is_eifel_free_roam
 CAREER_TYPES = ("rescue", "test_run", "transfer", "group")
 OFFER_COUNT = 4
 OFFERS_META_KEY = "career_offers"
+REFRESH_META_KEY = "career_refresh_state"
+REFRESH_COOLDOWN_SEC = RIDE_REFRESH_COOLDOWN_SEC
 TRIAL_META_KEY = "trial_drive"
 
 TITLES = {
@@ -198,6 +203,9 @@ class CareerJobs:
         self.garage = app.garage
         self._rng = rng or random.Random()
         self.offers: list[dict[str, Any]] = self._load_offers()
+        self._refresh_rem_sec = self._load_refresh_rem()
+        self._last_cd_persist_ts = 0.0
+        self.handed_back: tuple[str, str] | None = None  # transfer or test drive car you may still sit in
         self._reset_runtime()
 
     # ------------------------------------------------------------------ storage
@@ -218,8 +226,36 @@ class CareerJobs:
         )
         self.db._conn.commit()
 
+    def _load_refresh_rem(self) -> float:
+        row = self.db._conn.execute("SELECT value FROM meta WHERE key = ?", (REFRESH_META_KEY,)).fetchone()
+        try:
+            return max(0.0, float(row["value"])) if row else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    def set_refresh_rem(self, rem_sec: float) -> None:
+        self._refresh_rem_sec = max(0.0, float(rem_sec))
+        self.db._conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (REFRESH_META_KEY, str(round(self._refresh_rem_sec, 2)))
+        )
+        self.db._conn.commit()
+
+    @property
+    def refresh_remaining_sec(self) -> int:
+        return max(0, int(math.ceil(self._refresh_rem_sec)))
+
+    def advance_cooldown(self, adv_sec: float, ts: float) -> None:
+        """Called by ContractEngine.advance_game_clock with the in-game seconds that passed."""
+        if self._refresh_rem_sec <= 0.0:
+            return
+        self._refresh_rem_sec = max(0.0, self._refresh_rem_sec - adv_sec)
+        if self._refresh_rem_sec <= 0.0 or ts - self._last_cd_persist_ts >= 10.0:
+            self._last_cd_persist_ts = ts
+            self.set_refresh_rem(self._refresh_rem_sec)
+
     def _reset_runtime(self) -> None:
         self._dwell_since: float | None = None
+        self._last_model: str | None = None
         self._last_ts: float | None = None
         self._last_damage: float | None = None
         self._dmg_accum = 0.0
@@ -393,11 +429,15 @@ class CareerJobs:
         return None
 
     def _make_transfer(self, pois: list[dict[str, Any]], pos: tuple[float, float] | None) -> dict[str, Any] | None:
-        owned = {str(c.get("catalog_id")) for c in self.db.list_garage_cars()} if hasattr(self.db, "list_garage_cars") else set()
-        cars = [
+        garage = self.db.list_garage_cars() if hasattr(self.db, "list_garage_cars") else []
+        owned = {str(c.get("catalog_id")) for c in garage}
+        # Customers trust you with one tier above your best own car at most.
+        best = max((CAR_TIERS.get(str(c.get("tier")), CAR_TIERS["starter"])["rank"] for c in garage), default=1)
+        fitting = [  # road cars only
             c for c in CAR_CATALOG
-            if c["tier"] != "starter" and seats_for(c["id"]) >= 2 and c["id"] not in owned
-        ] or [c for c in CAR_CATALOG if c["tier"] != "starter" and seats_for(c["id"]) >= 2]  # road cars only
+            if c["tier"] != "starter" and c["tier_rank"] <= best + 1 and seats_for(c["id"]) >= 2
+        ]
+        cars = [c for c in fitting if c["id"] not in owned] or fitting
         car = self._rng.choice(cars)
         sources = [p for p in pois if p.get("category") in ("garage", "delivery")] or list(pois)
         pairs = [(a, b) for a in sources for b in pois if a is not b]
@@ -515,6 +555,15 @@ class CareerJobs:
         self.offers = offers
         self._save_offers()
         return list(self.offers)
+
+    def refresh(self, pois: list[dict[str, Any]], telemetry: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Manual re-roll, guarded by the same in-game cooldown as passenger rides."""
+        if self._refresh_rem_sec > 0.5 and self.offers:
+            raise ValueError(f"New special jobs available in {format_cooldown_mmss(self._refresh_rem_sec)} in-game.")
+        fresh = self.generate(pois, telemetry)
+        if fresh:
+            self.set_refresh_rem(REFRESH_COOLDOWN_SEC)
+        return fresh
 
     def replace_one(self, job_type: str, pois: list[dict[str, Any]], telemetry: dict[str, Any] | None = None) -> None:
         """Refill the slot of a finished job type, keep the other offers."""
@@ -728,7 +777,7 @@ class CareerJobs:
             return int(round(max(0.0, min(1.0, frac)) * 100))
         total = float(acc.get("total", 0.0))
         if total < 5.0:
-            return 100
+            return 0  # hardly any measured driving is no proof
         return int(round(100.0 * float(acc.get("ok", 0.0)) / total))
 
     def update(
@@ -762,7 +811,7 @@ class CareerJobs:
         events: list[dict[str, Any]] = []
 
         ok, reason = self.vehicle_state(active, telemetry, vehicle_allowed)
-        if not ok:
+        if not ok and jt != "rescue":  # a rescue keeps its deadline and damage count in any car
             self._dwell_since = None
             self._last_ts = None
             self._last_damage = None  # another car: start damage counting fresh when back
@@ -777,6 +826,11 @@ class CareerJobs:
         started = idx > 0 or jt == "rescue"  # a rescue is timed from accepting
         if started:
             active["elapsed_sec"] = float(active.get("elapsed_sec", 0.0)) + dt
+
+        model = _model(telemetry)
+        if model != self._last_model:
+            self._last_model = model
+            self._last_damage = None  # another car brings its own old damage
 
         # Damage counts once the job is under way (for rescue: only while helping or towing).
         # Rescue counts from accepting (the drive there is the job), the others once under way.
@@ -795,6 +849,15 @@ class CareerJobs:
                     self._emit_feedback(events, active, ts, "Whoa — watch the barrier!", "😟", force=True)
         if physics_ok:
             self._last_damage = damage
+
+        if not ok:
+            self._dwell_since = None
+            if ts - self._last_persist_ts >= 5.0:
+                self._last_persist_ts = ts
+                self.db.set_active_contract(active)
+            live = self._live(active, stop, dist, stop_r, 0.0, ts, locked=True, lock_reason=reason)
+            c.latest_live = live
+            return events, dict(live)
 
         # Hard limits
         if jt == "transfer" and float(active.get("damage_taken", 0.0)) >= TRANSFER_MAX_DAMAGE:
@@ -997,6 +1060,7 @@ class CareerJobs:
 
     def _fail(self, events: list, active: dict[str, Any], title: str, message: str) -> tuple[list[dict[str, Any]], None]:
         c = self.contracts
+        self.hand_back(active)
         c.active = None
         c.latest_live = None
         self._reset_runtime()
@@ -1018,6 +1082,8 @@ class CareerJobs:
 
     def _complete(self, events: list, active: dict[str, Any], telemetry: dict[str, Any]) -> tuple[list[dict[str, Any]], None]:
         jt = active["job_type"]
+        cap_payout_mult(active, self.current_payout_mult(telemetry))
+        self.hand_back(active)
         base = float(active["base_eur"])
         dmg = float(active.get("damage_taken", 0.0))
         tickets = int(active.get("tickets_hit", 0))
@@ -1036,8 +1102,8 @@ class CareerJobs:
             if active.get("tow"):
                 sat = float(active.get("satisfaction", 100.0))
                 stars = satisfaction_to_stars(sat)
+                bonus = _round10(float(active["clean_bonus_eur"]) * sat / 100.0) if clean else 0.0
                 clean = clean and sat >= 80.0
-                bonus = _round10(float(active["clean_bonus_eur"]) * sat / 100.0)
                 tags.append(f"{stars:.1f}★")
             else:
                 bonus = float(active["clean_bonus_eur"]) if clean else 0.0
@@ -1051,7 +1117,7 @@ class CareerJobs:
             scores = [int(t.get("score") or 0) for t in active.get("tasks") or []]
             avg = sum(scores) / len(scores) if scores else 0.0
             bonus = _round10(float(active["clean_bonus_eur"]) * avg / 100.0)
-            clean = dmg < CLEAN_DAMAGE_LIMIT
+            clean = dmg < CLEAN_DAMAGE_LIMIT and tickets == 0
             tags.append(f"{int(round(avg))} points")
             title_word = "Test Run"
             cargo = f"{active.get('client', 'Test')} · {int(round(avg))} points"
@@ -1149,6 +1215,37 @@ class CareerJobs:
             active["stars"] = satisfaction_to_stars(sat)
             active["mood_text"] = "Really? A speeding ticket…"
             self.db.set_active_contract(active)
+
+    def current_payout_mult(self, telemetry: dict[str, Any]) -> float:
+        return float(self.garage.resolve_model(_model(telemetry)).get("payout_mult") or 1.0)
+
+    def charge_cancelled_transfer(self, active: dict[str, Any], telemetry: dict[str, Any] | None) -> float:
+        """Cancelled with the customer's car: no pay, but the damage costs the usual 3 % of base pay per point."""
+        fee = self._transfer_pay(active)[2]
+        if fee > 0:
+            self.db.record_transaction(
+                kind="transfer_damage",
+                amount=-fee,
+                title=f"Transfer · {active.get('car_name')}",
+                detail=f"Damage ({int(round(float(active.get('damage_taken', 0.0))))} pts)",
+                car_model=str(active.get("car_name") or ""),
+                game_clock=_clock(telemetry),
+            )
+        return fee
+
+    def hand_back(self, active: dict[str, Any]) -> None:
+        if active.get("job_type") == "transfer":
+            self.handed_back = (str(active.get("car_catalog_id") or ""), str(active.get("car_name") or ""))
+
+    def is_handed_back_car(self, raw_model: str) -> bool:
+        """Still sitting in the car of a finished transfer or test drive. Ends with the first other car."""
+        if self.handed_back is None:
+            return False
+        if raw_model and not _car_matches(raw_model, *self.handed_back):
+            self.handed_back = None
+        elif self.db.get_garage_car_by_catalog(self.handed_back[0]) is not None:
+            self.handed_back = None  # bought: it is yours now
+        return self.handed_back is not None and bool(raw_model)
 
     def is_foreign_car(self, raw_model: str) -> bool:
         """True while driving the customer's car of an active transfer."""
@@ -1308,6 +1405,7 @@ class TrialDrive:
             "reason": reason,
             "price_eur": float(car["price_eur"]),
         }
+        self.app.career.handed_back = (s["catalog_id"], s["car_name"])
         self.state = None
         self._last_ts = None
         self._last_damage = None
@@ -1423,12 +1521,18 @@ def install(app: Any) -> None:
         out = cancel_active()
         if prev is not None and prev.get("job_type") in CAREER_TYPES:
             jobs._reset_runtime()
-            jobs.restore_offer(prev)
+            jobs.hand_back(prev)
+            if not out.get("cancel_failed"):
+                jobs.restore_offer(prev)
+            elif prev["job_type"] == "transfer":
+                out["cancel_fee_eur"] = jobs.charge_cancelled_transfer(prev, app.latest_telemetry)
         return out
 
     def snapshot_any() -> dict[str, Any]:
         snap = get_snapshot()
         snap["career_offers"] = list(jobs.offers)
+        snap["career_refresh_remaining_sec"] = jobs.refresh_remaining_sec
+        snap["career_refresh_cooldown_sec"] = int(REFRESH_COOLDOWN_SEC)
         snap["career_history"] = app.db.list_contract_history(limit=20, kind="career")
         snap["career_stats"] = app.db.get_contract_stats(kind="career")
         return snap
@@ -1451,8 +1555,10 @@ def install(app: Any) -> None:
         reset_all()
         jobs.offers = []
         jobs._save_offers()
+        jobs.set_refresh_rem(0.0)
         jobs._reset_runtime()
         if trial.state is not None:
+            jobs.handed_back = (trial.state["catalog_id"], trial.state["car_name"])
             trial.state = None
             trial._save()
 
@@ -1481,7 +1587,7 @@ def install(app: Any) -> None:
 
         def not_your_car(telemetry: dict[str, Any]) -> bool:
             model = str((telemetry.get("driver") or {}).get("car_model") or "")
-            return jobs.is_foreign_car(model) or trial.is_trial_car(model)
+            return jobs.is_foreign_car(model) or trial.is_trial_car(model) or jobs.is_handed_back_car(model)
 
         economy.repair_exempt = not_your_car
 
@@ -1493,7 +1599,7 @@ def install(app: Any) -> None:
     async def api_career_refresh(_req: Any, _params: dict[str, str]) -> tuple[int, Any]:
         import asyncio
 
-        await asyncio.to_thread(jobs.generate, list(app._cached_pois), dict(app.latest_telemetry))
+        await asyncio.to_thread(jobs.refresh, list(app._cached_pois), dict(app.latest_telemetry))
         return 200, {"contracts": await broadcast_contracts()}
 
     async def career_refill(job_type: str) -> None:
@@ -1550,7 +1656,12 @@ def install(app: Any) -> None:
         await app.server.broadcast_json({"type": "economy_updated", "economy": app.db.get_economy_snapshot()})
         return 200, {"trial": None, "summary": summary}
 
+    last_cooldown = [jobs.refresh_remaining_sec]
+
     async def trial_tick(frame: dict[str, Any], now: float) -> None:
+        if jobs.refresh_remaining_sec != last_cooldown[0]:
+            last_cooldown[0] = jobs.refresh_remaining_sec
+            await app.server.broadcast_json({"type": "career_cooldown", "remaining_sec": last_cooldown[0]})
         msgs = trial.tick(frame, now)
         fee_charged = False
         for m in msgs:

@@ -174,6 +174,7 @@ const state = {
   contracts: {
     offers: [],
     career_offers: [],
+    career_refresh_remaining_sec: 0,
     career_history: [],
     career_stats: { completed: 0, earned: 0, total_km: 0, clean_count: 0 },
     ride_offers: [],
@@ -558,6 +559,7 @@ const TX_ICON_MAP = {
   rental_refund: "↩",
   rental_damage: "🔧",
   rental_fine: "⚠",
+  transfer_damage: "🔧",
 };
 const RE_FUEL_DETAIL = new RegExp("\\+([\\d.]+)\\s*L(?:\\s*\\((\\d+×)\\))?(?:\\s*@\\s*€([\\d.]+)/L)?", "i");
 const RE_REPAIR_DETAIL = new RegExp("-?([\\d.]+)\\s*dmg(?:\\s*\\(([^)]+)\\))?", "i");
@@ -636,6 +638,10 @@ function summarizeTransaction(tx) {
     label = rawTitle.includes("Tow") ? "Rental Tow Recovery" : "Rental Off-Route Fine";
     place = subj || tx.car_model || "";
     kicker = "EIFELRENTALS PENALTY";
+  } else if (kind === "transfer_damage") {
+    label = "Transfer Damage";
+    place = subj || tx.car_model || "";
+    kicker = "DAMAGE CHARGE";
   }
   const subParts = [];
   if (place) subParts.push(place);
@@ -1665,7 +1671,8 @@ function renderRentalsTab(feed, bal) {
       const aKey = `rent:quick:${quick.id}:${lp}`;
       const armed = state.garageArmedKey === aKey;
       const btn = document.createElement("button");
-      btn.className = `rent-pack-btn nav-item${armed ? " armed" : ""}${!canAff ? " unaffordable" : ""}`;
+      btn.className = `rent-pack-btn nav-item${armed ? " armed" : ""}${state.trial || !canAff ? " unaffordable" : ""}`;
+      btn.disabled = Boolean(state.trial);
       btn.innerHTML = armed
         ? `<span>Confirm?</span><strong>${formatEur(fee, 0)}</strong>`
         : `<span>${lp} ${lp === 1 ? "Lap" : "Laps"}</span><strong>${formatEur(fee, 0)}</strong>`;
@@ -1737,7 +1744,8 @@ function renderRentalsTab(feed, bal) {
         const aKey = `rent:${entry.id}:${lp}`;
         const armed = state.garageArmedKey === aKey;
         const btn = document.createElement("button");
-        btn.className = `rent-pack-btn nav-item${armed ? " armed" : ""}${disabled || !canAff ? " unaffordable" : ""}`;
+        btn.className = `rent-pack-btn nav-item${armed ? " armed" : ""}${disabled || state.trial || !canAff ? " unaffordable" : ""}`;
+        btn.disabled = Boolean(state.trial);
         btn.innerHTML = armed
           ? `<span>Confirm?</span><strong>${formatEur(fee, 0)}</strong>`
           : `<span>${lp}L</span><strong>${formatEur(fee, 0)}</strong>`;
@@ -3498,9 +3506,16 @@ function renderJobLockBanner() {
   const activeIsCourier = aType === "courier";
   const activeIsCareer = isCareerType(aType);
 
+  const trialOnly = Boolean(state.trial && !active);
   const setOtherBanner = (bannerId, msgId, btnId, show, msg, screen, btnText) => {
     const b = document.getElementById(bannerId);
     if (!b) return;
+    if (trialOnly) {
+      show = true;
+      msg = "Test drive running";
+      screen = "garage";
+      btnText = "Garage ›";
+    }
     b.classList.toggle("hidden", !show);
     if (show) {
       const m = document.getElementById(msgId);
@@ -3508,6 +3523,8 @@ function renderJobLockBanner() {
       if (m) m.textContent = msg;
       if (btn) {
         btn.dataset.open = screen;
+        if (trialOnly) btn.dataset.openTab = "dealer";
+        else delete btn.dataset.openTab;
         btn.textContent = btnText;
       }
     }
@@ -3620,6 +3637,12 @@ function renderJobLockBanner() {
     activeIsTaxi ? "taxi" : activeIsRide ? "rides" : activeIsCourier ? "jobs" : "messages",
     activeIsTaxi ? "NurbTaxi ›" : activeIsRide ? "Rides ›" : activeIsCourier ? "Courier ›" : "Messages ›"
   );
+  if (trialOnly) {
+    // One banner is enough: "switch to an owned car" is no help during a test drive.
+    for (const id of ["job-lock-banner", "ride-lock-banner", "taxi-lock-banner", "gigs-lock-banner"]) {
+      document.getElementById(id)?.classList.add("hidden");
+    }
+  }
 }
 
 function renderNordschleifeLive() {
@@ -3835,7 +3858,7 @@ function renderTaxi() {
     return;
   }
   const lockReason = getTaxiLockReason();
-  const hasOther = Boolean(data.active && data.active.job_type !== "taxi");
+  const hasOther = Boolean(state.trial || (data.active && data.active.job_type !== "taxi"));
   const allowed = !lockReason && !hasOther;
   const gCur = state.garage?.current || {};
   const pMult = Math.max(1, Number(gCur.payout_mult || 1));
@@ -3844,6 +3867,7 @@ function renderTaxi() {
     const sKey = o.ride_style || "tourist";
     const btn = document.createElement("button");
     btn.className = `job-card taxi-card nav-item${!allowed ? " locked" : ""}`;
+    btn.disabled = Boolean(state.trial);
 
     const top = document.createElement("div");
     top.className = "jc-top";
@@ -4282,11 +4306,12 @@ function renderContracts() {
   }
   const tierLabels = { short: "Short Hop", mid: "Mid Run", long: "Long Haul", express: "Express" };
   const gCur = state.garage?.current || {};
-  const jobAllowed = gCur.allowed_for_jobs !== false;
+  const jobAllowed = gCur.allowed_for_jobs !== false && !state.trial;
   const pMult = Math.max(1, Number(gCur.payout_mult || 1));
   for (const o of offers) {
     const btn = document.createElement("button");
     btn.className = `job-card nav-item${o.tier === "express" ? " express" : ""}${!jobAllowed ? " locked" : ""}`;
+    btn.disabled = Boolean(state.trial);
 
     const top = document.createElement("div");
     top.className = "jc-top";
@@ -4347,7 +4372,7 @@ function renderContracts() {
     meta.textContent = `${Number(o.distance_km || 0).toFixed(1)} km road${appTxt}`;
     const cta = document.createElement("span");
     cta.className = "jc-cta";
-    cta.textContent = jobAllowed ? "Accept ›" : "Locked";
+    cta.textContent = state.trial ? "Busy" : jobAllowed ? "Accept ›" : "Locked";
     foot.append(meta, cta);
 
     btn.append(top, cargo, stops, foot);
@@ -4399,13 +4424,17 @@ function gigIconFor(job) {
 function updateGigRefreshButton() {
   const btn = document.getElementById("gig-refresh-btn");
   if (!btn) return;
-  btn.disabled = Boolean(state.gigRefreshBusy);
-  btn.textContent = state.gigRefreshBusy ? "…" : "↻ New";
+  const rem = Math.max(0, Number(state.contracts?.career_refresh_remaining_sec || 0));
+  const cooling = rem > 0 && (state.contracts?.career_offers || []).length > 0;
+  btn.disabled = Boolean(state.gigRefreshBusy) || cooling;
+  btn.textContent = state.gigRefreshBusy ? "…" : cooling ? `↻ ${formatCooldownMMSS(rem)}` : "↻ New";
+  btn.classList.toggle("cooldown", cooling && !state.gigRefreshBusy);
 }
 
 function buildGigCard(o, { pMult, allowed, busy }) {
   const btn = document.createElement("button");
-  btn.className = `job-card gig-card nav-item${!allowed ? " locked" : ""}`;
+  btn.className = `job-card gig-card nav-item${!allowed || state.trial ? " locked" : ""}`;
+  btn.disabled = Boolean(state.trial);
 
   const top = document.createElement("div");
   top.className = "jc-top";
@@ -4580,7 +4609,7 @@ function renderGigs() {
   }
   const gCur = state.garage?.current || {};
   const pMult = Math.max(1, Number(gCur.payout_mult || 1));
-  const busy = Boolean(active || state.messages?.active_quest);
+  const busy = Boolean(active || state.messages?.active_quest || state.trial);
   for (const o of offers) {
     const allowed = o.job_type === "transfer" ? true : gCur.allowed_for_jobs !== false;
     feed.appendChild(buildGigCard(o, { pMult, allowed, busy }));
@@ -4694,9 +4723,16 @@ function renderGigsLive() {
 
 // --- Dealer test drive ---
 function applyTrial(trial) {
+  const changed = Boolean(state.trial) !== Boolean(trial);
   state.trial = trial || null;
   if (state.trial && state.trialPickId) state.trialPickId = null;
   renderTrial();
+  if (changed) {
+    // Accept buttons and lock banners in all job apps depend on it.
+    renderContracts();
+    renderMessages();
+    if (state.screen === "garage") renderGarage();
+  }
 }
 
 function trialTexts(t) {
@@ -5015,6 +5051,9 @@ function buildQuestOfferCard(q) {
   } else if (q.active) {
     btn.textContent = "★ Active Quest";
     btn.disabled = true;
+  } else if (state.trial) {
+    btn.textContent = "Test drive running";
+    btn.disabled = true;
   } else if (!q.can_accept) {
     btn.textContent = q.blocked_reason || "Locked";
     btn.disabled = true;
@@ -5087,10 +5126,11 @@ function renderMessages() {
   const otherMsg = document.getElementById("msg-other-msg");
   const otherBtn = document.getElementById("msg-other-btn");
   if (otherBanner && otherMsg && otherBtn) {
-    const showOther = Boolean(activeContract && !aq);
+    const trialOnly = Boolean(state.trial && !activeContract);
+    const showOther = Boolean(activeContract && !aq) || trialOnly;
     otherBanner.classList.toggle("hidden", !showOther);
     if (showOther) {
-      const jt = activeContract.job_type || "courier";
+      const jt = activeContract?.job_type || "courier";
       otherMsg.textContent =
         jt === "taxi"
           ? "NurbTaxi lap currently in progress."
@@ -5102,6 +5142,13 @@ function renderMessages() {
       otherBtn.dataset.open = jt === "taxi" ? "taxi" : jt === "passenger" ? "rides" : isCareerType(jt) ? "gigs" : "jobs";
       otherBtn.textContent =
         jt === "taxi" ? "NurbTaxi ›" : jt === "passenger" ? "Rides ›" : isCareerType(jt) ? "Special Jobs ›" : "Courier ›";
+      delete otherBtn.dataset.openTab;
+      if (trialOnly) {
+        otherMsg.textContent = "Test drive running";
+        otherBtn.dataset.open = "garage";
+        otherBtn.dataset.openTab = "dealer";
+        otherBtn.textContent = "Garage ›";
+      }
     }
   }
 
@@ -5309,7 +5356,7 @@ function renderRides() {
     return;
   }
   const lockReason = getRideLockReason();
-  const hasOther = Boolean(data.active && data.active.job_type !== "passenger");
+  const hasOther = Boolean(state.trial || (data.active && data.active.job_type !== "passenger"));
   const allowed = !lockReason && !hasOther;
   const gCur = state.garage?.current || {};
   const pMult = Math.max(1, Number(gCur.payout_mult || 1));
@@ -5318,6 +5365,7 @@ function renderRides() {
     const styleKey = o.ride_style || "chill";
     const btn = document.createElement("button");
     btn.className = `job-card ride-card nav-item${!allowed ? " locked" : ""}`;
+    btn.disabled = Boolean(state.trial);
 
     const top = document.createElement("div");
     top.className = "jc-top";
@@ -7421,6 +7469,8 @@ async function performFullCareerReset() {
     renderServiceModal();
   }
   state.contractLive = null;
+  state.trialSummary = null;
+  applyTrial(null);
   if (res.garage) {
     mergeGarageSnapshot(res.garage);
     state.garageTab = "owned";
@@ -7589,7 +7639,7 @@ document.getElementById("gig-refresh-btn").addEventListener("click", async () =>
     state.gigsTab = "offers";
     renderGigs();
   } catch (err) {
-    showNotif("Refresh Failed", err.message, "!");
+    showNotif("Refresh Locked", err.message, "⏳", 3000);
   } finally {
     state.gigRefreshBusy = false;
     updateGigRefreshButton();
@@ -8380,6 +8430,7 @@ function connectWS() {
         applyInitSnapshot(msg);
         break;
       case "trial_live":
+        if (msg.reset) state.trialSummary = null;
         applyTrial(msg.trial || null);
         break;
       case "trial_event":
@@ -8454,6 +8505,12 @@ function connectWS() {
         if (state.contracts && msg.remaining_sec != null) {
           state.contracts.ride_refresh_remaining_sec = Math.max(0, Number(msg.remaining_sec) || 0);
           updateRideRefreshButton();
+        }
+        break;
+      case "career_cooldown":
+        if (state.contracts && msg.remaining_sec != null) {
+          state.contracts.career_refresh_remaining_sec = Math.max(0, Number(msg.remaining_sec) || 0);
+          updateGigRefreshButton();
         }
         break;
       case "taxi_cooldown":

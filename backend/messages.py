@@ -8,6 +8,7 @@ from typing import Any
 
 from backend.car_catalog import CAR_TIERS
 from backend.nordschleife import EXAM_GATE_X, EXAM_GATE_Z, _extract_damage as extract_car_damage, format_lap_time
+from backend.telemetry import is_eifel_free_roam
 
 TIER_ORDER: dict[str, int] = {
     "starter": 0,
@@ -372,7 +373,7 @@ class MessagesEngine:
         total_contracts = int(all_stats.get("completed") or 0)
         rides_done = int(ride_stats.get("completed") or 0)
         couriers_done = int(courier_stats.get("completed") or 0)
-        max_tier_idx = TIER_ORDER.get(str(current_car_tier or "starter"), 0)
+        max_tier_idx = 0  # owned cars only: a test drive, rental or transfer car unlocks nothing
         for car in garage_cars:
             max_tier_idx = max(max_tier_idx, TIER_ORDER.get(str(car.get("tier") or "starter"), 0))
 
@@ -798,6 +799,7 @@ class MessagesEngine:
             "target_btg_sec": q_def.get("target_btg_sec"),
             "start_damage": round(float(total_damage), 1),
             "damage_taken": 0.0,
+            "last_damage": round(float(total_damage), 1),
             "tickets_taken": 0,
             "started_at": now_ts,
             "status_note": (
@@ -910,6 +912,9 @@ class MessagesEngine:
             return []
         if not (frame.get("connected") and frame.get("physics_valid")):
             return []
+        if not is_eifel_free_roam(frame):
+            q["last_damage"] = None  # other modes do not count, start fresh when back
+            return []
 
         car = frame.get("car") or {}
         driver = frame.get("driver") or {}
@@ -917,13 +922,18 @@ class MessagesEngine:
         x = float(car.get("x") or 0.0)
         z = float(car.get("z") or 0.0)
         total_dmg = round(extract_car_damage(car), 1)
-        start_dmg = float(q.get("start_damage") or 0.0)
-        if total_dmg < start_dmg:
-            # Player repaired or reset car cleanly; keep baseline non-negative.
-            start_dmg = total_dmg
-            q["start_damage"] = round(start_dmg, 1)
-        new_dmg = round(max(0.0, total_dmg - start_dmg), 1)
-        q["damage_taken"] = new_dmg
+        # Sum of all increases: a repair or Car Reset lowers the car's damage, not what the quest counted.
+        new_dmg = float(q.get("damage_taken") or 0.0)
+        last_dmg = q.get("last_damage", float(q.get("start_damage") or 0.0) + new_dmg)
+        model = str(driver.get("car_model") or "")
+        if model != q.setdefault("damage_car", model):
+            q["damage_car"] = model
+            last_dmg = None  # another car brings its own old damage
+        q["last_damage"] = total_dmg
+        if last_dmg is not None and total_dmg > float(last_dmg):
+            new_dmg = round(new_dmg + total_dmg - float(last_dmg), 1)
+            q["damage_taken"] = new_dmg
+            self.db.set_active_quest(q)
 
         max_dmg = q.get("max_new_damage")
         if max_dmg is not None and new_dmg > float(max_dmg):

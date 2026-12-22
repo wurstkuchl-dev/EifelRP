@@ -1146,7 +1146,7 @@ class EifelDatabase:
         add_fuel_cost = round(-amt, 2) if kind == "fuel" and amt < 0 else 0.0
         add_fuel_l = round(max(0.0, float(fuel_liters)), 2) if kind == "fuel" else 0.0
         add_repair_cost = round(-amt, 2) if kind == "repair" and amt < 0 else 0.0
-        add_earned = amt if amt > 0 else 0.0
+        add_earned = amt if amt > 0 and kind == "income" else 0.0  # refunds and car sales are not earnings
         add_fines = round(-amt, 2) if kind == "blitzer" and amt < 0 else 0.0
 
         cur = self._conn.execute(
