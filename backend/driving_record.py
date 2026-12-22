@@ -39,7 +39,7 @@ class RegularGuests:
 
     def states(self) -> dict[str, dict[str, Any]]:
         with self.db.transaction():
-            rows = self.db._conn.execute("SELECT id, cargo, tier FROM contract_history ORDER BY id").fetchall()
+            rows = self.db._conn.execute("SELECT id, cargo, tier FROM contract_history WHERE tier <> 'chain:part' ORDER BY id").fetchall()
         out: dict[str, dict[str, Any]] = {}
         abandoned = {str(e["name"]): e for e in self.contracts.abandoned_guests()}
         for idx, row in enumerate(rows):

@@ -23,6 +23,7 @@ import time
 from typing import Any, Callable
 
 from backend.contracts import CLEAN_STREAK_STEP_PCT, _round10
+from backend.career_jobs import tour_base
 from backend.garage import _extract_model
 from backend.messages import QUEST_BY_ID, TIER_ORDER, resolve_named_stop
 from backend.nordschleife import EXAM_GATE_X, EXAM_GATE_Z, NORDSCHLEIFE_BTG_KM
@@ -38,7 +39,8 @@ OFFER_LISTS: tuple[tuple[str, str, Callable[[Any], list[dict[str, Any]]]], ...] 
     ("offers", "jobs", lambda app: app.contracts.offers),
     ("ride_offers", "rides", lambda app: app.contracts.ride_offers),
     ("taxi_offers", "taxi", lambda app: app.contracts.taxi_offers),
-    ("career_offers", "gigs", lambda app: app.career.offers),
+    ("career_offers", "gigs", lambda app: app.career.special_offers()),
+    ("chain_offers", "jobs", lambda app: app.career.tours()),
 )
 # Special jobs bring their own title and icon
 LABELS = {
@@ -180,6 +182,8 @@ class JobBoard:
             parts.append("No time bonus from here")
         if offer.get("guest_level"):
             parts.append(f"Regular +{offer['guest_bonus_pct']}%")
+        if offer.get("deliveries"):
+            parts.append(f"{offer['deliveries']} stops")
         if offer.get("target_sec"):
             m, s = divmod(int(offer["target_sec"]), 60)
             parts.append(f"Limit {m}:{s:02d}")
@@ -201,7 +205,7 @@ class JobBoard:
                 label, icon = LABELS.get(kind, ("Special Job", "🛠"))
                 # What would be paid now without the bonuses, rounded like accepting and paying out do
                 mult = 1.0 if o.get("payout_mult_fixed") else max(1.0, min(5.0, float(g_cur.get("payout_mult") or 1.0)))
-                pay = _round10(float(o["base_eur"]) * mult)
+                pay = tour_base(o, mult) if kind == "chain" else _round10(float(o["base_eur"]) * mult)
                 # NurbTaxi laps do not touch the streak
                 streak_eur = 0.0 if kind == "taxi" else _round10(pay * streak_pct / 100.0)
                 blocked_reason, lasting = self._offer_block(o, g_cur, cars)
