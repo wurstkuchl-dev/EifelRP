@@ -75,6 +75,16 @@ CONTACTS: dict[str, dict[str, Any]] = {
         "accent": "rgba(248, 113, 113, 0.16)",
         "bio": "Oversees Nordschleife licensing, BTG benchmarks, and track safety.",
     },
+    "jonas": {  # the rival, backend/rival.py
+        "id": "jonas",
+        "name": "Jonas R.",
+        "role": "Your Rival from Adenau",
+        "badge": "JR",
+        "color": "#a78bfa",
+        "accent": "rgba(167, 139, 250, 0.18)",
+        "bio": "Grew up in his father's workshop in Adenau. Big mouth, but fair.",
+        "hide_when_empty": True,
+    },
     "eifelrentals": {
         "id": "eifelrentals",
         "name": "EifelRentals",
@@ -97,7 +107,7 @@ CONTACTS: dict[str, dict[str, Any]] = {
     },
 }
 
-CONTACT_ORDER: tuple[str, ...] = ("marco", "elena", "klaus", "nurbtaxi", "eifelrentals")
+CONTACT_ORDER: tuple[str, ...] = ("marco", "elena", "klaus", "jonas", "nurbtaxi", "eifelrentals")
 
 QUEST_DEFS: list[dict[str, Any]] = [
     {

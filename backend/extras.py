@@ -16,7 +16,7 @@ EDITION_VERSION = "0.3.0.2"  # upstream version plus our own build number
 
 SETTINGS_FILE = Path(__file__).resolve().parent.parent / "data" / "extras.json"
 CHOICES = {"language": ("auto", "de", "en"), "updates": ("off", "ask", "auto")}  # all other settings are on/off
-DEFAULTS: dict[str, Any] = {"language": "auto", "regular_guests": True, "updates": "ask"}
+DEFAULTS: dict[str, Any] = {"language": "auto", "regular_guests": True, "rival": True, "updates": "ask"}
 REMOVED = {"insurance"}  # settings of older versions, ignored when an old page still sends them
 
 

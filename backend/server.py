@@ -32,7 +32,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend import APP_VERSION
-from backend import career_jobs, console_de, driving_record, extras, nearby, pairing, single_instance
+from backend import career_jobs, console_de, driving_record, extras, nearby, pairing, rival, single_instance
 from backend import backups, diagnose
 console_de.install()
 
@@ -243,6 +243,7 @@ class EifelCompanionApp:
         driving_record.install(self)
         career_jobs.install(self)
         nearby.install(self)
+        rival.install(self)
         extras.install(self)
         diagnose.install(self)
 
@@ -1646,6 +1647,7 @@ class EifelCompanionApp:
             ("messages", self._step_messages),
             ("test drive", self._step_trial),
             ("nearby jobs", self._step_nearby),
+            ("rival", self._step_rival),
         ):
             try:
                 await step(frame, t0, ctx)
