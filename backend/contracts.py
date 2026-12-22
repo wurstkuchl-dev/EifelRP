@@ -1774,6 +1774,7 @@ class ContractEngine:
                     dropoff_name = str(active["dropoff"]["name"])
                     dist_km = float(active["distance_km"])
 
+                    new_streak = None  # NurbTaxi laps do not touch the streak
                     if is_taxi:
                         btg = round(float(active.get("btg_sec") or elapsed), 1)
                         on_time = bool(target_sec is not None and btg <= float(target_sec))
@@ -1793,7 +1794,7 @@ class ContractEngine:
                             tags.append(f"tip +€{clean_bonus:.0f}")
                         if time_bonus > 0:
                             tags.append("pace bonus")
-                        tx = self.db.record_transaction(
+                        booking = dict(
                             kind="income",
                             amount=total_eur,
                             title=f"NurbTaxi · {p_name}",
@@ -1801,7 +1802,7 @@ class ContractEngine:
                             car_model=car_model,
                             game_clock=game_clock,
                         )
-                        rec = self.db.record_completed_contract(
+                        history = dict(
                             cargo=f"{p_name} · {fmt_btg} · {stars:.1f}★",
                             tier=f"taxi:{style_key}",
                             pickup_name=pickup_name,
@@ -1831,7 +1832,7 @@ class ContractEngine:
                         prev_streak = self.db.get_clean_streak()
                         streak_pct = prev_streak * CLEAN_STREAK_STEP_PCT if clean else 0
                         streak_bonus = _round10(base_eur * (streak_pct / 100.0)) if streak_pct > 0 else 0.0
-                        new_streak = self.db.set_clean_streak(min(CLEAN_STREAK_MAX, prev_streak + 1) if clean else 0)
+                        new_streak = min(CLEAN_STREAK_MAX, prev_streak + 1) if clean else 0
                         total_eur = round(base_eur + clean_bonus + time_bonus + streak_bonus, 2)
                         p_name = str(active.get("passenger_name") or "Passenger")
                         style_key = str(active.get("ride_style") or "chill")
@@ -1844,7 +1845,7 @@ class ContractEngine:
                             tags.append("on time")
                         if streak_bonus > 0:
                             tags.append(f"streak +{streak_pct}% (+€{streak_bonus:.0f})")
-                        tx = self.db.record_transaction(
+                        booking = dict(
                             kind="income",
                             amount=total_eur,
                             title=f"Ride · {p_name}",
@@ -1852,7 +1853,7 @@ class ContractEngine:
                             car_model=car_model,
                             game_clock=game_clock,
                         )
-                        rec = self.db.record_completed_contract(
+                        history = dict(
                             cargo=f"{p_name} · {stars:.1f}★",
                             tier=f"ride:{style_key}",
                             pickup_name=pickup_name,
@@ -1878,7 +1879,7 @@ class ContractEngine:
                         prev_streak = self.db.get_clean_streak()
                         streak_pct = prev_streak * CLEAN_STREAK_STEP_PCT if clean else 0
                         streak_bonus = _round10(base_eur * (streak_pct / 100.0)) if streak_pct > 0 else 0.0
-                        new_streak = self.db.set_clean_streak(min(CLEAN_STREAK_MAX, prev_streak + 1) if clean else 0)
+                        new_streak = min(CLEAN_STREAK_MAX, prev_streak + 1) if clean else 0
                         total_eur = round(base_eur + clean_bonus + time_bonus + streak_bonus, 2)
                         tags = [f"{dist_km:.1f} km"]
                         if float(active.get("payout_mult") or 1.0) > 1.0:
@@ -1889,7 +1890,7 @@ class ContractEngine:
                             tags.append("express")
                         if streak_bonus > 0:
                             tags.append(f"streak +{streak_pct}% (+€{streak_bonus:.0f})")
-                        tx = self.db.record_transaction(
+                        booking = dict(
                             kind="income",
                             amount=total_eur,
                             title=f"Job · {active['cargo']}",
@@ -1897,7 +1898,7 @@ class ContractEngine:
                             car_model=car_model,
                             game_clock=game_clock,
                         )
-                        rec = self.db.record_completed_contract(
+                        history = dict(
                             cargo=str(active["cargo"]),
                             tier=str(active.get("tier") or "mid"),
                             pickup_name=pickup_name,
@@ -1918,6 +1919,10 @@ class ContractEngine:
                         if streak_bonus > 0:
                             done_msg += f" · Streak +{streak_pct}%"
 
+                    # One transaction and once per job id: an error here is retried next tick, never paid twice.
+                    tx, rec = self.db.settle_contract(
+                        active.get("id"), transaction=booking, record=history, clean_streak=new_streak
+                    )
                     completed_style = str(active.get("ride_style") or "")
                     completed_guest = str(active.get("passenger_name") or "")
                     self.active = None

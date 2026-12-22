@@ -8268,6 +8268,7 @@ async function fetchVectors() {
 let httpFallbackTimer = null;
 let httpFallbackActive = false;
 let wsSocketOpen = false;
+const WS_SILENCE_MS = 5000; // the server sends telemetry at least twice a second, also in menus and pause
 let initSnapshotLoaded = false;
 
 function applyInitSnapshot(msg) {
@@ -8362,6 +8363,9 @@ function connectWS() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const ws = new WebSocket(`${proto}//${location.host}/ws?client=phone${isShell ? "&shell=1" : ""}`);
   let opened = false;
+  let lastMessageAt = 0;
+  let lastCheckAt = 0;
+  let watchdog = null;
   const fallbackGuard = setTimeout(() => {
     if (!opened && !initSnapshotLoaded) startHttpFallback();
   }, 1800);
@@ -8371,8 +8375,20 @@ function connectWS() {
     clearTimeout(fallbackGuard);
     state.wsConnected = true;
     stopHttpFallback();
+    lastMessageAt = lastCheckAt = Date.now();
+    watchdog = setInterval(() => {
+      const now = Date.now();
+      // Timer was asleep (phone locked, tab in background): give waiting messages time to arrive.
+      if (now - lastCheckAt > 3000) lastMessageAt = now;
+      lastCheckAt = now;
+      if (now - lastMessageAt > WS_SILENCE_MS) {
+        ws.close();
+        onDropped(); // do not wait for the close event, a dead connection can delay it for long
+      }
+    }, 1000);
   });
   ws.addEventListener("message", (ev) => {
+    lastMessageAt = Date.now();
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
     switch (msg.type) {
@@ -8727,13 +8743,18 @@ function connectWS() {
         break;
     }
   });
-  ws.addEventListener("close", () => {
+  let dropped = false;
+  function onDropped() {
+    if (dropped) return;
+    dropped = true;
     clearTimeout(fallbackGuard);
+    clearInterval(watchdog);
     wsSocketOpen = false;
     state.wsConnected = false;
     startHttpFallback();
     setTimeout(connectWS, 1500);
-  });
+  }
+  ws.addEventListener("close", onDropped);
   ws.addEventListener("error", () => ws.close());
 }
 

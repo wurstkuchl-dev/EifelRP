@@ -58,7 +58,8 @@ class RegularGuests:
         self.contracts = contracts
 
     def states(self) -> dict[str, dict[str, Any]]:
-        rows = self.db._conn.execute("SELECT id, cargo, tier FROM contract_history ORDER BY id").fetchall()
+        with self.db.transaction():
+            rows = self.db._conn.execute("SELECT id, cargo, tier FROM contract_history ORDER BY id").fetchall()
         out: dict[str, dict[str, Any]] = {}
         for idx, row in enumerate(rows):
             m = _RIDE_RE.match(str(row["cargo"])) if str(row["tier"]).startswith("ride:") else None
