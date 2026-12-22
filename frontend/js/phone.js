@@ -1485,6 +1485,23 @@ function renderRentalsTab(feed, bal) {
   const fleet = r.fleet || [];
   const history = r.history || [];
 
+  // 0. Test drive running: the rental buttons below are locked, say why (same banner as the job apps)
+  if (state.trial) {
+    const lock = document.createElement("div");
+    lock.className = "job-lock-banner other-active";
+    lock.id = "rent-other-banner";
+    const lockMsg = document.createElement("span");
+    lockMsg.className = "jlb-msg";
+    lockMsg.textContent = "Test drive running";
+    const lockBtn = document.createElement("button");
+    lockBtn.className = "jlb-btn nav-item";
+    lockBtn.dataset.open = "garage";
+    lockBtn.dataset.openTab = "dealer";
+    lockBtn.textContent = "Dealer ›";
+    lock.append(lockMsg, lockBtn);
+    feed.appendChild(lock);
+  }
+
   // 1. Active / Reserved Rental Hero Card
   if (act) {
     const isRes = act.status === "reserved";

@@ -781,7 +781,7 @@ def main() -> int:
     print(f"  Phone UI  : [{controller.phone_key}] Slide Up/Hide | [{controller.mouse_key}] Mouse/Drive Mode{pin_tag}", flush=True)
     print(f"  Display   : {controller.geom['detected_mode']} (anchor: {controller.cfg['anchor_mode']})", flush=True)
     if app.host == "0.0.0.0":
-        print(f"  Real Phone: {app._build_lan_info()['phone_url']}  (same Wi-Fi / LAN)", flush=True)
+        print(f"  Real Phone: {app._build_lan_info()['phone_url'].split('?')[0]}  (same Wi-Fi / LAN)", flush=True)
     else:
         print(f"  Overlay UI: http://127.0.0.1:{actual_port}/phone.html  (PC only; enable Real Phone QR in Settings)", flush=True)
     print("=" * 72, flush=True)

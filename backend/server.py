@@ -1357,9 +1357,12 @@ class EifelCompanionApp:
         info = self._build_lan_info()
         print(
             f"[LAN] Wi-Fi Real Phone {'ENABLED' if want else 'DISABLED'} -> "
-            f"{info['phone_url'] if want else f'http://127.0.0.1:{self.port}/phone.html'}",
+            f"{info['phone_url'].split('?')[0] if want else f'http://127.0.0.1:{self.port}/phone.html'}",
             flush=True,
         )
+        if want:
+            # The pairing token stays out of the console (screen shares, streams): pair by QR code.
+            print(PAIR_HINT, flush=True)
         await self.server.broadcast_json({"type": "overlay_state", "overlay": cfg})
         return 200, {"lan": info, "overlay": cfg}
 
@@ -2029,8 +2032,14 @@ class EifelCompanionApp:
         print(f"  Dashboard : http://{self.host}:{self.port}/", flush=True)
         print(f"  Overlay   : http://{self.host}:{self.port}/?overlay=1", flush=True)
         local_only = pairing.is_loopback(self.host)
-        phone_web = f"http://{self.host}:{self.port}/phone.html" if local_only else self._build_lan_info()["phone_url"]
+        phone_web = (
+            f"http://{self.host}:{self.port}/phone.html"
+            if local_only
+            else self._build_lan_info()["phone_url"].split("?")[0]  # without the pairing token
+        )
         print(f"  Phone Web : {phone_web}", flush=True)
+        if not local_only:
+            print(f"  {PAIR_HINT}", flush=True)
         if self.hotkey is not None:
             print(f"  Pin Hotkey: [{self.pin_key}] (works globally while driving in ACE)", flush=True)
         print(f"  POIs      : {len(self._cached_pois)} loaded" + (f" (+{self._seeded_poi_count} ACE starter presets seeded)" if self._seeded_poi_count else ""), flush=True)
@@ -2065,6 +2074,9 @@ class EifelCompanionApp:
 
     def request_stop(self) -> None:
         self._stop_event.set()
+
+
+PAIR_HINT = "[LAN] Pair a phone with the QR code in the phone under Settings > Real Phone (the link alone is refused)."
 
 
 def parse_args() -> argparse.Namespace:
