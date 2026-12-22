@@ -4746,6 +4746,7 @@ function applyTrial(trial) {
   if (changed) {
     // Accept buttons and lock banners in all job apps depend on it.
     renderContracts();
+    renderTaxi(); // renderContracts returns early in some states and would skip it
     renderMessages();
     if (state.screen === "garage") renderGarage();
   }

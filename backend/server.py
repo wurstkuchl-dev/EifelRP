@@ -814,6 +814,8 @@ class EifelCompanionApp:
                 asyncio.create_task(self._replace_single_offer_background("passenger", str(prev.get("ride_style") or "")))
             elif jtype in career_jobs.CAREER_TYPES:
                 asyncio.create_task(self._career_refill(jtype))
+            elif jtype == "courier":  # the offer is gone for good, fill the list again
+                asyncio.create_task(self._refresh_offers_background(kind="courier"))
         await self.server.broadcast_json(
             {"type": "contract_event", "event": ev, "contracts": snap, "contract_live": None}
         )
@@ -1278,6 +1280,8 @@ class EifelCompanionApp:
 
     async def _api_set_overlay_config(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         body = req.json()
+        if not req.is_local and isinstance(body, dict):
+            body.pop("lan_enabled", None)  # Wi-Fi access is switched on the PC only
         cfg = self.db.set_overlay_config(body)
         self.enable_beep = self._cli_enable_beep and bool(cfg.get("sound_alerts", True))
         set_chime_volume(float(cfg.get("alert_volume", 0.75)))

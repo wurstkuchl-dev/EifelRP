@@ -937,6 +937,8 @@ class MessagesEngine:
             new_dmg = round(new_dmg + total_dmg - float(last_dmg), 1)
             q["damage_taken"] = new_dmg
             self.db.set_active_quest(q)
+        elif last_dmg is None or total_dmg < float(last_dmg):
+            self.db.set_active_quest(q)  # keep the lower base, or a restart would ignore new damage up to the old value
 
         max_dmg = q.get("max_new_damage")
         if max_dmg is not None and new_dmg > float(max_dmg):

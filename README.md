@@ -35,7 +35,9 @@ This edition stays as close to the original as possible, so new versions of Eife
 - **Passenger offers:** regular guests change who books you, how far they ride and how much they pay (up to 30 % more). Passengers you disappointed stay away for a while.
 - **More jobs:** the special jobs are new and count towards rank and clean streak like courier and passenger jobs. The existing jobs are unchanged.
 - **Test drive:** new at the dealer. You could always drive cars you do not own, the test drive adds a timer, costs and a summary.
-- **Everything else is unchanged:** prices, courier jobs, garage, NurbTaxi, rentals and speed cameras work exactly as in the original. Regular guests can be switched off in Settings, then passenger jobs are as in the original.
+- **Loopholes closed:** pay uses the lower car tier of accepting and arriving, cancelling after the pickup counts as a failure, a Nordschleife lap ends when you leave the track, speed cameras stay active during a NurbTaxi job until you are on the track, and rental laps are counted without a NurbTaxi license.
+- **Safer:** other websites and unpaired devices can no longer reach the app, Wi-Fi access needs the token from the QR code.
+- **Everything else is unchanged:** prices, garage and the jobs themselves work as in the original. Regular guests can be switched off in Settings. Details are in the [changelog](CHANGELOG.md).
 
 **Files changed in the original**
 
@@ -43,6 +45,7 @@ This edition stays as close to the original as possible, so new versions of Eife
 | :--- | :--- |
 | `backend/server.py` | loads regular guests, special jobs, test drives, settings and the German console. Messages in the console are no longer cut after 90 characters. An error in one pass no longer stops the telemetry |
 | `backend/database.py` | separate history for special jobs |
+| `backend/ws_server.py` | checks where a request comes from, drops hanging connections |
 | `backend/overlay.py` | refuses to start a second time, fits the phone to Windows scaling |
 | `frontend/phone.html`, `frontend/index.html` | load the German texts, the new settings and the VR view |
 | `frontend/phone.html`, `frontend/js/phone.js`, `frontend/phone.css` | Special Jobs app, dealer test drive, running special jobs on the map, home screen and dynamic island |
@@ -56,6 +59,7 @@ This edition stays as close to the original as possible, so new versions of Eife
 | :--- | :--- |
 | `backend/driving_record.py` | regular guests |
 | `backend/career_jobs.py` | special jobs and test drives |
+| `backend/pairing.py` | pairing token for Wi-Fi access |
 | `backend/extras.py`, `frontend/js/extras.js` | edition version, language, switches in Settings |
 | `backend/console_de.py`, `frontend/js/lang_de.js`, `frontend/audio/gps/de_*` | German console, interface and GPS voice |
 | `backend/update_check.py` | update notice at startup |

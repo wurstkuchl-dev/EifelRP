@@ -979,9 +979,10 @@ class CareerJobs:
         last = idx >= len(active["stops"]) - 1
         if jt == "test_run" and idx >= 1:
             t = active["tasks"][idx - 1]
-            t["score"] = self._test_score(active, t["key"])
-            t["done"] = True
-            active["leg_acc"] = {"ok": 0.0, "total": 0.0, "dist": 0.0, "time": 0.0}
+            if not t.get("done"):  # a retried settlement must not score the emptied section again
+                t["score"] = self._test_score(active, t["key"])
+                t["done"] = True
+                active["leg_acc"] = {"ok": 0.0, "total": 0.0, "dist": 0.0, "time": 0.0}
         if jt == "rescue" and idx == 0:
             tgt = active.get("target_sec")
             el = float(active.get("arrival_sec", active.get("elapsed_sec", 0.0)))

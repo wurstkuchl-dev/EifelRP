@@ -35,7 +35,9 @@ Diese Ausgabe bleibt so nah wie möglich am Original, damit neue Versionen von E
 - **Fahrgastangebote:** Stammgäste ändern, wer dich bucht, wie weit gefahren wird und wie viel es gibt (bis zu 30 % mehr). Enttäuschte Fahrgäste bleiben eine Weile weg.
 - **Mehr Aufträge:** Die Sonderaufträge sind neu und zählen für Rang und saubere Serie wie Kurier und Fahrgäste. Die bisherigen Aufträge bleiben unverändert.
 - **Probefahrt:** neu im Händler. Fremde Autos fahren konntest du auch vorher, die Probefahrt bringt Uhr, Kosten und Zusammenfassung dazu.
-- **Alles andere ist unverändert:** Preise, Kurieraufträge, Garage, NurbTaxi, Mietwagen und Blitzer funktionieren wie im Original. Stammgäste lassen sich in den Einstellungen ausschalten, dann sind Fahrgastaufträge wie im Original.
+- **Schlupflöcher geschlossen:** Der Lohn richtet sich nach der niedrigeren Autoklasse aus Annahme und Ankunft, Abbrechen nach der Abholung zählt als Fehlschlag, eine Nordschleife-Runde endet, wenn du die Strecke verlässt, Blitzer bleiben bei einem NurbTaxi-Auftrag aktiv, bis du auf der Strecke bist, und Mietrunden zählen auch ohne NurbTaxi-Lizenz.
+- **Sicherer:** Fremde Webseiten und nicht gekoppelte Geräte erreichen die App nicht mehr, der WLAN-Zugriff braucht das Token aus dem QR-Code.
+- **Alles andere ist unverändert:** Preise, Garage und die Aufträge selbst funktionieren wie im Original. Stammgäste lassen sich in den Einstellungen ausschalten. Einzelheiten stehen im [Changelog](CHANGELOG.md).
 
 **Geänderte Dateien des Originals**
 
@@ -43,6 +45,7 @@ Diese Ausgabe bleibt so nah wie möglich am Original, damit neue Versionen von E
 | :--- | :--- |
 | `backend/server.py` | lädt Stammgäste, Sonderaufträge, Probefahrt, Einstellungen und die deutsche Konsole. Nachrichten in der Konsole werden nicht mehr nach 90 Zeichen abgeschnitten. Ein Fehler in einem Durchlauf hält die Telemetrie nicht mehr an |
 | `backend/database.py` | eigener Verlauf für Sonderaufträge |
+| `backend/ws_server.py` | prüft, woher eine Anfrage kommt, trennt hängende Verbindungen |
 | `backend/overlay.py` | verhindert einen zweiten Start, passt das Handy an die Windows-Skalierung an |
 | `frontend/phone.html`, `frontend/index.html` | laden die deutschen Texte, die neuen Einstellungen und die VR-Ansicht |
 | `frontend/phone.html`, `frontend/js/phone.js`, `frontend/phone.css` | App „Sonderaufträge“, Probefahrt im Händler, Anzeige laufender Sonderaufträge in Karte, Startseite und Dynamic Island |
@@ -56,6 +59,7 @@ Diese Ausgabe bleibt so nah wie möglich am Original, damit neue Versionen von E
 | :--- | :--- |
 | `backend/driving_record.py` | Stammgäste |
 | `backend/career_jobs.py` | Sonderaufträge und Probefahrt |
+| `backend/pairing.py` | Kopplungs-Token für den WLAN-Zugriff |
 | `backend/extras.py`, `frontend/js/extras.js` | Version, Sprache, Schalter in den Einstellungen |
 | `backend/console_de.py`, `frontend/js/lang_de.js`, `frontend/audio/gps/de_*` | deutsche Konsole, Oberfläche und Navi-Stimme |
 | `backend/update_check.py` | Hinweis auf neue Versionen beim Start |
