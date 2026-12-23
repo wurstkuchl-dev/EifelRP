@@ -1547,7 +1547,8 @@ function updateRentalLiveDom() {
   const nowFree = Boolean(live.can_return_free);
   const wasInLot = card.dataset.inLot === "1";
   const nowInLot = Boolean(live.in_lot);
-  if (wasOffZone !== nowOffZone || wasFree !== nowFree || wasInLot !== nowInLot || card.dataset.track !== (live.track || "")) {
+  if (wasOffZone !== nowOffZone || wasFree !== nowFree || wasInLot !== nowInLot || card.dataset.track !== (live.track || "")
+    || card.dataset.credit !== (live.affordable || "all")) {
     renderGarage();
     return;
   }
@@ -1632,6 +1633,7 @@ function renderRentalsTab(feed, bal) {
     card.dataset.canFree = canFree ? "1" : "0";
     card.dataset.inLot = inLot ? "1" : "0";
     card.dataset.track = live.track || "";
+    card.dataset.credit = live.affordable || "all";
 
     const head = document.createElement("div");
     head.className = "rent-ah-top";
@@ -1680,6 +1682,12 @@ function renderRentalsTab(feed, bal) {
     prices.className = "rent-ah-note";
     prices.textContent = `Nordschleife lap ${formatEur(act.lap_nord_eur || 0, 0)} · GP lap ${formatEur(act.lap_gp_eur || 0, 0)}`;
     card.appendChild(prices);
+    if (live.affordable === "gp" || live.affordable === "none") {
+      const credit = document.createElement("div");
+      credit.className = "rent-ah-note warn";
+      credit.textContent = live.affordable === "gp" ? "Balance still covers: GP lap" : isRes ? "Balance still covers: no lap" : "Balance still covers: no lap. Please return the car.";
+      card.appendChild(credit);
+    }
 
     const stats = document.createElement("div");
     stats.className = "rent-stat-grid";
@@ -1800,7 +1808,7 @@ function renderRentalsTab(feed, bal) {
     const bits = [];
     bits.push(
       Number(receipt.deductible_eur || 0) > 0
-        ? `Dmg ${Number(receipt.cumulative_damage || 0).toFixed(0)} pts (€${Math.round(receipt.deductible_eur)})`
+        ? `Dmg ${Number(receipt.damage_pts || 0).toFixed(0)} pts (€${Math.round(receipt.deductible_eur)})`
         : "€0 damage"
     );
     if (Number(receipt.fines_eur || 0) > 0) bits.push(`Fines €${Math.round(receipt.fines_eur)}`);

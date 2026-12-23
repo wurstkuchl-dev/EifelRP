@@ -15,13 +15,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Two more places to pick up and return a rental: the historic paddock (Historisches Fahrerlager) and the garages in the GP pit lane. The route button leads to the nearest one, and messages name it.
 
 ### Changed
-- Track rentals have no lap packs any more: booking is free and every confirmed lap is billed when it starts, by the track it is driven on. A lap you abort stays paid. The pack discount, the extra lap and the overtime surcharge are gone. Returning the car without a single lap costs one GP lap, cancelling before the pickup is free.
+- Track rentals have no lap packs any more: booking is free and every lap is billed on its own, by the track it is driven on. A Nordschleife lap is billed once you pass T13, behind the turn-off to the GP track, so driving over there is free. A billed lap stays paid if you abort it. Laps never overdraw the account: if the balance does not cover one, it is neither billed nor counted, and a warning asks you to return the car. The rental card and the messages say in advance which lap the balance still covers. Renting needs the price of one GP lap. The pack discount, the extra lap and the overtime surcharge are gone. Returning the car without a single lap costs one GP lap, cancelling before the pickup is free.
 - The rental card and the receipt list laps, best time and cost for each track.
 - A rental from an older version keeps its paid laps: they are driven without a new booking, on either track, then each lap is billed.
 
 ### Fixed
-- Turning onto the GP track after Tiergarten ends a Nordschleife lap ("Turned onto the GP track"), also in your own car, in an exam lap and with a NurbTaxi guest. It used to keep running there. Before the lap is confirmed, the attempt is dropped without costs.
-- The close button of the rental receipt works again, and a car handed back away from the rental sites by switching cars is no longer called a clean return.
+- Turning onto the GP track after Tiergarten ends a Nordschleife lap. It used to keep running there. In your own car and in a rental the attempt is dropped without a failed lap or a message, an exam lap and a NurbTaxi run end with the reason "Turned onto the GP track".
+- The close button of the rental receipt works again, and a car handed back away from the rental sites by switching cars is no longer called a clean return. Receipt and message show the damage points instead of 0.
 
 ## [0.3.0.3] - 2026-12-23 - Career Edition
 

@@ -37,16 +37,15 @@ GP_GATE_MIN_DOT = 0.30
 # the pit lane, so that the start/finish straight next to it (21 m) stays outside.
 PADDOCK_X = 2908.0
 PADDOCK_Z = 5925.0
-PADDOCK_RADIUS_M = 65.0
-PADDOCK_PIT_IN_RADIUS_M = 45.0  # clear of the exit of the last corner
+PADDOCK_RADIUS_M = 65.0  # the racing line of the last corner passes 77 m away
 PIT_GARAGE_X = 2460.0
 PIT_GARAGE_Z = 6255.0
 _PIT_STRIP = (2502.0, 6212.0, 2418.0, 6298.0)
 PIT_STRIP_HALF_WIDTH_M = 14.0
 
 
-def is_at_paddock(x: float, z: float, *, radius_m: float = PADDOCK_RADIUS_M) -> bool:
-    return math.hypot(x - PADDOCK_X, z - PADDOCK_Z) <= radius_m
+def is_at_paddock(x: float, z: float) -> bool:
+    return math.hypot(x - PADDOCK_X, z - PADDOCK_Z) <= PADDOCK_RADIUS_M
 
 
 def is_at_pit_garage(x: float, z: float) -> bool:
@@ -72,6 +71,10 @@ class GpLapTracker:
         self._last_ts: float | None = None
         self._last_xz: tuple[float, float] | None = None
         self._pause_since: float | None = None
+
+    def drop_attempt(self) -> None:
+        """Forget the running lap, the next one starts at the line."""
+        self._clear_attempt()
 
     def _clear_attempt(self) -> None:
         self.armed = False
@@ -186,7 +189,7 @@ class GpLapTracker:
                 events = self._complete(timed=True)
             self._arm(0, car_model)
             return events
-        if complete and is_at_paddock(x, z, radius_m=PADDOCK_PIT_IN_RADIUS_M):
+        if complete and is_at_paddock(x, z):
             return self._complete(timed=False)
 
         for idx in range(self._next_idx, len(GP_GATES)):

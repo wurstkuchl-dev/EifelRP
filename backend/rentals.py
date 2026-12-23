@@ -241,6 +241,20 @@ class RentalEngine:
             return ""
         return TRACK_GP if callable(self._is_on_gp_fn) and self._is_on_gp_fn(x, z) else TRACK_NORD
 
+    def affordable_laps(self) -> str:
+        """Which laps the balance still covers: 'all', 'gp' or 'none'. Laps paid in advance need no money."""
+        act = self.active
+        if not act or int(act.get("laps_remaining") or 0) > 0:
+            return "all"
+        balance = float(self.db.get_wallet()["balance"])
+        if balance >= float(act["lap_nord_eur"]):
+            return "all"
+        return "gp" if balance >= float(act["lap_gp_eur"]) else "none"
+
+    def _credit_note(self) -> list[str]:
+        note = {"gp": "balance only covers a GP lap", "none": "balance covers no further lap"}.get(self.affordable_laps())
+        return [note] if note else []
+
     def _reset_runtime(self) -> None:
         self._last_tick_ts = None
         self._last_damage = None
@@ -291,6 +305,7 @@ class RentalEngine:
             "best_gp_sec": act.get("best_gp_sec"),
             "laps_remaining": int(act.get("laps_remaining") or 0),
             "laps_fee_eur": _paid_for_laps(act),
+            "affordable": self.affordable_laps(),
             "cumulative_damage": round(dmg, 1),
             "est_deductible_eur": est_ded,
             "fines_eur": round(float(act.get("fines_eur") or 0.0), 2),
@@ -462,7 +477,9 @@ class RentalEngine:
             ev = {
                 "kind": "rental_started",
                 "title": "Rental Active · Keys Live",
-                "message": f"{car['name']} · Nordschleife lap €{nord_fee:,.0f} · GP lap €{gp_fee:,.0f}",
+                "message": " · ".join(
+                    [car["name"], f"Nordschleife lap €{nord_fee:,.0f}", f"GP lap €{gp_fee:,.0f}", *self._credit_note()]
+                ),
                 "icon": "🔑",
                 "car_name": car["name"],
                 "tier_code": t_meta["code"],
@@ -683,7 +700,10 @@ class RentalEngine:
         return str((self.active or {}).get("lap_track") or TRACK_NORD) if self.lap_running else ""
 
     def on_lap_started(self, *, car_model: str, game_clock: str = "", track: str = TRACK_NORD) -> list[dict[str, Any]]:
-        """Bill the confirmed lap by its track. A lap paid in advance (v0.3.0.3) is used up instead."""
+        """Bill the confirmed lap by its track. A lap paid in advance (v0.3.0.3) is used up instead.
+
+        Laps never take the balance below zero. If it does not cover the price, nothing is booked or saved and
+        the event `rental_lap_unpaid` tells the caller to drop the lap."""
         act = self.active
         if not act or act.get("status") != "active":
             return []
@@ -701,6 +721,17 @@ class RentalEngine:
             return []
 
         fee = float(act["lap_gp_eur"] if track == TRACK_GP else act["lap_nord_eur"])
+        if float(self.db.get_wallet()["balance"]) < fee:
+            return [
+                {
+                    "kind": "rental_lap_unpaid",
+                    "title": f"Not enough money for a {TRACK_LABELS[track]} lap",
+                    "message": f"Please return the rental car (nearest: {nearest_rental_site(*self._last_xz)['name']})"
+                    " · this lap does not count",
+                    "icon": "⚠",
+                    "variant": "blitzer",
+                }
+            ]
         new["laps_booked"] = int(act.get("laps_booked") or 0) + 1
         new["rental_fee_eur"] = round(float(act.get("rental_fee_eur") or 0.0) + fee, 2)
         label = TRACK_LABELS[track]
@@ -759,7 +790,7 @@ class RentalEngine:
         parts = [str(act["car_name"]), f"{done} lap{'s' if done != 1 else ''}"]
         if act.get(best_key):
             parts.append(f"best lap {format_lap_time(float(act[best_key]))}")
-        parts += self._prepaid_note()
+        parts += self._prepaid_note() + self._credit_note()
         label = TRACK_LABELS[track]
         return [
             {
@@ -789,7 +820,7 @@ class RentalEngine:
             {
                 "kind": "rental_lap_lost",
                 "title": f"{label} Lap Not Counted",
-                "message": " · ".join([reason or "Lap ended early", "the lap stays paid", *self._prepaid_note()]),
+                "message": " · ".join([reason or "Lap ended early", "the lap stays paid", *self._prepaid_note(), *self._credit_note()]),
                 "icon": "✕",
             }
         ]
@@ -839,7 +870,13 @@ class RentalEngine:
                     {
                         "kind": "rental_picked_up",
                         "title": f"Rental Active · {act['car_name']}",
-                        "message": f"Nordschleife lap €{float(act['lap_nord_eur']):,.0f} · GP lap €{float(act['lap_gp_eur']):,.0f}",
+                        "message": " · ".join(
+                            [
+                                f"Nordschleife lap €{float(act['lap_nord_eur']):,.0f}",
+                                f"GP lap €{float(act['lap_gp_eur']):,.0f}",
+                                *self._credit_note(),
+                            ]
+                        ),
                         "icon": "🔑",
                         "car_name": str(act["car_name"]),
                         "tier_code": str(act.get("tier_code") or "T2"),

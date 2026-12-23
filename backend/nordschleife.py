@@ -135,6 +135,9 @@ GP_TURNOFF: tuple[tuple[float, float, float], ...] = (
     (GP_GATES[1][1], GP_GATES[1][2], GP_GATES[1][5]),
 )
 GP_TURNOFF_REASON = "Turned onto the GP track"
+# Sectors passed once the car is behind T13 (or Hatzenbach, if T13 was missed), where the GP track can no longer
+# be reached. Before that, turning off drops the attempt, and a rental is not billed for the Nordschleife.
+PAST_GP_FORK_SECTOR = 3
 
 
 def in_gp_area(x: float, z: float) -> bool:
@@ -812,6 +815,12 @@ class NordschleifeLapTracker:
         self._is_taxi_lap = False
         self._is_exam_lap = False
 
+    def drop_attempt(self) -> None:
+        """Forget the running lap without a failed entry. Exam and NurbTaxi laps go on, they are not the rental's."""
+        if not (self._is_exam_lap or self._is_taxi_lap):
+            self._clear_attempt()
+            self.latest_live = self._build_live(now=time.monotonic())
+
     def reset_attempt(self) -> None:
         """Clear the active in-progress lap without altering recorded DB history."""
         self._clear_attempt()
@@ -1179,7 +1188,10 @@ class NordschleifeLapTracker:
                 if self._off_track_m > LAP_LEAVE_TRACK_M:
                     self._invalidate("Left the track", ts=ts, game_clock=game_clock, is_taxi_run=is_taxi_run, events=events)
                 elif any(_seg_point_dist(prev_x, prev_z, x, z, gx, gz) <= rad for gx, gz, rad in GP_TURNOFF):
-                    self._invalidate(GP_TURNOFF_REASON, ts=ts, game_clock=game_clock, is_taxi_run=is_taxi_run, events=events)
+                    if is_taxi_run or self._is_taxi_lap or self._is_exam_lap or self._next_idx >= PAST_GP_FORK_SECTOR:
+                        self._invalidate(GP_TURNOFF_REASON, ts=ts, game_clock=game_clock, is_taxi_run=is_taxi_run, events=events)
+                    else:
+                        self._clear_attempt()  # just on the way to the GP track: no failed lap, no message
                 elif self._confirmed and self._next_idx >= 3:
                     # Back at the Bridge without the Gantry: a gate was missed, the lap can no longer finish
                     _, bx, bz, bdx, bdz, brad = BTG_GATES[0]

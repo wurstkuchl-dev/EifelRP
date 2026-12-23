@@ -67,6 +67,7 @@ from backend.nordschleife import (
     NordschleifeLapTracker,
     _extract_damage as extract_car_damage,
     _extract_max_zone_damage as extract_max_zone_damage,
+    PAST_GP_FORK_SECTOR,
     _is_car_wrecked,
 )
 from backend.qr import render_qr_svg
@@ -173,6 +174,8 @@ class EifelCompanionApp:
             is_on_gp_fn=self.lap_tracker.is_on_gp_track,
         )
         self.gp_tracker = GpLapTracker(is_on_gp_fn=self.lap_tracker.is_on_gp_track)
+        self._lap_rental_id = ""  # active rental the lap trackers work for
+        self._rental_skips_lap = False  # the running Nordschleife lap is neither billed nor counted
         self._last_rental_live: dict[str, Any] = dict(self.rentals.latest_live)
         self.garage = GarageEngine(self.db, rental_lookup=self.rentals.is_model_active_rental)
         self.contracts = ContractEngine(self.db, self.router)
@@ -994,7 +997,7 @@ class EifelCompanionApp:
             )
             await self.server.broadcast_json({"type": "messages_updated", "messages": m_snap})
         kind = str(ev.get("kind") or "")
-        if kind in ("rental_off_zone_warning", "rental_off_zone_fine", "rental_repossessed"):
+        if kind in ("rental_off_zone_warning", "rental_off_zone_fine", "rental_repossessed", "rental_lap_unpaid"):
             play_radar_warn_sound(enabled=self.enable_beep)
         elif kind in ("rental_started", "rental_picked_up", "rental_returned", "rental_lap_billed"):
             play_cash_sound(enabled=self.enable_beep)
@@ -1791,6 +1794,13 @@ class EifelCompanionApp:
         ctx.update(active_type=active_type, active_is_taxi_lap=active_is_taxi_lap)
         rental = self.rentals.is_model_active_rental(str((frame.get("driver") or {}).get("car_model") or ""))
         is_rental_run = bool(rental and rental.get("status") == "active")
+        # A rental began or ended, whichever way: it never takes over a lap of the one before
+        act = self.rentals.active
+        rental_id = str(act.get("started_at") or "") if act and act.get("status") == "active" else ""
+        if rental_id != self._lap_rental_id:
+            self._lap_rental_id = rental_id
+            self.gp_tracker.reset()
+            self._rental_skips_lap = int(self.lap_tracker.latest_live.get("sector") or 0) >= PAST_GP_FORK_SECTOR
         lap_events, lap_live = self.lap_tracker.update(
             frame, is_taxi_run=active_is_taxi_lap, is_rental_run=is_rental_run, now=t0
         )
@@ -1840,7 +1850,7 @@ class EifelCompanionApp:
                     await self._emit_rental_event(rev, include_fleet=False)
             if lkind == "lap_completed":
                 lap_sec = float(lev.get("lap_time_sec") or 0.0)
-                for rev in self.rentals.on_lap_completed(
+                for rev in [] if self._rental_skips_lap else self.rentals.on_lap_completed(
                     lap_time_sec=lap_sec,
                     valid=True,
                     car_model=str((frame.get("driver") or {}).get("car_model") or ""),
@@ -1893,11 +1903,23 @@ class EifelCompanionApp:
                 )
             else:
                 rental_events += self.rentals.on_lap_aborted(reason=gev["reason"])
-        running_on = TRACK_GP if self.gp_tracker.confirmed else TRACK_NORD if lap_live.get("active") else ""
+        # A Nordschleife lap is billed behind the fork to the GP track, so driving over there costs nothing
+        on_nord = bool(lap_live.get("active")) and int(lap_live.get("sector") or 0) >= PAST_GP_FORK_SECTOR
+        if not on_nord:
+            self._rental_skips_lap = False
+        running_on = TRACK_GP if self.gp_tracker.confirmed else TRACK_NORD if on_nord and not self._rental_skips_lap else ""
         if self.rentals.lap_running and self.rentals.lap_track != running_on:
             rental_events += self.rentals.on_lap_aborted()
         if is_rental_run and running_on and not self.rentals.lap_running:
-            rental_events += self.rentals.on_lap_started(car_model=raw_model, game_clock=game_clock, track=running_on)
+            started = self.rentals.on_lap_started(car_model=raw_model, game_clock=game_clock, track=running_on)
+            if any(e["kind"] == "rental_lap_unpaid" for e in started):
+                # Dropped at once: no time, no count, one warning, and nothing left to bill after a restart
+                if running_on == TRACK_GP:
+                    self.gp_tracker.drop_attempt()
+                else:
+                    self.lap_tracker.drop_attempt()
+                    self._rental_skips_lap = True  # for an exam lap, which goes on
+            rental_events += started
         for rev in rental_events:
             self._last_rental_live = dict(self.rentals.latest_live)
             await self._emit_rental_event(rev, include_fleet=False, economy_changed=bool(rev.get("economy_changed")))

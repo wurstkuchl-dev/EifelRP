@@ -573,7 +573,7 @@ class MessagesEngine:
             lap_lines.append(
                 f"• Minimum fee: €{min_fee:,.0f} (no lap driven)" if min_fee > 0.0 else f"• Lap fees: €{lap_fees:,.0f}"
             )
-            dmg = float(rec.get("cumulative_damage") or 0.0)
+            dmg = float(rec.get("damage_pts") or 0.0)
             ded = float(rec.get("deductible_eur") or 0.0)
             insp_bit = (
                 f"Clean return ({dmg:.0f} pts · €0 deductible)"
