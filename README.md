@@ -77,7 +77,7 @@ The full list of changes per version is in the [Changelog](CHANGELOG.md).
 - **Sat-nav:** top-down map, satellite view, speed limit signs, speed camera warnings, turn-by-turn directions with voice, 27 marked places.
 - **Economy:** you start with €5,000. Fuel, repairs and speeding tickets cost money.
 - **Garage:** 77 cars in 5 tiers to buy and trade in, with a logbook for each car. The first starter car is free.
-- **Track rentals:** rent a car you do not own for 1, 2 or 4 laps of the Nordschleife. A confirmed lap uses up a paid lap even if you abort it. With no laps left, every further lap is billed as overtime, including a NurbTaxi exam lap. The rental stays on the track and its car park: more than 45 seconds on public roads cost €350, then €500 every minute, and the third time the car is taken back.
+- **Track rentals:** rent a car you do not own and drive freely on the Nordschleife and the GP track. Booking and cancelling before the pickup are free. Every lap is billed when it starts, a GP lap costs 30 % of a Nordschleife lap, and it stays paid even if you abort it. Turning onto the GP track ends a Nordschleife lap. Returning the car without a single lap costs one GP lap. You pick it up and return it at the Touristenfahrten car park, in the historic paddock (Historisches Fahrerlager) or at the garages in the GP pit lane. Everywhere else off the tracks: more than 45 seconds on public roads cost €350, then €500 every minute, and the third time the car is taken back. Your own cars get no laps on the GP track.
 - **Jobs:** courier runs, passengers with star ratings, 8 special quests, and NurbTaxi after passing the exam on the Nordschleife.
 - **Radio:** 11 regional stations, plus search for others.
 

@@ -8,6 +8,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [Unreleased] - Career Edition
+
+### Added
+- Track rentals on the GP track: every lap there counts and is billed at 30 % of the Nordschleife lap of the same car, rounded to €10. A GP lap needs all gates in driving direction and at least 60 s. The time is shown in the message, on the rental card and on the receipt, but not saved: personal bests, the rival and the NurbTaxi license stay Nordschleife only. Your own cars get no laps there.
+- Two more places to pick up and return a rental: the historic paddock (Historisches Fahrerlager) and the garages in the GP pit lane. The route button leads to the nearest one, and messages name it.
+
+### Changed
+- Track rentals have no lap packs any more: booking is free and every confirmed lap is billed when it starts, by the track it is driven on. A lap you abort stays paid. The pack discount, the extra lap and the overtime surcharge are gone. Returning the car without a single lap costs one GP lap, cancelling before the pickup is free.
+- The rental card and the receipt list laps, best time and cost for each track.
+- A rental from an older version keeps its paid laps: they are driven without a new booking, on either track, then each lap is billed.
+
+### Fixed
+- Turning onto the GP track after Tiergarten ends a Nordschleife lap ("Turned onto the GP track"), also in your own car, in an exam lap and with a NurbTaxi guest. It used to keep running there. Before the lap is confirmed, the attempt is dropped without costs.
+- The close button of the rental receipt works again, and a car handed back away from the rental sites by switching cars is no longer called a clean return.
+
 ## [0.3.0.3] - 2026-12-23 - Career Edition
 
 Based on EifelRP v0.3.0.
