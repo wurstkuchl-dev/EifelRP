@@ -8,7 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
-## [Unreleased] - Career Edition
+## [0.3.0.4] - 2026-12-23 - Career Edition
+
+Based on EifelRP v0.3.0.
 
 ### Added
 - Track rentals on the GP track: every lap there counts and is billed at 30 % of the Nordschleife lap of the same car, rounded to €10. A GP lap needs all gates in driving direction and at least 60 s. The time is shown in the message, on the rental card and on the receipt, but not saved: personal bests, the rival and the NurbTaxi license stay Nordschleife only. Your own cars get no laps there.

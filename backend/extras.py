@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 EDITION_NAME = "EifelRP Career Edition"
-EDITION_VERSION = "0.3.0.3"  # upstream version plus our own build number
+EDITION_VERSION = "0.3.0.4"  # upstream version plus our own build number
 
 SETTINGS_FILE = Path(__file__).resolve().parent.parent / "data" / "extras.json"
 CHOICES = {"language": ("auto", "de", "en"), "updates": ("off", "ask", "auto")}  # all other settings are on/off
