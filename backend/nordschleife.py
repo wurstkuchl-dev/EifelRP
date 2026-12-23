@@ -7,9 +7,9 @@ OpenFreeMap z=14 raceway geometry) — no unverified shared-memory lap offsets.
 
 Gates are ordered clockwise from Antoniusbuche / Bridge (just southwest of the
 Touristenfahrten entry) around the entire Nordschleife loop to the Döttinger
-Höhe timing gantry (just northeast of the Devil's Diner exit). Both the 20.8 km
-Touristenfahrten layout (via Hohenrain / T13) and the 25.4 km GP+Nordschleife
-connection pass every gate in sequence.
+Höhe timing gantry (just northeast of the Devil's Diner exit). Only the 20.8 km
+Touristenfahrten layout (via Hohenrain / T13) counts: turning onto the GP track after
+Tiergarten ends the lap (Career Edition). GP laps are counted in backend/gp_track.py.
 
 Validation rules ("complete 3 laps without destroying your car"):
   - Must pass every intermediate sector sequentially in the forward direction.
@@ -111,6 +111,36 @@ BTG_GATES: tuple[tuple[str, float, float, float, float, float], ...] = (
 )
 
 TOTAL_BTG_GATES = len(BTG_GATES)
+
+# Career Edition: the GP track, same layout as BTG_GATES. Positions and directions from the cached raceway
+# lines and a live drive on 2026-12-23. The first gate is start/finish, on the straight before the pit garages
+# and wide enough for the pit lane. The outbound and return legs run as close as 70 m to each other, so every
+# gate also checks the driving direction.
+GP_GATES: tuple[tuple[str, float, float, float, float, float], ...] = (
+    ("GP Start / Finish", 2640.0, 6087.0, -0.70, 0.71, 42.0),
+    ("Mercedes-Arena", 2130.0, 6278.0, -0.99, 0.12, 45.0),
+    ("Ford-Kurve", 2048.0, 6790.0, -0.25, 0.97, 45.0),
+    ("Dunlop-Kehre", 1762.0, 7346.0, -0.99, -0.05, 50.0),
+    ("Schumacher-S", 1934.0, 6926.0, 0.0, -1.0, 50.0),
+    ("Bit-Kurve", 1878.0, 6380.0, -0.05, -1.0, 50.0),
+    ("Advan-Bogen", 2099.0, 6082.0, 0.80, -0.60, 50.0),
+    ("Coca-Cola-Kurve", 2790.0, 5818.0, 0.98, 0.05, 40.0),
+)
+
+# Points on the way onto the GP track where a Nordschleife lap ends: the link road behind the fork at
+# Hohenrain (119 m from the Nordschleife), then start/finish and the first GP gate as a safety net.
+GP_TURNOFF: tuple[tuple[float, float, float], ...] = (
+    (2841.0, 5897.0, 32.0),
+    (GP_GATES[0][1], GP_GATES[0][2], GP_GATES[0][5]),
+    (GP_GATES[1][1], GP_GATES[1][2], GP_GATES[1][5]),
+)
+GP_TURNOFF_REASON = "Turned onto the GP track"
+
+
+def in_gp_area(x: float, z: float) -> bool:
+    """Return True inside the area of the GP track. The Nordschleife section south of it stays outside."""
+    return 1640.0 <= x <= 2880.0 and 5800.0 <= z <= 7420.0 and (x >= 2600.0 or z >= 5890.0)
+
 
 # Official German Nordschleife corner & section zones along the calibrated
 # OpenFreeMap z=14 clockwise BTG centerline (total ~20,432 m, Antoniusbuche -> Gantry).
@@ -761,6 +791,13 @@ class NordschleifeLapTracker:
         # Without cached raceway geometry the armed lap is the only hint left
         return self._armed and not self._raceway_grid
 
+    def is_on_gp_track(self, x: float, z: float) -> bool:
+        """Return True on the GP track including pit lane and run-off (same band as an armed lap)."""
+        if not in_gp_area(x, z):
+            return False
+        near = self.distance_to_raceway(x, z, max_dist=LAP_TRACK_BAND_M) is not None
+        return near or not self._raceway_grid
+
     def _clear_attempt(self) -> None:
         self._armed = False
         self._confirmed = False
@@ -1141,6 +1178,8 @@ class NordschleifeLapTracker:
                     self._off_track_m += step_m
                 if self._off_track_m > LAP_LEAVE_TRACK_M:
                     self._invalidate("Left the track", ts=ts, game_clock=game_clock, is_taxi_run=is_taxi_run, events=events)
+                elif any(_seg_point_dist(prev_x, prev_z, x, z, gx, gz) <= rad for gx, gz, rad in GP_TURNOFF):
+                    self._invalidate(GP_TURNOFF_REASON, ts=ts, game_clock=game_clock, is_taxi_run=is_taxi_run, events=events)
                 elif self._confirmed and self._next_idx >= 3:
                     # Back at the Bridge without the Gantry: a gate was missed, the lap can no longer finish
                     _, bx, bz, bdx, bdz, brad = BTG_GATES[0]
