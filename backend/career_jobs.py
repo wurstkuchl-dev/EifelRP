@@ -807,6 +807,8 @@ class CareerJobs:
             return offer
         states = self.regulars.works_states()
         free = [c for c in TEST_CLIENTS if not (states.get(c) or {}).get("block_left")] or list(TEST_CLIENTS)
+        # The client whose run was broken off is back at level 0 by now: leave him out, the offer goes to another one.
+        free = [c for c in free if c != offer.get("client")] or free
         client = self._rng.choice([c for c in free if not (states.get(c) or {}).get("level")] or free)
         o = dict(offer.get("plain_offer") or offer)
         o.update(client=client, cargo=f"{client} · {len(o['tasks'])} sections")

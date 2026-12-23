@@ -24,6 +24,7 @@ Based on EifelRP v0.3.0.
 - A rental from an older version keeps its paid laps: they are driven without a new booking, on either track, then each lap is billed.
 
 ### Fixed
+- A test run broken off after the start goes back on the board for another manufacturer. It could land with the same one again.
 - Turning onto the GP track after Tiergarten ends a Nordschleife lap. It used to keep running there. In your own car and in a rental the attempt is dropped without a failed lap or a message, an exam lap and a NurbTaxi run end with the reason "Turned onto the GP track".
 - The close button of the rental receipt works again, and a car handed back away from the rental sites by switching cars is no longer called a clean return. Receipt and message show the damage points instead of 0.
 
