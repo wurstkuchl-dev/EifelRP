@@ -1610,6 +1610,7 @@
     ["Finish at {p}", "Ziel bei {p}"],
     ["Collect the {p}", "{p} abholen"],
     ["Deliver the {p}", "{p} abliefern"],
+    ["Get into a {x} at {y} to start the transfer", "Steig an der Garage {y} in einen {x} um, dann startet die Überführung"],
     ["Get into a {x} in ACE to start the transfer", "Steig in ACE in einen {x}, um die Überführung zu starten"],
     ["Switch back to the {x} to continue", "Wechsle zurück in den {x}, um weiterzumachen"],
     ["Needs {n} seats", "Braucht {n} Sitze"],

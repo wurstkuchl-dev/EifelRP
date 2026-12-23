@@ -498,7 +498,8 @@ class CareerJobs:
         ]
         cars = [c for c in fitting if c["id"] not in owned] or fitting
         car = self._rng.choice(cars)
-        sources = [p for p in pois if p.get("category") in ("garage", "delivery")] or list(pois)
+        # Pickup is always a garage: that is where the game lets you switch into the customer's car.
+        sources = [p for p in pois if p.get("category") == "garage"] or list(pois)
         pairs = [(a, b) for a in sources for b in pois if a is not b]
         self._rng.shuffle(pairs)
         for a, b in pairs[:30]:
@@ -950,6 +951,10 @@ class CareerJobs:
             if _car_matches(_model(telemetry), str(active.get("car_catalog_id") or ""), str(active.get("car_name") or "")):
                 return True, None
             if int(active.get("stop_idx") or 0) == 0:
+                stops = active.get("stops") or [{}]
+                where = str(stops[0].get("name") or "").strip()
+                if where:
+                    return False, f"Get into a {active.get('car_name')} at {where} to start the transfer"
                 return False, f"Get into a {active.get('car_name')} in ACE to start the transfer"
             return False, f"Switch back to the {active.get('car_name')} to continue"
         if not vehicle_allowed:
