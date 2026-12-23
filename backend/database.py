@@ -2339,7 +2339,7 @@ class EifelDatabase:
                 str(rec.get("catalog_id") or ""),
                 str(rec.get("car_name") or ""),
                 str(rec.get("tier") or "street"),
-                int(rec.get("laps_booked") or 1),
+                int(rec.get("laps_booked", 1) or 0),
                 int(rec.get("laps_completed") or 0),
                 int(rec.get("overtime_laps") or 0),
                 round(float(rec.get("rental_fee_eur") or 0.0), 2),

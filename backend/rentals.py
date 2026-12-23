@@ -5,18 +5,20 @@ Rent4Ring / RSRNurburg-inspired track-day rental agency located right at the
 Touristenfahrten Garage & Devil's Diner parking lot:
 
   - Every unowned Tier 2–5 vehicle in the 77-car AC EVO dealership catalog can
-    be rented in 1-lap, 2-lap, or 4-lap Touristenfahrten packs (plus +1 lap
-    add-ons while active).
+    be rented. Booking is free: every confirmed lap is billed when it starts, by
+    the track it is driven on (Nordschleife, or GP track for 30 % of that).
+    A returned car without a single billed lap costs one GP lap.
   - Supports BOTH seamless flows:
       1. Book first in Garage -> Rentals, then swap into the car at AC EVO's
-         Touristenfahrten Garage (100% refundable if cancelled before pickup).
+         Touristenfahrten Garage (free to cancel before pickup).
       2. Already seated in an unowned T2–T5 car at Touristenfahrten -> 1-tap
          "Rent Current Car" activates immediately.
-  - Track-only geofence: allowed inside the Touristenfahrten parking lot /
-    Garage / Devil's Diner and on the Nordschleife track corridor. Driving out
-    onto public Eifel roads triggers a live 45-second warning countdown,
-    followed by escalating unauthorized road-use fines (€350 -> €500 -> €500
-    repossession) until returned.
+  - Pickup and free return at three sites: the Touristenfahrten parking lot, the
+    historic paddock and the garages in the GP pit lane.
+  - Track-only geofence: allowed at the rental sites, on the Nordschleife and on
+    the GP track. Driving out onto public Eifel roads triggers a live 45-second
+    warning countdown, followed by escalating unauthorized road-use fines
+    (€350 -> €500 -> €500 repossession) until returned.
   - Reset-proof damage tracking bills a proportional deductible on return (€0
     if returned clean with <= 5 pts new damage).
   - Rented cars are unlocked for Touristenfahrten laps, BTG personal bests,
@@ -40,7 +42,9 @@ from backend.car_catalog import (
     tier_info,
 )
 from backend.database import EifelDatabase
+from backend.gp_track import PADDOCK_X, PADDOCK_Z, PIT_GARAGE_X, PIT_GARAGE_Z, is_at_paddock, is_at_pit_garage
 from backend.nordschleife import _extract_damage as extract_car_damage
+from backend.nordschleife import format_lap_time
 from backend.telemetry import is_eifel_free_roam
 
 # Touristenfahrten Parking Lot + Garage + Devil's Diner + Toll Chute geofence
@@ -58,7 +62,10 @@ TF_PICKUP_X = 3962.6
 TF_PICKUP_Z = 4844.5
 
 RENTABLE_TIERS: tuple[str, ...] = ("street", "sport", "super", "gt")
-LAP_PACKS: tuple[int, ...] = (1, 2, 4)
+TRACK_NORD = "nordschleife"
+TRACK_GP = "gp"
+TRACK_LABELS: dict[str, str] = {TRACK_NORD: "Nordschleife", TRACK_GP: "GP"}
+GP_LAP_SHARE = 0.30  # price of a GP lap as a share of the Nordschleife lap in the same car
 
 OFF_ZONE_DEBOUNCE_SEC = 2.0
 OFF_ZONE_GRACE_SEC = 45.0
@@ -101,8 +108,31 @@ def is_in_tf_lot(x: float, z: float) -> bool:
     return math.hypot(x - TF_LOT_CENTER_X, z - TF_LOT_CENTER_Z) <= TF_LOT_RADIUS_M
 
 
+# Place names, not translated: they are also used as the name of the waypoint
+RENTAL_SITES: tuple[dict[str, Any], ...] = (
+    {"name": "Touristenfahrten Garage", "x": TF_PICKUP_X, "z": TF_PICKUP_Z},
+    {"name": "Historisches Fahrerlager", "x": PADDOCK_X, "z": PADDOCK_Z},
+    {"name": "GP Boxengasse", "x": PIT_GARAGE_X, "z": PIT_GARAGE_Z},
+)
+
+
+def rental_site_at(x: float, z: float) -> str:
+    """Return the name of the rental site (pickup and free return) at (x, z), or ''."""
+    if is_in_tf_lot(x, z):
+        return RENTAL_SITES[0]["name"]
+    if is_at_paddock(x, z):
+        return RENTAL_SITES[1]["name"]
+    if is_at_pit_garage(x, z):
+        return RENTAL_SITES[2]["name"]
+    return ""
+
+
+def nearest_rental_site(x: float, z: float) -> dict[str, Any]:
+    return min(RENTAL_SITES, key=lambda s: math.hypot(x - s["x"], z - s["z"]))
+
+
 def compute_rental_quote(car: dict[str, Any]) -> dict[str, Any]:
-    """Compute realistic Rent4Ring-style per-lap rates, lap bundles & deductible cap."""
+    """Compute realistic Rent4Ring-style per-lap rates for both tracks & deductible cap."""
     tier = str(car.get("tier") or "street")
     price = float(car.get("price_eur") or 12000.0)
     if tier == "street":
@@ -114,22 +144,11 @@ def compute_rental_quote(car: dict[str, Any]) -> dict[str, Any]:
     else:  # gt
         base = _round_10(max(1250.0, min(2600.0, 800.0 + price * 0.0042)))
 
-    pack_1 = base
-    pack_2 = _round_10(base * 1.85)
-    pack_4 = _round_10(base * 3.40)
-    addon_1 = _round_10(base * 0.95)
-    overtime_1 = _round_10(base * 1.25)
-    cap = float(TIER_DEDUCTIBLE_CAP.get(tier, 900.0))
-    rate = float(TIER_DAMAGE_RATE.get(tier, 7.0))
-
     return {
-        "lap_1_eur": pack_1,
-        "lap_2_eur": pack_2,
-        "lap_4_eur": pack_4,
-        "addon_lap_eur": addon_1,
-        "overtime_lap_eur": overtime_1,
-        "deductible_cap_eur": cap,
-        "damage_rate_eur": rate,
+        "lap_nord_eur": base,
+        "lap_gp_eur": _round_10(base * GP_LAP_SHARE),
+        "deductible_cap_eur": float(TIER_DEDUCTIBLE_CAP.get(tier, 900.0)),
+        "damage_rate_eur": float(TIER_DAMAGE_RATE.get(tier, 7.0)),
     }
 
 
@@ -157,6 +176,26 @@ def _car_matches_rental(raw_model: str, rental: dict[str, Any] | None) -> bool:
     return bool(norm_raw and norm_name and norm_raw == norm_name)
 
 
+def _upgrade_active(act: dict[str, Any]) -> dict[str, Any]:
+    """Convert a rental saved by v0.3.0.3 or older. Its paid laps stay in `laps_remaining` and are driven
+    without a new booking, on either track. After that every lap is billed like in a new rental."""
+    car = CAR_BY_ID.get(str(act.get("catalog_id") or ""))
+    quote = compute_rental_quote(car or {"tier": act.get("tier")})
+    new = {k: v for k, v in act.items() if k not in ("addon_lap_eur", "overtime_lap_eur")}
+    new["lap_nord_eur"], new["lap_gp_eur"] = quote["lap_nord_eur"], quote["lap_gp_eur"]
+    new["laps_nord"], new["laps_gp"] = int(act.get("laps_completed") or 0), 0
+    new["best_gp_sec"] = None
+    if act.get("lap_running"):
+        # Old saves take a paid lap off when it ends, new ones when it starts
+        new["laps_remaining"] = max(0, int(act.get("laps_remaining") or 0) - 1)
+        new["lap_track"] = TRACK_NORD
+    return new
+
+
+def _paid_for_laps(act: dict[str, Any]) -> float:
+    return round(float(act.get("rental_fee_eur") or 0.0) + float(act.get("overtime_fee_eur") or 0.0), 2)
+
+
 class RentalEngine:
     """Manages EifelRentals Nordschleife track rentals, geofence fines & returns."""
 
@@ -165,10 +204,15 @@ class RentalEngine:
         db: EifelDatabase,
         *,
         is_on_track_fn: Callable[[float, float], bool] | None = None,
+        is_on_gp_fn: Callable[[float, float], bool] | None = None,
     ) -> None:
         self.db = db
         self._is_on_track_fn = is_on_track_fn
+        self._is_on_gp_fn = is_on_gp_fn
         self.active: dict[str, Any] | None = db.get_active_rental()
+        if self.active is not None and "lap_gp_eur" not in self.active:
+            self.active = _upgrade_active(self.active)
+            db.set_active_rental(self.active)
         self.last_receipt: dict[str, Any] | None = None
 
         # Runtime live tracking state (non-persisted high-frequency counters)
@@ -179,6 +223,7 @@ class RentalEngine:
         self._off_zone_countdown: float = 0.0
         self._car_mismatch_sec: float = 0.0
         self._last_in_lot: bool = True
+        self._last_xz: tuple[float, float] = (TF_PICKUP_X, TF_PICKUP_Z)
         self._last_zone_name: str = "lot"
         self.latest_live: dict[str, Any] = self._build_live_status()
 
@@ -189,6 +234,12 @@ class RentalEngine:
             except Exception:
                 return False
         return False
+
+    def _track_at(self, x: float, z: float) -> str:
+        """Return which track (x, z) lies on, or ''."""
+        if not self._is_on_track(x, z):
+            return ""
+        return TRACK_GP if callable(self._is_on_gp_fn) and self._is_on_gp_fn(x, z) else TRACK_NORD
 
     def _reset_runtime(self) -> None:
         self._last_tick_ts = None
@@ -211,6 +262,9 @@ class RentalEngine:
                 "status": "none",
                 "in_lot": bool(in_lot) if in_lot is not None else False,
                 "on_track": bool(on_track) if on_track is not None else False,
+                "track": "",
+                "site": "",
+                "nearest_site": dict(RENTAL_SITES[0]),
                 "off_zone_warned": False,
                 "off_zone_countdown_sec": 0.0,
                 "off_zone_strikes": 0,
@@ -222,6 +276,7 @@ class RentalEngine:
         est_ded = compute_deductible(tier, dmg)
         lot_flag = self._last_in_lot if in_lot is None else bool(in_lot)
         trk_flag = (self._last_zone_name == "track") if on_track is None else bool(on_track)
+        x, z = self._last_xz
         return {
             "has_rental": True,
             "status": str(act.get("status") or "reserved"),
@@ -229,15 +284,21 @@ class RentalEngine:
             "car_name": str(act.get("car_name") or ""),
             "tier": tier,
             "tier_code": str(act.get("tier_code") or "T2"),
-            "laps_booked": int(act.get("laps_booked") or 1),
             "laps_completed": int(act.get("laps_completed") or 0),
+            "laps_nord": int(act.get("laps_nord") or 0),
+            "laps_gp": int(act.get("laps_gp") or 0),
+            "best_lap_sec": act.get("best_lap_sec"),
+            "best_gp_sec": act.get("best_gp_sec"),
             "laps_remaining": int(act.get("laps_remaining") or 0),
-            "overtime_laps": int(act.get("overtime_laps") or 0),
+            "laps_fee_eur": _paid_for_laps(act),
             "cumulative_damage": round(dmg, 1),
             "est_deductible_eur": est_ded,
             "fines_eur": round(float(act.get("fines_eur") or 0.0), 2),
             "in_lot": lot_flag,
             "on_track": trk_flag,
+            "track": self._track_at(x, z) if trk_flag else "",
+            "site": rental_site_at(x, z) if lot_flag else "",
+            "nearest_site": dict(nearest_rental_site(x, z)),
             "off_zone_warned": bool(self._off_zone_warned),
             "off_zone_countdown_sec": int(math.ceil(max(0.0, self._off_zone_countdown))) if self._off_zone_warned else 0,
             "off_zone_strikes": int(act.get("off_zone_strikes") or 0),
@@ -273,8 +334,9 @@ class RentalEngine:
         if telemetry and telemetry.get("connected") and is_eifel_free_roam(telemetry):
             car = telemetry.get("car") or {}
             x, z = float(car.get("x") or 0.0), float(car.get("z") or 0.0)
-            in_lot = is_in_tf_lot(x, z)
+            in_lot = bool(rental_site_at(x, z))
             on_track = self._is_on_track(x, z)
+            self._last_xz = (x, z)
             raw_model = str((telemetry.get("driver") or {}).get("car_model") or "").strip()
 
         quick_rent_car: dict[str, Any] | None = None
@@ -295,11 +357,7 @@ class RentalEngine:
             "quick_rent": quick_rent_car,
             "last_receipt": dict(self.last_receipt) if self.last_receipt else None,
             "history": self.db.list_rental_history(limit=12),
-            "pickup_poi": {
-                "name": "Touristenfahrten Garage",
-                "x": TF_PICKUP_X,
-                "z": TF_PICKUP_Z,
-            },
+            "sites": [dict(s) for s in RENTAL_SITES],
             "rules": {
                 "grace_sec": int(OFF_ZONE_GRACE_SEC),
                 "fine_first_eur": OFF_ZONE_FINE_1_EUR,
@@ -324,12 +382,11 @@ class RentalEngine:
     def book_rental(
         self,
         catalog_id: str,
-        laps: int,
         *,
         owned_catalog_ids: set[str],
         telemetry: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Book a 1, 2, or 4-lap track rental at Touristenfahrten."""
+        """Book a track rental. Free of charge, laps are billed one by one as they start."""
         if self.active is not None:
             raise ValueError(
                 f"You already have an active rental ({self.active['car_name']}). Return or cancel it first."
@@ -343,27 +400,20 @@ class RentalEngine:
         if cid in owned_catalog_ids:
             raise ValueError(f"You already own the {car['name']} — drive it free from My Cars!")
 
-        lap_count = int(laps)
-        if lap_count not in LAP_PACKS:
-            raise ValueError("Choose a 1, 2, or 4 lap rental package.")
-
         quote = compute_rental_quote(car)
-        fee = float(quote[f"lap_{lap_count}_eur"])
-        wallet = self.db.get_wallet()
-        if float(wallet["balance"]) < fee:
-            need = fee - float(wallet["balance"])
-            raise ValueError(f"Need €{need:,.0f} more in EifelBank to rent the {car['name']} ({lap_count}L).")
+        nord_fee, gp_fee = float(quote["lap_nord_eur"]), float(quote["lap_gp_eur"])
+        balance = float(self.db.get_wallet()["balance"])
+        if balance < gp_fee:  # the least a rental costs
+            raise ValueError(f"Need €{gp_fee - balance:,.0f} more in EifelBank to rent the {car['name']}.")
 
-        game_clock = str(((telemetry or {}).get("clock") or {}).get("formatted") or "")
-        noun = "lap" if lap_count == 1 else "laps"
-        # Check whether player is ALREADY seated in this car inside Touristenfahrten Lot / Track!
+        # Check whether player is ALREADY seated in this car at a rental site or on the track!
         immediate_active = False
         init_dmg = 0.0
         if telemetry and telemetry.get("connected") and is_eifel_free_roam(telemetry):
             raw_model = str((telemetry.get("driver") or {}).get("car_model") or "").strip()
             car_obj = telemetry.get("car") or {}
             x, z = float(car_obj.get("x") or 0.0), float(car_obj.get("z") or 0.0)
-            in_zone = is_in_tf_lot(x, z) or self._is_on_track(x, z)
+            in_zone = bool(rental_site_at(x, z)) or self._is_on_track(x, z)
             if in_zone and _car_matches_rental(raw_model, {"catalog_id": cid, "car_name": car["name"]}):
                 immediate_active = True
                 if telemetry.get("physics_valid", True) is not False:
@@ -379,85 +429,80 @@ class RentalEngine:
             "tier_code": t_meta["code"],
             "tier_label": t_meta["label"],
             "status": "active" if immediate_active else "reserved",
-            "laps_booked": lap_count,
+            "lap_nord_eur": nord_fee,
+            "lap_gp_eur": gp_fee,
+            "laps_booked": 0,  # billed laps, more than laps_completed if some did not count
             "laps_completed": 0,
-            "laps_remaining": lap_count,
+            "laps_nord": 0,
+            "laps_gp": 0,
+            "laps_remaining": 0,  # laps paid in advance, only from rentals of v0.3.0.3 and older
             "overtime_laps": 0,
-            "rental_fee_eur": fee,
+            "rental_fee_eur": 0.0,
             "overtime_fee_eur": 0.0,
-            "addon_lap_eur": quote["addon_lap_eur"],
-            "overtime_lap_eur": quote["overtime_lap_eur"],
             "deductible_cap_eur": quote["deductible_cap_eur"],
             "cumulative_damage": 0.0,
             "fines_eur": 0.0,
             "off_zone_strikes": 0,
             "best_lap_sec": None,
+            "best_gp_sec": None,
             "booked_at": now_iso,
             "started_at": now_iso if immediate_active else "",
         }
-        with self.db.transaction():  # fee and rental together, never a paid rental that is not there
-            self.db.record_transaction(
-                kind="rental",
-                category="rent",
-                amount=-fee,
-                title=f"EifelRentals · {car['name']}",
-                detail=f"{lap_count} {noun} · Touristenfahrten Track Rental",
-                car_model=car["name"],
-                game_clock=game_clock,
-            )
-            self.db.set_active_rental(booked)
+        self.db.set_active_rental(booked)
         self._reset_runtime()
         self.last_receipt = None
         self.active = booked
         if immediate_active:
             self._last_damage = init_dmg
-            self._last_in_lot = True
-        self.latest_live = self._build_live_status(in_lot=immediate_active)
+            self._last_in_lot = bool(rental_site_at(x, z))
+            self._last_xz = (x, z)
+        self.latest_live = self._build_live_status()
 
         if immediate_active:
             ev = {
                 "kind": "rental_started",
                 "title": "Rental Active · Keys Live",
-                "message": f"{car['name']} ({lap_count} {noun} · €{fee:,.0f}) — head to the Touristenfahrten barrier!",
+                "message": f"{car['name']} · Nordschleife lap €{nord_fee:,.0f} · GP lap €{gp_fee:,.0f}",
                 "icon": "🔑",
                 "car_name": car["name"],
                 "tier_code": t_meta["code"],
-                "laps_booked": lap_count,
-                "rental_fee_eur": fee,
+                "lap_nord_eur": nord_fee,
+                "lap_gp_eur": gp_fee,
             }
         else:
             ev = {
                 "kind": "rental_reserved",
                 "title": "Rental Reserved",
-                "message": f"{car['name']} ({lap_count} {noun} · €{fee:,.0f}) — switch into it at Touristenfahrten Garage to start.",
+                "message": f"{car['name']} — switch into it at a rental site to start. Cancelling before pickup is free.",
                 "icon": "🎟",
                 "car_name": car["name"],
                 "tier_code": t_meta["code"],
-                "laps_booked": lap_count,
-                "rental_fee_eur": fee,
+                "lap_nord_eur": nord_fee,
+                "lap_gp_eur": gp_fee,
             }
         return dict(self.active), ev
 
     def cancel_reservation(self, *, telemetry: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Cancel a reserved rental before pickup for a full 100% refund."""
+        """Cancel a reserved rental before pickup, free of charge. Refunds the lap pack of a v0.3.0.3 booking."""
         act = self.active
         if not act:
             raise ValueError("No active rental to cancel.")
         if act.get("status") != "reserved":
-            raise ValueError("Rental is already active — use Return Rental once back in the Touristenfahrten lot.")
+            raise ValueError("Rental is already active — use Return Rental at a rental site.")
 
         refund = float(act.get("rental_fee_eur") or 0.0)
         game_clock = str(((telemetry or {}).get("clock") or {}).get("formatted") or "")
         with self.db.transaction():  # refund and removal together, never a second refund
-            self.db.record_transaction(
-                kind="rental_refund",
-                category="refund",
-                amount=refund,
-                title=f"EifelRentals Refund · {act['car_name']}",
-                detail="Cancelled before pickup (100% refund)",
-                car_model=str(act.get("car_name") or ""),
-                game_clock=game_clock,
-            )
+            if refund > 0.0:
+                self.db.record_transaction(
+                    kind="rental_refund",
+                    category="refund",
+                    amount=refund,
+                    title=f"EifelRentals Refund · {act['car_name']}",
+                    detail="Cancelled before pickup (100% refund)",
+                    car_model=str(act.get("car_name") or ""),
+                    game_clock=game_clock,
+                )
             self.db.set_active_rental(None)
         car_name = str(act["car_name"])
         self.active = None
@@ -466,48 +511,11 @@ class RentalEngine:
         return {
             "kind": "rental_cancelled",
             "title": "Reservation Cancelled",
-            "message": f"Refunded €{refund:,.0f} for {car_name}.",
+            "message": f"Refunded €{refund:,.0f} for {car_name}." if refund > 0.0 else f"{car_name} · no charge",
             "icon": "↩",
             "car_name": car_name,
             "refund_eur": refund,
         }
-
-    def add_lap(self, *, telemetry: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Purchase +1 discounted extra lap on the current reservation or active rental."""
-        act = self.active
-        if not act:
-            raise ValueError("No active rental.")
-        fee = float(act.get("addon_lap_eur") or 200.0)
-        wallet = self.db.get_wallet()
-        if float(wallet["balance"]) < fee:
-            need = fee - float(wallet["balance"])
-            raise ValueError(f"Need €{need:,.0f} more in EifelBank to add an extra lap.")
-
-        game_clock = str(((telemetry or {}).get("clock") or {}).get("formatted") or "")
-        new = dict(act)
-        new["laps_booked"] = int(act.get("laps_booked") or 1) + 1
-        new["laps_remaining"] = int(act.get("laps_remaining") or 0) + 1
-        new["rental_fee_eur"] = round(float(act.get("rental_fee_eur") or 0.0) + fee, 2)
-        with self.db.transaction():  # fee and lap together
-            self.db.record_transaction(
-                kind="rental",
-                category="rent",
-                amount=-fee,
-                title=f"EifelRentals +1 Lap · {act['car_name']}",
-                detail="Additional Touristenfahrten lap pack",
-                car_model=str(act.get("car_name") or ""),
-                game_clock=game_clock,
-            )
-            self.db.set_active_rental(new)
-        act.update(new)
-        self.latest_live = self._build_live_status()
-        ev = {
-            "kind": "rental_lap_added",
-            "title": "+1 Lap Added",
-            "message": f"{act['car_name']} now has {act['laps_remaining']} lap{'s' if act['laps_remaining'] != 1 else ''} remaining (€{fee:,.0f}).",
-            "icon": "🏁",
-        }
-        return dict(act), ev
 
     def _finalize_return(
         self,
@@ -528,12 +536,23 @@ class RentalEngine:
         deductible = compute_deductible(tier, dmg_pts)
         recovery_fee = RECOVERY_TOW_FEE_EUR if charge_recovery else 0.0
 
-        rental_fee = float(act.get("rental_fee_eur") or 0.0)
+        min_fee = 0.0 if _paid_for_laps(act) > 0.0 else float(act.get("lap_gp_eur") or 0.0)
+        rental_fee = float(act.get("rental_fee_eur") or 0.0) + min_fee
         overtime_fee = float(act.get("overtime_fee_eur") or 0.0)
         fines_eur = float(act.get("fines_eur") or 0.0)
         total_cost = round(rental_fee + overtime_fee + deductible + fines_eur + recovery_fee, 2)
 
         with self.db.transaction():
+            if min_fee > 0.0:
+                self.db.record_transaction(
+                    kind="rental",
+                    category="rent",
+                    amount=-min_fee,
+                    title=f"EifelRentals Minimum Fee · {car_name}",
+                    detail="Returned without a lap (price of one GP lap)",
+                    car_model=car_name,
+                    game_clock=game_clock,
+                )
             if deductible > 0.0:
                 self.db.record_transaction(
                     kind="rental_damage",
@@ -550,7 +569,7 @@ class RentalEngine:
                     category="fine",
                     amount=-recovery_fee,
                     title=f"EifelRentals Recovery · {car_name}",
-                    detail="Returned outside Touristenfahrten Parking Lot",
+                    detail="Returned away from the rental sites",
                     car_model=car_name,
                     game_clock=game_clock,
                 )
@@ -576,14 +595,24 @@ class RentalEngine:
                 }
             )
             self.db.set_active_rental(None)
+        # The history has no columns per track, so the split is only part of this receipt
+        for key in ("laps_nord", "laps_gp"):
+            receipt[key] = int(act.get(key) or 0)
+        receipt["best_gp_sec"] = act.get("best_gp_sec")
+        receipt["min_fee_eur"] = min_fee
         self.last_receipt = receipt
         self.active = None
         self._reset_runtime()
         self.latest_live = self._build_live_status()
 
         parts: list[str] = []
-        laps_done = int(receipt["laps_completed"])
-        parts.append(f"{laps_done} lap{'s' if laps_done != 1 else ''}")
+        for track, key in ((TRACK_NORD, "laps_nord"), (TRACK_GP, "laps_gp")):
+            if receipt[key]:
+                parts.append(f"{TRACK_LABELS[track]}: {receipt[key]} lap{'s' if receipt[key] != 1 else ''}")
+        if not parts:
+            parts.append("0 laps")
+        if min_fee > 0.0:
+            parts.append(f"€{min_fee:,.0f} minimum fee")
         if deductible > 0.0:
             parts.append(f"€{deductible:,.0f} damage deductible")
         else:
@@ -608,7 +637,7 @@ class RentalEngine:
         telemetry: dict[str, Any] | None = None,
         force_away: bool = False,
     ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-        """Return an active rental (free inside Touristenfahrten Lot, €150 tow if away)."""
+        """Return an active rental (free at a rental site, €150 tow if away)."""
         act = self.active
         if not act:
             raise ValueError("No active rental to return.")
@@ -617,6 +646,7 @@ class RentalEngine:
             return None, ev
 
         in_lot = False
+        site = nearest_rental_site(*self._last_xz)["name"]
         speed_kmh = 0.0
         game_clock = ""
         if telemetry and telemetry.get("connected"):
@@ -624,13 +654,15 @@ class RentalEngine:
             car = telemetry.get("car") or {}
             speed_kmh = float(car.get("speed_kmh") or 0.0)
             if is_eifel_free_roam(telemetry):
-                in_lot = is_in_tf_lot(float(car.get("x") or 0.0), float(car.get("z") or 0.0))
+                x, z = float(car.get("x") or 0.0), float(car.get("z") or 0.0)
+                in_lot = bool(rental_site_at(x, z))
+                site = nearest_rental_site(x, z)["name"]
 
         if in_lot and speed_kmh > MANUAL_RETURN_MAX_SPEED_KMH:
-            raise ValueError("Slow down and park in the Touristenfahrten lot to return your rental.")
+            raise ValueError("Slow down and park at the rental site to return your rental.")
         if not in_lot and not force_away:
             raise ValueError(
-                "Drive back to the Touristenfahrten Parking Lot for a free return, "
+                f"Drive to a rental site for a free return (nearest: {site}), "
                 f"or use Remote Tow Return (€{RECOVERY_TOW_FEE_EUR:.0f} fee)."
             )
 
@@ -642,11 +674,16 @@ class RentalEngine:
 
     @property
     def lap_running(self) -> bool:
-        """A confirmed lap is under way. It uses up one lap however it ends, even across a restart."""
+        """A confirmed lap is under way. It is paid however it ends, even across a restart."""
         return bool(self.active and self.active.get("lap_running"))
 
-    def on_lap_started(self, *, car_model: str, game_clock: str = "") -> list[dict[str, Any]]:
-        """Note the confirmed lap and bill the overtime surcharge if no paid lap is left."""
+    @property
+    def lap_track(self) -> str:
+        """Track of the running lap: TRACK_NORD, TRACK_GP or ''."""
+        return str((self.active or {}).get("lap_track") or TRACK_NORD) if self.lap_running else ""
+
+    def on_lap_started(self, *, car_model: str, game_clock: str = "", track: str = TRACK_NORD) -> list[dict[str, Any]]:
+        """Bill the confirmed lap by its track. A lap paid in advance (v0.3.0.3) is used up instead."""
         act = self.active
         if not act or act.get("status") != "active":
             return []
@@ -654,22 +691,26 @@ class RentalEngine:
             return []
         new = dict(act)
         new["lap_running"] = True
-        if int(act.get("laps_remaining") or 0) > 0:
+        new["lap_track"] = track
+        prepaid = int(act.get("laps_remaining") or 0)
+        if prepaid > 0:
+            new["laps_remaining"] = prepaid - 1
             self.db.set_active_rental(new)
             act.update(new)
+            self.latest_live = self._build_live_status()
             return []
 
-        fee = float(act.get("overtime_lap_eur") or 250.0)
-        new["overtime_laps"] = int(act.get("overtime_laps") or 0) + 1
-        new["overtime_fee_eur"] = round(float(act.get("overtime_fee_eur") or 0.0) + fee, 2)
-        new["laps_remaining"] = 1
+        fee = float(act["lap_gp_eur"] if track == TRACK_GP else act["lap_nord_eur"])
+        new["laps_booked"] = int(act.get("laps_booked") or 0) + 1
+        new["rental_fee_eur"] = round(float(act.get("rental_fee_eur") or 0.0) + fee, 2)
+        label = TRACK_LABELS[track]
         with self.db.transaction():  # fee and lap together
             self.db.record_transaction(
                 kind="rental",
                 category="rent",
                 amount=-fee,
-                title=f"EifelRentals Overtime Lap · {act['car_name']}",
-                detail="Unpaid extra lap started (+25% overtime rate)",
+                title=f"EifelRentals {label} Lap · {act['car_name']}",
+                detail="Billed when the lap started",
                 car_model=str(act.get("car_name") or ""),
                 game_clock=game_clock,
             )
@@ -678,11 +719,10 @@ class RentalEngine:
         self.latest_live = self._build_live_status()
         return [
             {
-                "kind": "rental_overtime_lap",
-                "title": "Overtime Lap Billed",
-                "message": f"0 paid laps left — charged €{fee:,.0f} overtime lap for {act['car_name']}.",
-                "icon": "⏱",
-                "variant": "blitzer",
+                "kind": "rental_lap_billed",
+                "title": f"{label} Lap · -€{fee:,.0f}",
+                "message": f"{act['car_name']} · €{_paid_for_laps(act):,.0f} for laps so far",
+                "icon": "🔑",
                 "economy_changed": True,
             }
         ]
@@ -694,67 +734,63 @@ class RentalEngine:
         valid: bool,
         car_model: str,
         game_clock: str = "",
+        track: str = TRACK_NORD,
     ) -> list[dict[str, Any]]:
-        """Decrement remaining laps when a rented car finishes a Nordschleife BTG lap."""
+        """Count a finished lap of a rented car. `lap_time_sec` 0 means a lap without a time."""
         act = self.active
         if not act or act.get("status") != "active":
             return []
         if not _car_matches_rental(car_model, act):
             return []
 
+        laps_key, best_key = ("laps_gp", "best_gp_sec") if track == TRACK_GP else ("laps_nord", "best_lap_sec")
         new = dict(act)
         new["lap_running"] = False
         new["laps_completed"] = int(act.get("laps_completed") or 0) + 1
-        new["laps_remaining"] = max(0, int(act.get("laps_remaining") or 1) - 1)
-        if valid and lap_time_sec > 0.0:
-            prev_pb = act.get("best_lap_sec")
-            if prev_pb is None or lap_time_sec < float(prev_pb):
-                new["best_lap_sec"] = round(float(lap_time_sec), 2)
+        new[laps_key] = int(act.get(laps_key) or 0) + 1
+        timed = valid and lap_time_sec > 0.0
+        if timed and (act.get(best_key) is None or lap_time_sec < float(act[best_key])):
+            new[best_key] = round(float(lap_time_sec), 2)
         self.db.set_active_rental(new)
         act.update(new)
         self.latest_live = self._build_live_status()
 
-        rem = int(act["laps_remaining"])
-        if rem == 0:
-            return [
-                {
-                    "kind": "rental_laps_finished",
-                    "title": "Final Rental Lap Complete!",
-                    "message": f"Exit into Touristenfahrten Lot to return the {act['car_name']}, or tap +1 Lap.",
-                    "icon": "🏁",
-                }
-            ]
+        done = int(act[laps_key])
+        parts = [str(act["car_name"]), f"{done} lap{'s' if done != 1 else ''}"]
+        if act.get(best_key):
+            parts.append(f"best lap {format_lap_time(float(act[best_key]))}")
+        parts += self._prepaid_note()
+        label = TRACK_LABELS[track]
         return [
             {
-                "kind": "rental_lap_tick",
-                "title": f"Rental · {rem} Lap{'s' if rem != 1 else ''} Left",
-                "message": f"{act['car_name']} — stay on track or pit into Touristenfahrten Lot.",
-                "icon": "🔑",
+                "kind": "rental_lap_done",
+                "title": f"{label} Lap · {format_lap_time(lap_time_sec)}" if timed else f"{label} Lap Complete",
+                "message": " · ".join(parts),
+                "icon": "🏁",
             }
         ]
 
-    def on_lap_aborted(self) -> list[dict[str, Any]]:
-        """A confirmed lap ended without the finish: the lap is used up, but not counted as completed."""
+    def _prepaid_note(self) -> list[str]:
+        rem = int((self.active or {}).get("laps_remaining") or 0)
+        return [f"{rem} prepaid lap{'s' if rem != 1 else ''} left"] if rem else []
+
+    def on_lap_aborted(self, *, reason: str = "") -> list[dict[str, Any]]:
+        """A confirmed lap ended without the finish: it stays paid, but is not counted as completed."""
         act = self.active
         if not act or not act.get("lap_running"):
             return []
+        label = TRACK_LABELS[self.lap_track]
         new = dict(act)
         new["lap_running"] = False
-        new["laps_remaining"] = max(0, int(act.get("laps_remaining") or 1) - 1)
         self.db.set_active_rental(new)
         act.update(new)
         self.latest_live = self._build_live_status()
-        rem = int(act["laps_remaining"])
         return [
             {
-                "kind": "rental_lap_tick",
-                "title": f"Rental · {rem} Lap{'s' if rem != 1 else ''} Left",
-                "message": (
-                    f"{act['car_name']} — stay on track or pit into Touristenfahrten Lot."
-                    if rem
-                    else f"Exit into Touristenfahrten Lot to return the {act['car_name']}, or tap +1 Lap."
-                ),
-                "icon": "🔑",
+                "kind": "rental_lap_lost",
+                "title": f"{label} Lap Not Counted",
+                "message": " · ".join([reason or "Lap ended early", "the lap stays paid", *self._prepaid_note()]),
+                "icon": "✕",
             }
         ]
 
@@ -782,13 +818,15 @@ class RentalEngine:
 
         raw_model = str((frame.get("driver") or {}).get("car_model") or "").strip()
         game_clock = str((frame.get("clock") or {}).get("formatted") or "")
-        in_lot = is_in_tf_lot(x, z)
+        site_name = nearest_rental_site(x, z)["name"]
+        in_lot = bool(rental_site_at(x, z))
         on_track = self._is_on_track(x, z)
+        self._last_xz = (x, z)
         in_zone = in_lot or on_track
         matches_car = _car_matches_rental(raw_model, act)
         events: list[dict[str, Any]] = []
 
-        # 1. Reserved -> Active pickup once player switches into the booked car inside Touristenfahrten
+        # 1. Reserved -> Active pickup once player switches into the booked car at a rental site
         if act.get("status") == "reserved":
             if matches_car and in_zone:
                 act["status"] = "active"
@@ -801,12 +839,12 @@ class RentalEngine:
                     {
                         "kind": "rental_picked_up",
                         "title": f"Rental Active · {act['car_name']}",
-                        "message": f"{act['laps_remaining']} lap{'s' if act['laps_remaining'] != 1 else ''} ready — stay in Touristenfahrten & Nordschleife!",
+                        "message": f"Nordschleife lap €{float(act['lap_nord_eur']):,.0f} · GP lap €{float(act['lap_gp_eur']):,.0f}",
                         "icon": "🔑",
                         "car_name": str(act["car_name"]),
                         "tier_code": str(act.get("tier_code") or "T2"),
-                        "laps_booked": int(act.get("laps_booked") or 1),
-                        "laps_remaining": int(act.get("laps_remaining") or 1),
+                        "lap_nord_eur": float(act["lap_nord_eur"]),
+                        "lap_gp_eur": float(act["lap_gp_eur"]),
                     }
                 )
             self.latest_live = self._build_live_status(in_lot=in_lot, on_track=on_track)
@@ -816,7 +854,7 @@ class RentalEngine:
         if raw_model and not matches_car:
             self._car_mismatch_sec += dt
             if self._car_mismatch_sec >= CAR_SWAP_DEBOUNCE_SEC:
-                # Free return if swapped at Touristenfahrten Lot (either now or right before entering garage)
+                # Free return if swapped at a rental site (either now or right before entering garage)
                 charge_tow = not (in_lot or self._last_in_lot)
                 _receipt, ret_ev = self._finalize_return(
                     return_reason="returned_swap_lot" if not charge_tow else "returned_swap_away",
@@ -880,8 +918,8 @@ class RentalEngine:
                         "kind": "rental_off_zone_warning",
                         "title": "Return Rental · Track Only!",
                         "message": (
-                            f"You left the Ring lot in {act['car_name']}! "
-                            f"Return to Touristenfahrten within {int(OFF_ZONE_GRACE_SEC)}s to avoid a €{OFF_ZONE_FINE_1_EUR:.0f} fine."
+                            f"You left the track in {act['car_name']}! Return to the track or a rental site "
+                            f"(nearest: {site_name}) within {int(OFF_ZONE_GRACE_SEC)}s to avoid a €{OFF_ZONE_FINE_1_EUR:.0f} fine."
                         ),
                         "icon": "⚠",
                         "variant": "blitzer",
@@ -929,7 +967,7 @@ class RentalEngine:
                                 "title": f"Rental Fine · -€{fine:.0f}!",
                                 "message": (
                                     f"Public road violation ({strikes}/{OFF_ZONE_MAX_STRIKES}) — "
-                                    f"return to Touristenfahrten Lot within {int(OFF_ZONE_REPEAT_SEC)}s!"
+                                    f"return to the track or {site_name} within {int(OFF_ZONE_REPEAT_SEC)}s!"
                                 ),
                                 "icon": "🚨",
                                 "variant": "blitzer",
@@ -937,6 +975,7 @@ class RentalEngine:
                                 "car_name": str(act["car_name"]),
                                 "fine_eur": fine,
                                 "off_zone_strikes": strikes,
+                                "site": site_name,
                             }
                         )
 

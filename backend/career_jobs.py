@@ -1836,7 +1836,7 @@ class TrialDrive:
         car = CAR_BY_ID[catalog_id]
         if car["tier"] == "starter":
             return 20.0
-        return _round10(compute_rental_quote(car)["lap_1_eur"] * 0.25)
+        return _round10(compute_rental_quote(car)["lap_nord_eur"] * 0.25)
 
     def _fees(self) -> tuple[float, float]:
         s = self.state or {}

@@ -277,7 +277,6 @@ const state = {
     last_receipt: null,
     fleet: [],
     history: [],
-    pickup_poi: { name: "Touristenfahrten Garage", x: 3962.6, z: 4844.5 },
     rules: { grace_sec: 45, fine_first_eur: 350, fine_repeat_eur: 500, recovery_fee_eur: 150, clean_dmg_tol: 5 },
   },
   rentalBusy: false,
@@ -662,7 +661,9 @@ function summarizeTransaction(tx) {
     place = subj || tx.car_model || "";
     kicker = "VEHICLE SALE";
   } else if (kind === "rental") {
-    label = rawTitle.includes("Overtime") ? "Rental Overtime Lap" : rawTitle.includes("+1 Lap") ? "Rental Extra Lap" : "Track Rental";
+    label = rawTitle.includes("Overtime") ? "Rental Overtime Lap" : rawTitle.includes("+1 Lap") ? "Rental Extra Lap"
+      : rawTitle.includes(" Nordschleife Lap ·") ? "Rental Lap · Nordschleife" : rawTitle.includes(" GP Lap ·") ? "Rental Lap · GP Track"
+      : rawTitle.includes("Minimum Fee") ? "Rental Minimum Fee" : "Track Rental";
     place = subj || tx.car_model || "";
     kicker = "EIFELRENTALS";
   } else if (kind === "rental_refund") {
@@ -1276,7 +1277,7 @@ function renderGarageCurrent() {
   const rLive = state.rentals?.live || {};
   const isRented = Boolean(cur.rented);
   const isOffZone = Boolean(isRented && rLive.off_zone_warned);
-  const lapsRem = Number(rLive.has_rental ? rLive.laps_remaining : cur.rental_laps_remaining ?? 0);
+  const lapsDone = Number(rLive.has_rental ? rLive.laps_completed : cur.rental_laps_completed ?? 0);
 
   const hcOwn = document.getElementById("hc-own");
   if (hcOwn) {
@@ -1286,7 +1287,7 @@ function renderGarageCurrent() {
           ? `⚠ ${Math.max(0, Number(rLive.off_zone_countdown_sec || 0))}s`
           : cur.rental_status === "reserved"
           ? "RESERVED"
-          : `RENTAL · ${lapsRem}L`;
+          : `RENTAL · ${lapsDone}L`;
         hcOwn.classList.remove("owned", "unowned");
         hcOwn.classList.add("rental");
         hcOwn.classList.toggle("offzone", isOffZone);
@@ -1341,10 +1342,10 @@ function renderGarageCurrent() {
       ? `⚠ OFF-ZONE · ${Math.max(0, Number(rLive.off_zone_countdown_sec || 0))}s`
       : cur.rental_status === "reserved"
       ? "RESERVED"
-      : `RENTAL · ${lapsRem}L`;
+      : `RENTAL · ${lapsDone}L`;
     subEl.textContent = isOffZone
-      ? "Return to Touristenfahrten Lot before fine!"
-      : "Track-only rental · Nordschleife & Exam laps";
+      ? "Back to the track or a rental site before fine!"
+      : "Track-only rental · Nordschleife & GP track";
   } else {
     modelEl.textContent = raw;
     chipEl.textContent = "UNOWNED";
@@ -1418,12 +1419,12 @@ async function linkGarageCar(carId) {
   }
 }
 
-// --- EifelRentals (Touristenfahrten Track Rentals) ---
+// --- EifelRentals (Nordschleife & GP Track Rentals) ---
 function mergeRentalsSnapshot(snap) {
   if (!snap || typeof snap !== "object") return;
   const prevFleet = state.rentals?.fleet || [];
-  const prevReceiptKey = state.rentals?.last_receipt?.returned_at || null;
-  const nextReceiptKey = snap.last_receipt?.returned_at || null;
+  const prevReceiptKey = state.rentals?.last_receipt?.id || null;
+  const nextReceiptKey = snap.last_receipt?.id || null;
   if (nextReceiptKey && nextReceiptKey !== prevReceiptKey) {
     state.rentalDismissedReceiptKey = null;
   }
@@ -1435,13 +1436,13 @@ function mergeRentalsSnapshot(snap) {
   };
 }
 
-function navigateToTfRentalLot() {
-  const poi = state.rentals?.pickup_poi || { name: "Touristenfahrten Garage", x: 3962.6, z: 4844.5 };
+function navigateToRentalSite() {
+  const site = state.rentals?.live?.nearest_site || { name: "Touristenfahrten Garage", x: 3962.6, z: 4844.5 };
   setWaypoint(
     {
-      x: Number(poi.x ?? 3962.6),
-      z: Number(poi.z ?? 4844.5),
-      name: poi.name || "Touristenfahrten Garage",
+      x: Number(site.x),
+      z: Number(site.z),
+      name: site.name,
       category: "garage",
       poiId: 0,
       radius_m: 45,
@@ -1452,12 +1453,12 @@ function navigateToTfRentalLot() {
   recenterMap();
 }
 
-async function bookRental(catalogId, laps) {
+async function bookRental(catalogId) {
   if (state.rentalBusy) return;
   state.rentalBusy = true;
   clearGarageArm();
   try {
-    const res = await apiReq("POST", "/api/rentals/book", { catalog_id: catalogId, laps });
+    const res = await apiReq("POST", "/api/rentals/book", { catalog_id: catalogId });
     if (res.economy) {
       state.economy = res.economy;
       renderEconomy();
@@ -1497,27 +1498,6 @@ async function cancelRental() {
   }
 }
 
-async function addRentalLap() {
-  if (state.rentalBusy) return;
-  state.rentalBusy = true;
-  clearGarageArm();
-  try {
-    const res = await apiReq("POST", "/api/rentals/add-lap");
-    if (res.economy) {
-      state.economy = res.economy;
-      renderEconomy();
-    }
-    if (res.rentals) mergeRentalsSnapshot(res.rentals);
-    renderGarage();
-    renderContractLive();
-    updateDynamicIsland();
-  } catch (err) {
-    showNotif("Add Lap Failed", err.message, "!", 3200, "warn");
-  } finally {
-    state.rentalBusy = false;
-  }
-}
-
 async function returnRental(forceAway = false) {
   if (state.rentalBusy) return;
   state.rentalBusy = true;
@@ -1550,7 +1530,7 @@ function updateRentalLiveDom() {
       tabRent.textContent = "⚠ Rental";
       tabRent.classList.add("rent-alert");
     } else if (act) {
-      tabRent.textContent = act.status === "reserved" ? "Rentals •" : `Rental (${Number(live.laps_remaining ?? act.laps_remaining ?? 0)}L)`;
+      tabRent.textContent = act.status === "reserved" ? "Rentals •" : `Rental (${Number(live.laps_completed ?? act.laps_completed ?? 0)}L)`;
       tabRent.classList.remove("rent-alert");
     } else {
       tabRent.textContent = "Rentals";
@@ -1567,7 +1547,7 @@ function updateRentalLiveDom() {
   const nowFree = Boolean(live.can_return_free);
   const wasInLot = card.dataset.inLot === "1";
   const nowInLot = Boolean(live.in_lot);
-  if (wasOffZone !== nowOffZone || wasFree !== nowFree || wasInLot !== nowInLot) {
+  if (wasOffZone !== nowOffZone || wasFree !== nowFree || wasInLot !== nowInLot || card.dataset.track !== (live.track || "")) {
     renderGarage();
     return;
   }
@@ -1577,17 +1557,21 @@ function updateRentalLiveDom() {
     const st = Number(live.off_zone_strikes || 0);
     const rules = r.rules || {};
     const nextFine = st === 0 ? Number(rules.fine_first_eur || 350) : Number(rules.fine_repeat_eur || 500);
-    cdEl.textContent = `Return to Touristenfahrten Lot in ${cd}s or face €${nextFine} fine (Strike ${st}/3)`;
+    cdEl.textContent = `Back to the track or a rental site in ${cd}s or face €${nextFine} fine (Strike ${st}/3)`;
   }
   const badgeEl = card.querySelector("[data-rent-status-badge]");
   if (badgeEl && nowOffZone) {
     badgeEl.textContent = `⚠ OFF-ZONE · ${Math.max(0, Number(live.off_zone_countdown_sec || 0))}s`;
   }
-  const lapsEl = card.querySelector("[data-rent-laps]");
-  if (lapsEl) {
-    const rem = Number(live.laps_remaining ?? act.laps_remaining ?? 0);
-    const booked = Number(act.laps_booked || 1);
-    lapsEl.textContent = `${rem} / ${booked}`;
+  const lapsTxt = (n, best) => `${Number(n || 0)}L${best ? ` · ${formatLapTime(best)}` : ""}`;
+  for (const [attr, txt] of [
+    ["data-rent-nord", lapsTxt(live.laps_nord, live.best_lap_sec)],
+    ["data-rent-gp", lapsTxt(live.laps_gp, live.best_gp_sec)],
+    ["data-rent-fees", formatEur(live.laps_fee_eur || 0, 0)],
+    ["data-rent-prepaid", `${Number(live.laps_remaining || 0)}L`],
+  ]) {
+    const el = card.querySelector(`[${attr}]`);
+    if (el) el.textContent = txt;
   }
   const dmgEl = card.querySelector("[data-rent-dmg]");
   if (dmgEl) {
@@ -1636,12 +1620,10 @@ function renderRentalsTab(feed, bal) {
     const isOff = Boolean(!isRes && live.off_zone_warned);
     const canFree = Boolean(!isRes && live.can_return_free);
     const inLot = Boolean(live.in_lot);
-    const lapsRem = Number(live.laps_remaining ?? act.laps_remaining ?? 0);
-    const lapsBooked = Number(act.laps_booked || 1);
+    const lapsPrepaid = Number(live.laps_remaining ?? act.laps_remaining ?? 0);
     const cumDmg = Number(live.cumulative_damage ?? act.cumulative_damage ?? 0);
     const estDed = Number(live.est_deductible_eur ?? 0);
     const finesEur = Number(live.fines_eur ?? act.fines_eur ?? 0);
-    const addFee = Number(act.addon_lap_eur || 0);
     const towFee = Number(rules.recovery_fee_eur || 150);
 
     const card = document.createElement("div");
@@ -1649,6 +1631,7 @@ function renderRentalsTab(feed, bal) {
     card.dataset.offZone = isOff ? "1" : "0";
     card.dataset.canFree = canFree ? "1" : "0";
     card.dataset.inLot = inLot ? "1" : "0";
+    card.dataset.track = live.track || "";
 
     const head = document.createElement("div");
     head.className = "rent-ah-top";
@@ -1656,18 +1639,18 @@ function renderRentalsTab(feed, bal) {
     tTag.className = `gar-tier-tag ${act.tier || "street"}`;
     tTag.textContent = `${act.tier_code || "T2"} ${act.tier_label || "Rental"}`;
     const stPill = document.createElement("span");
-    stPill.className = `rent-status-pill${isOff ? " danger" : isRes ? " reserved" : lapsRem === 0 ? " warn" : ""}`;
+    stPill.className = `rent-status-pill${isOff ? " danger" : isRes ? " reserved" : ""}`;
     stPill.dataset.rentStatusBadge = "1";
     stPill.textContent = isOff
       ? `⚠ OFF-ZONE · ${Math.max(0, Number(live.off_zone_countdown_sec || 0))}s`
       : isRes
       ? "RESERVED"
-      : lapsRem === 0
-      ? "0 LAPS LEFT"
+      : inLot
+      ? "AT RENTAL SITE"
+      : live.track === "gp"
+      ? "ON GP TRACK"
       : live.on_track
       ? "ON NORDSCHLEIFE"
-      : inLot
-      ? "AT TF LOT"
       : "ACTIVE";
     head.append(tTag, stPill);
 
@@ -1684,19 +1667,19 @@ function renderRentalsTab(feed, bal) {
       const nextFine = st === 0 ? Number(rules.fine_first_eur || 350) : Number(rules.fine_repeat_eur || 500);
       const cd = Math.max(0, Number(live.off_zone_countdown_sec || 0));
       alertBox.dataset.rentCountdown = "1";
-      alertBox.textContent = `Return to Touristenfahrten Lot in ${cd}s or face €${nextFine} fine (Strike ${st}/3)`;
+      alertBox.textContent = `Back to the track or a rental site in ${cd}s or face €${nextFine} fine (Strike ${st}/3)`;
       card.appendChild(alertBox);
     } else if (isRes) {
       const note = document.createElement("div");
       note.className = "rent-ah-note";
-      note.textContent = "Switch into this car at the Touristenfahrten in-game Garage — your rental activates automatically. 100% refundable until pickup.";
-      card.appendChild(note);
-    } else if (lapsRem === 0) {
-      const note = document.createElement("div");
-      note.className = "rent-ah-note warn";
-      note.textContent = `All paid laps finished. Pit into Touristenfahrten Lot for a free return, or add +1 Lap (${formatEur(addFee, 0)}) before crossing the Bridge.`;
+      note.textContent = "Switch into this car in the in-game garage at the Touristenfahrten, in the historic paddock or in the GP pit lane — your rental starts by itself. Cancelling before pickup is free.";
       card.appendChild(note);
     }
+
+    const prices = document.createElement("div");
+    prices.className = "rent-ah-note";
+    prices.textContent = `Nordschleife lap ${formatEur(act.lap_nord_eur || 0, 0)} · GP lap ${formatEur(act.lap_gp_eur || 0, 0)}`;
+    card.appendChild(prices);
 
     const stats = document.createElement("div");
     stats.className = "rent-stat-grid";
@@ -1712,11 +1695,17 @@ function renderRentalsTab(feed, bal) {
       box.append(sp, st);
       return box;
     };
+    const lapsTxt = (n, best) => `${Number(n || 0)}L${best ? ` · ${formatLapTime(best)}` : ""}`;
+    const dmgCell = mkStat("Damage · Ded.", `${cumDmg.toFixed(0)} pts · ${estDed > 0 ? formatEur(estDed, 0) : "€0"}`, "data-rent-dmg", estDed > 0);
+    if (!lapsPrepaid) dmgCell.classList.add("wide");
     stats.append(
-      mkStat("Laps Left", `${lapsRem} / ${lapsBooked}`, "data-rent-laps", !isRes && lapsRem === 0),
-      mkStat("Damage · Ded.", `${cumDmg.toFixed(0)} pts · ${estDed > 0 ? formatEur(estDed, 0) : "€0"}`, "data-rent-dmg", estDed > 0),
+      mkStat("Nordschleife", lapsTxt(live.laps_nord ?? act.laps_nord, live.best_lap_sec ?? act.best_lap_sec), "data-rent-nord"),
+      mkStat("GP Track", lapsTxt(live.laps_gp ?? act.laps_gp, live.best_gp_sec ?? act.best_gp_sec), "data-rent-gp"),
+      mkStat("Lap Fees", formatEur(live.laps_fee_eur ?? act.rental_fee_eur ?? 0, 0), "data-rent-fees"),
+      dmgCell,
       mkStat("Fines", formatEur(finesEur, 0), "data-rent-fines", finesEur > 0)
     );
+    if (lapsPrepaid) stats.appendChild(mkStat("Prepaid Laps", `${lapsPrepaid}L`, "data-rent-prepaid"));
     card.appendChild(stats);
 
     const actions = document.createElement("div");
@@ -1724,33 +1713,19 @@ function renderRentalsTab(feed, bal) {
     if (isRes) {
       const routeBtn = document.createElement("button");
       routeBtn.className = "gar-act-btn link nav-item";
-      routeBtn.textContent = "➤ Route to Garage";
-      routeBtn.addEventListener("click", navigateToTfRentalLot);
+      routeBtn.textContent = "➤ Route to Rental Site";
+      routeBtn.addEventListener("click", navigateToRentalSite);
 
       const armKey = "rental:cancel";
       const armed = state.garageArmedKey === armKey;
       const cancelBtn = document.createElement("button");
       cancelBtn.className = `gar-act-btn nav-item ${armed ? "armed" : "sell"}`;
-      cancelBtn.textContent = armed ? "Confirm Cancel?" : `Cancel (+${formatEur(act.rental_fee_eur || 0, 0)})`;
+      cancelBtn.textContent = armed ? "Confirm Cancel?" : Number(act.rental_fee_eur || 0) > 0 ? `Cancel (+${formatEur(act.rental_fee_eur, 0)})` : "Cancel (Free)";
       cancelBtn.addEventListener("click", () => {
         if (armGarageAction(armKey)) cancelRental();
       });
       actions.append(routeBtn, cancelBtn);
     } else {
-      const canAdd = bal >= addFee;
-      const addArmKey = "rental:addlap";
-      const addArmed = state.garageArmedKey === addArmKey;
-      const addBtn = document.createElement("button");
-      addBtn.className = `gar-act-btn nav-item ${addArmed ? "armed" : "buy"}${!canAdd ? " unaffordable" : ""}`;
-      addBtn.textContent = addArmed ? "Confirm +1L?" : `+1 Lap · ${formatEur(addFee, 0)}`;
-      addBtn.addEventListener("click", () => {
-        if (!canAdd) {
-          showNotif("Insufficient Funds", `Need ${formatEur(addFee - bal, 0)} more for +1 Lap.`, "€", 2600, "warn");
-          return;
-        }
-        if (armGarageAction(addArmKey)) addRentalLap();
-      });
-
       const retBtn = document.createElement("button");
       if (canFree) {
         retBtn.className = "gar-act-btn free nav-item";
@@ -1765,22 +1740,22 @@ function renderRentalsTab(feed, bal) {
           if (armGarageAction(towKey)) returnRental(true);
         });
       }
-      actions.append(addBtn, retBtn);
+      actions.append(retBtn);
     }
     card.appendChild(actions);
 
     if (!isRes && !inLot) {
       const rtBtn = document.createElement("button");
       rtBtn.className = `rent-route-wide nav-item${isOff ? " urgent" : ""}`;
-      rtBtn.textContent = isOff ? "➤ Route Back to Touristenfahrten NOW" : "➤ Route to Touristenfahrten Lot (Free Return)";
-      rtBtn.addEventListener("click", navigateToTfRentalLot);
+      rtBtn.textContent = isOff ? "➤ Route Back to a Rental Site NOW" : "➤ Route to Nearest Rental Site (Free Return)";
+      rtBtn.addEventListener("click", navigateToRentalSite);
       card.appendChild(rtBtn);
     }
     feed.appendChild(card);
   }
 
   // 2. Last Return Receipt Card (dismissible)
-  if (!act && receipt && receipt.returned_at !== state.rentalDismissedReceiptKey) {
+  if (!act && receipt && receipt.id !== state.rentalDismissedReceiptKey) {
     const rec = document.createElement("div");
     rec.className = "rent-receipt-card";
     const rTop = document.createElement("div");
@@ -1789,7 +1764,7 @@ function renderRentalsTab(feed, bal) {
     const reasonLbl =
       receipt.return_reason === "repossessed"
         ? "Repossessed"
-        : receipt.return_reason === "returned_tow"
+        : Number(receipt.recovery_fee_eur || 0) > 0
         ? "Tow Return"
         : "Clean Return";
     rTitle.textContent = `Receipt · ${receipt.car_name} (${reasonLbl})`;
@@ -1797,15 +1772,32 @@ function renderRentalsTab(feed, bal) {
     rClose.className = "rent-rc-close";
     rClose.textContent = "✕";
     rClose.addEventListener("click", () => {
-      state.rentalDismissedReceiptKey = receipt.returned_at || "dismissed";
+      state.rentalDismissedReceiptKey = receipt.id;
       renderGarage();
     });
     rTop.append(rTitle, rClose);
 
     const rBody = document.createElement("div");
     rBody.className = "rent-rc-meta";
-    const bits = [`${receipt.laps_completed || 0} laps`];
-    if (receipt.best_lap_sec) bits.push(`PB ${formatLapTime(receipt.best_lap_sec)}`);
+    const addLine = (txt) => {
+      const line = document.createElement("div");
+      line.textContent = txt;
+      rBody.appendChild(line);
+    };
+    for (const [label, n, best] of [
+      ["Nordschleife", Number(receipt.laps_nord || 0), receipt.best_lap_sec],
+      ["GP track", Number(receipt.laps_gp || 0), receipt.best_gp_sec],
+    ]) {
+      if (n) addLine(`${label}: ${n} ${n === 1 ? "lap" : "laps"}${best ? ` · best lap ${formatLapTime(best)}` : ""}`);
+    }
+    const lost = Number(receipt.laps_booked || 0) - Number(receipt.laps_completed || 0);
+    if (lost > 0) addLine(`Paid but not counted: ${lost} ${lost === 1 ? "lap" : "laps"}`);
+    addLine(
+      Number(receipt.min_fee_eur || 0) > 0
+        ? `Minimum fee: ${formatEur(receipt.min_fee_eur, 0)} (no lap driven)`
+        : `Lap fees: ${formatEur(Number(receipt.rental_fee_eur || 0) + Number(receipt.overtime_fee_eur || 0), 0)}`
+    );
+    const bits = [];
     bits.push(
       Number(receipt.deductible_eur || 0) > 0
         ? `Dmg ${Number(receipt.cumulative_damage || 0).toFixed(0)} pts (€${Math.round(receipt.deductible_eur)})`
@@ -1813,10 +1805,50 @@ function renderRentalsTab(feed, bal) {
     );
     if (Number(receipt.fines_eur || 0) > 0) bits.push(`Fines €${Math.round(receipt.fines_eur)}`);
     if (Number(receipt.recovery_fee_eur || 0) > 0) bits.push(`Tow €${Math.round(receipt.recovery_fee_eur)}`);
-    rBody.textContent = `${bits.join(" · ")} · Total ${formatEur(receipt.total_cost_eur || 0, 0)}`;
+    addLine(`${bits.join(" · ")} · Total ${formatEur(receipt.total_cost_eur || 0, 0)}`);
     rec.append(rTop, rBody);
     feed.appendChild(rec);
   }
+
+  // Both lap prices and the rent button. Booking is free, but the least a rental costs is one GP lap.
+  const priceRow = (car, key) => {
+    const nord = Number(car.quote.lap_nord_eur || 0);
+    const gp = Number(car.quote.lap_gp_eur || 0);
+    const row = document.createElement("div");
+    row.className = "rent-pack-row";
+    for (const [label, fee] of [["Nordschleife lap", nord], ["GP lap", gp]]) {
+      const cell = document.createElement("div");
+      cell.className = "rent-price-cell";
+      const sp = document.createElement("span");
+      sp.textContent = label;
+      const st = document.createElement("strong");
+      st.textContent = formatEur(fee, 0);
+      cell.append(sp, st);
+      row.appendChild(cell);
+    }
+    const canAff = bal >= gp;
+    const armed = state.garageArmedKey === key;
+    const btn = document.createElement("button");
+    btn.className = `rent-pack-btn nav-item${armed ? " armed" : ""}${act || state.trial || !canAff ? " unaffordable" : ""}`;
+    btn.disabled = Boolean(state.trial);
+    const lbl = document.createElement("strong");
+    lbl.textContent = armed ? "Confirm?" : "Rent";
+    btn.appendChild(lbl);
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (act) {
+        showNotif("Rental Active", `Return or cancel your ${act.car_name} first.`, "🔑", 2600, "warn");
+        return;
+      }
+      if (!canAff) {
+        showNotif("Insufficient Funds", `Need ${formatEur(gp - bal, 0)} more for ${car.name}.`, "€", 2600, "warn");
+        return;
+      }
+      if (armGarageAction(key)) bookRental(car.id);
+    });
+    row.appendChild(btn);
+    return row;
+  };
 
   // 3. Quick-Rent Card (when already seated in an unowned T2-T5 car!)
   if (!act && quick && quick.quote) {
@@ -1824,37 +1856,16 @@ function renderRentalsTab(feed, bal) {
     qc.className = "rent-quick-card";
     const qk = document.createElement("div");
     qk.className = "rent-qk-kicker";
-    qk.textContent = quick.in_lot ? "SEATED AT TOURISTENFAHRTEN · INSTANT START" : "YOUR CURRENT UNOWNED CAR";
+    qk.textContent = quick.in_lot ? "SEATED AT A RENTAL SITE · INSTANT START" : "YOUR CURRENT UNOWNED CAR";
     const qn = document.createElement("div");
     qn.className = "rent-qk-name";
     qn.textContent = `${quick.name} (${quick.tier_code})`;
     const qs = document.createElement("div");
     qs.className = "rent-qk-sub";
     qs.textContent = quick.in_lot
-      ? `Pick a lap pack to activate immediately · Max €${quick.quote.deductible_cap_eur} deductible`
-      : `Reserves now · activates when you enter Touristenfahrten Garage · Max €${quick.quote.deductible_cap_eur} ded.`;
-    const qRow = document.createElement("div");
-    qRow.className = "rent-pack-row";
-    for (const lp of [1, 2, 4]) {
-      const fee = Number(quick.quote[`lap_${lp}_eur`] || 0);
-      const canAff = bal >= fee;
-      const aKey = `rent:quick:${quick.id}:${lp}`;
-      const armed = state.garageArmedKey === aKey;
-      const btn = document.createElement("button");
-      btn.className = `rent-pack-btn nav-item${armed ? " armed" : ""}${state.trial || !canAff ? " unaffordable" : ""}`;
-      btn.disabled = Boolean(state.trial);
-      btn.innerHTML = armed
-        ? `<span>Confirm?</span><strong>${formatEur(fee, 0)}</strong>`
-        : `<span>${lp} ${lp === 1 ? "Lap" : "Laps"}</span><strong>${formatEur(fee, 0)}</strong>`;
-      btn.addEventListener("click", () => {
-        if (!canAff) {
-          showNotif("Insufficient Funds", `Need ${formatEur(fee - bal, 0)} more for ${quick.name} (${lp}L).`, "€", 2600, "warn");
-          return;
-        }
-        if (armGarageAction(aKey)) bookRental(quick.id, lp);
-      });
-      qRow.appendChild(btn);
-    }
+      ? `Starts immediately, every lap is billed when it starts · Max €${quick.quote.deductible_cap_eur} deductible`
+      : `Reserves for free · starts when you sit in it at a rental site · Max €${quick.quote.deductible_cap_eur} ded.`;
+    const qRow = priceRow(quick, `rent:quick:${quick.id}`);
     qc.append(qk, qn, qs, qRow);
     feed.appendChild(qc);
   }
@@ -1862,7 +1873,7 @@ function renderRentalsTab(feed, bal) {
   // 4. Compact Rules Strip
   const rulesBar = document.createElement("div");
   rulesBar.className = "rent-rules-strip";
-  rulesBar.textContent = `EifelRentals · Track-only (Touristenfahrten & Exam laps) · €0 damage if ≤${rules.clean_dmg_tol || 5} pts · ${rules.grace_sec || 45}s off-route grace (€${rules.fine_first_eur || 350}/€${rules.fine_repeat_eur || 500} fine)`;
+  rulesBar.textContent = `EifelRentals · Nordschleife & GP track · every lap is billed when it starts, returning without a lap costs one GP lap · €0 damage if ≤${rules.clean_dmg_tol || 5} pts · ${rules.grace_sec || 45}s off-route grace (€${rules.fine_first_eur || 350}/€${rules.fine_repeat_eur || 500} fine)`;
   feed.appendChild(rulesBar);
 
   // 5. Rentable T2-T5 Fleet Cards
@@ -1879,7 +1890,7 @@ function renderRentalsTab(feed, bal) {
   } else {
     for (const entry of filt) {
       const q = entry.quote || {};
-      const minFee = Number(q.lap_1_eur || 0);
+      const minFee = Number(q.lap_gp_eur || 0);
       const card = document.createElement("div");
       card.className = `gar-card rent-fleet-card${bal < minFee && !act ? " unaffordable" : ""}`;
       card.addEventListener("click", () => openCarDetail(entry.id));
@@ -1905,35 +1916,7 @@ function renderRentalsTab(feed, bal) {
 
       const specLine = buildSpecLine(entry);
 
-      const packRow = document.createElement("div");
-      packRow.className = "rent-pack-row";
-      for (const lp of [1, 2, 4]) {
-        const fee = Number(q[`lap_${lp}_eur`] || 0);
-        const canAff = bal >= fee;
-        const disabled = Boolean(act);
-        const aKey = `rent:${entry.id}:${lp}`;
-        const armed = state.garageArmedKey === aKey;
-        const btn = document.createElement("button");
-        btn.className = `rent-pack-btn nav-item${armed ? " armed" : ""}${disabled || state.trial || !canAff ? " unaffordable" : ""}`;
-        btn.disabled = Boolean(state.trial);
-        btn.innerHTML = armed
-          ? `<span>Confirm?</span><strong>${formatEur(fee, 0)}</strong>`
-          : `<span>${lp}L</span><strong>${formatEur(fee, 0)}</strong>`;
-        btn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          if (act) {
-            showNotif("Rental Active", `Return or cancel your ${act.car_name} first.`, "🔑", 2600, "warn");
-            return;
-          }
-          if (!canAff) {
-            showNotif("Insufficient Funds", `Need ${formatEur(fee - bal, 0)} more for ${entry.name} (${lp}L).`, "€", 2600, "warn");
-            return;
-          }
-          if (armGarageAction(aKey)) bookRental(entry.id, lp);
-        });
-        packRow.appendChild(btn);
-      }
-
+      const packRow = priceRow({ ...entry, quote: q }, `rent:${entry.id}`);
       card.append(top, name, specLine, packRow);
       feed.appendChild(card);
     }
@@ -1953,7 +1936,7 @@ function renderRentalsTab(feed, bal) {
       const nm = document.createElement("strong");
       nm.textContent = `${h.car_name} (${h.tier_code || "T2"})`;
       const meta = document.createElement("small");
-      const mParts = [`${h.laps_completed || 0}/${h.laps_booked || 1}L`];
+      const mParts = [`${h.laps_completed || 0}/${h.laps_booked || 0}L`];
       if (h.best_lap_sec) mParts.push(`PB ${formatLapTime(h.best_lap_sec)}`);
       if (Number(h.deductible_eur || 0) > 0) mParts.push(`Ded €${Math.round(h.deductible_eur)}`);
       if (Number(h.fines_eur || 0) > 0) mParts.push(`Fines €${Math.round(h.fines_eur)}`);
@@ -2272,7 +2255,7 @@ function renderCarDetail() {
     if (fleetHit?.quote) {
       addRow(
         "EifelRentals",
-        `${formatEur(fleetHit.quote.lap_1_eur, 0)} (1L) · ${formatEur(fleetHit.quote.lap_2_eur, 0)} (2L) · ${formatEur(fleetHit.quote.lap_4_eur, 0)} (4L)`
+        `Nordschleife lap ${formatEur(fleetHit.quote.lap_nord_eur, 0)} · GP lap ${formatEur(fleetHit.quote.lap_gp_eur, 0)}`
       );
     }
     if (!isFree && bal < price) {
@@ -2482,7 +2465,7 @@ function renderGarage() {
       tabRent.textContent = "⚠ Rental";
       tabRent.classList.add("rent-alert");
     } else if (rAct) {
-      tabRent.textContent = rAct.status === "reserved" ? "Rentals •" : `Rental (${Number(rLive.laps_remaining ?? rAct.laps_remaining ?? 0)}L)`;
+      tabRent.textContent = rAct.status === "reserved" ? "Rentals •" : `Rental (${Number(rLive.laps_completed ?? rAct.laps_completed ?? 0)}L)`;
       tabRent.classList.remove("rent-alert");
     } else {
       tabRent.textContent = "Rentals";
@@ -3326,12 +3309,12 @@ function updateMapBottomCard() {
     const etaEl = document.getElementById("pm-td-eta");
     const metaEl = document.getElementById("pm-td-meta");
     titleEl.textContent = `⚠ RETURN RENTAL · ${cd}s`;
-    subEl.textContent = "Track-only car · Return to Touristenfahrten Lot";
+    subEl.textContent = "Track-only car · Back to the track or a rental site";
     if (etaEl && metaEl) {
       etaEl.classList.remove("warn", "cruise");
       etaEl.classList.add("danger");
       etaEl.textContent = `⚠ RETURN RENTAL · ${cd}s`;
-      metaEl.textContent = "Track-only car · Return to Touristenfahrten Lot";
+      metaEl.textContent = "Track-only car · Back to the track or a rental site";
       setTripDockAction("places");
     }
     updateGpsNavBanner();
@@ -4141,7 +4124,7 @@ function renderContractLive() {
       homeStrip.dataset.openTab = "rentals";
       homeStrip.classList.remove("ride", "taxi", "quest", "rental");
       homeStrip.classList.add("rental-warn");
-      homeStrip.textContent = `⚠ RETURN RENTAL TO TOURISTENFAHRTEN · ${cd}s`;
+      homeStrip.textContent = `⚠ RENTAL: BACK TO THE TRACK · ${cd}s`;
       homeStrip.classList.remove("hidden");
     } else if (active) {
       const stage = cl?.stage || active.stage;
@@ -4180,7 +4163,7 @@ function renderContractLive() {
       homeStrip.textContent = `★ ${aq.title}${qDist}`;
       homeStrip.classList.remove("hidden");
     } else if (rAct) {
-      const rem = Number(rLive.laps_remaining ?? rAct.laps_remaining ?? 0);
+      const laps = Number(rLive.laps_completed ?? rAct.laps_completed ?? 0);
       homeStrip.dataset.open = "garage";
       homeStrip.dataset.openTab = "rentals";
       homeStrip.classList.remove("ride", "taxi", "quest", "rental-warn");
@@ -4188,7 +4171,7 @@ function renderContractLive() {
       homeStrip.textContent =
         rAct.status === "reserved"
           ? `🔑 Rental Reserved · ${rAct.car_name}`
-          : `🔑 Rental · ${rAct.car_name} (${rem}L left)`;
+          : `🔑 Rental · ${rAct.car_name} (${laps}L · ${formatEur(rLive.laps_fee_eur || 0, 0)})`;
       homeStrip.classList.remove("hidden");
     } else {
       delete homeStrip.dataset.openTab;

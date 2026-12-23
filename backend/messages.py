@@ -88,7 +88,7 @@ CONTACTS: dict[str, dict[str, Any]] = {
     "eifelrentals": {
         "id": "eifelrentals",
         "name": "EifelRentals",
-        "role": "Touristenfahrten Track Rentals",
+        "role": "Nordschleife & GP Track Rentals",
         "badge": "ER",
         "color": "#34d399",
         "accent": "rgba(16, 185, 129, 0.18)",
@@ -519,35 +519,36 @@ class MessagesEngine:
         car_name = str(ev.get("car_name") or (rental or {}).get("car_name") or "your rental")
         body = ""
 
+        src = {**(rental or {}), **ev}
+        prices = f"Nordschleife lap €{float(src.get('lap_nord_eur') or 0):,.0f}, GP lap €{float(src.get('lap_gp_eur') or 0):,.0f}"
         if kind == "rental_reserved":
-            laps = int(ev.get("laps_booked") or (rental or {}).get("laps_booked") or 1)
-            fee = float(ev.get("rental_fee_eur") or (rental or {}).get("rental_fee_eur") or 0.0)
-            noun = "lap" if laps == 1 else "laps"
             body = (
-                f"Booking confirmed for the {car_name} ({laps} {noun} · €{fee:,.0f})! "
-                "Head to the Touristenfahrten Garage and switch into the car to activate your keys. "
-                "100% refundable if cancelled before pickup."
+                f"Booking confirmed for the {car_name}! {prices}, billed when a lap starts. "
+                "Switch into the car at the Touristenfahrten Garage, the historic paddock or the GP pit garage "
+                "to activate your keys. Cancelling before pickup is free."
             )
         elif kind in ("rental_started", "rental_picked_up"):
-            laps = int(ev.get("laps_remaining") or ev.get("laps_booked") or (rental or {}).get("laps_remaining") or 1)
-            noun = "lap" if laps == 1 else "laps"
             body = (
-                f"Your keys are live for the {car_name} ({laps} {noun})! "
-                "Please keep the car inside Touristenfahrten & the Nordschleife — public roads are off-limits. "
+                f"Your keys are live for the {car_name}! {prices}. "
+                "Please keep the car on the Nordschleife, the GP track or at a rental site — public roads are off-limits. "
                 "Clean return (≤5 pts damage) is €0 deductible. Enjoy the Green Hell!"
             )
         elif kind == "rental_cancelled":
             refund = float(ev.get("refund_eur") or 0.0)
-            body = (
-                f"Your {car_name} reservation has been cancelled and €{refund:,.0f} has been refunded in full "
-                "to EifelBank. Hope to see you on track soon!"
-            )
+            if refund > 0.0:
+                body = (
+                    f"Your {car_name} reservation has been cancelled and €{refund:,.0f} has been refunded in full "
+                    "to EifelBank. Hope to see you on track soon!"
+                )
+            else:
+                body = f"Your {car_name} reservation has been cancelled free of charge. Hope to see you on track soon!"
         elif kind == "rental_off_zone_fine":
             strikes = int(ev.get("off_zone_strikes") or (rental or {}).get("off_zone_strikes") or 1)
             fine = float(ev.get("fine_eur") or 350.0)
+            site = str(ev.get("site") or "Touristenfahrten Garage")
             body = (
                 f"GPS Tracker Alert: Your {car_name} was logged on public Eifel roads "
-                f"(Strike {strikes}/3 · -€{fine:,.0f} fine). Return to the Touristenfahrten Parking Lot "
+                f"(Strike {strikes}/3 · -€{fine:,.0f} fine). Return to the track or a rental site (nearest: {site}) "
                 "within 60s to avoid additional fines or repossession."
             )
         elif kind in ("rental_returned", "rental_repossessed"):
@@ -555,10 +556,23 @@ class MessagesEngine:
             rc_car = str(rec.get("car_name") or car_name)
             tier_code = str(rec.get("tier_code") or "")
             car_line = f"{rc_car} ({tier_code})" if tier_code else rc_car
-            laps_done = int(rec.get("laps_completed") or 0)
-            lap_noun = "lap" if laps_done == 1 else "laps"
-            best_sec = rec.get("best_lap_sec")
-            pb_bit = f" · Best BTG {format_lap_time(float(best_sec))}" if best_sec else ""
+            lap_lines: list[str] = []
+            for label, laps_key, best_key in (
+                ("Nordschleife", "laps_nord", "best_lap_sec"),
+                ("GP track", "laps_gp", "best_gp_sec"),
+            ):
+                n = int(rec.get(laps_key) or 0)
+                if n:
+                    best = f" · best lap {format_lap_time(float(rec[best_key]))}" if rec.get(best_key) else ""
+                    lap_lines.append(f"• {label}: {n} lap{'s' if n != 1 else ''}{best}")
+            lost = int(rec.get("laps_booked") or 0) - int(rec.get("laps_completed") or 0)
+            if lost > 0:
+                lap_lines.append(f"• Paid but not counted: {lost} lap{'s' if lost != 1 else ''}")
+            lap_fees = float(rec.get("rental_fee_eur") or 0.0) + float(rec.get("overtime_fee_eur") or 0.0)
+            min_fee = float(rec.get("min_fee_eur") or 0.0)
+            lap_lines.append(
+                f"• Minimum fee: €{min_fee:,.0f} (no lap driven)" if min_fee > 0.0 else f"• Lap fees: €{lap_fees:,.0f}"
+            )
             dmg = float(rec.get("cumulative_damage") or 0.0)
             ded = float(rec.get("deductible_eur") or 0.0)
             insp_bit = (
@@ -582,15 +596,15 @@ class MessagesEngine:
             else:
                 lines.append("Thank you for choosing EifelRentals! Here's a summary of your ride today:")
             lines.append(f"• Vehicle: {car_line}")
-            lines.append(f"• Laps: {laps_done} {lap_noun} completed{pb_bit}")
+            lines += lap_lines
             lines.append(f"• Inspection: {insp_bit}")
             if extra_parts:
                 lines.append(f"• Penalties: {' · '.join(extra_parts)}")
             lines.append(f"• Total Billed: €{total:,.0f}")
             if kind == "rental_repossessed":
-                lines.append("Please keep future rentals strictly inside Touristenfahrten & the Nordschleife.")
+                lines.append("Please keep future rentals strictly on the Nordschleife and the GP track.")
             else:
-                lines.append("See you back at Touristenfahrten soon!")
+                lines.append("See you back at the Ring soon!")
             body = "\n".join(lines)
         else:
             return None

@@ -3580,6 +3580,9 @@ body.shell-mode .status-bar:hover .dynamic-island {
   flex-direction: column;
   gap: 1px;
 }
+.rent-stat-cell.wide {
+  grid-column: span 2;
+}
 .rent-stat-cell span {
   font-size: calc(8px * var(--text-scale, 1));
   font-weight: 700;
@@ -3725,6 +3728,26 @@ body.shell-mode .status-bar:hover .dynamic-island {
   color: #e0f2fe;
   font-family: var(--mono);
   cursor: pointer;
+}
+.rent-price-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 4px 3px;
+  font-family: var(--mono);
+  text-align: center;
+}
+.rent-price-cell span {
+  font-size: calc(8px * var(--text-scale, 1));
+  font-weight: 700;
+  color: var(--muted);
+}
+.rent-price-cell strong {
+  font-size: calc(9.8px * var(--text-scale, 1));
+  font-weight: 800;
+  color: #fde68a;
 }
 .rent-pack-btn:hover {
   background: rgba(14, 165, 233, 0.34);

@@ -50,6 +50,7 @@ from backend.database import EifelDatabase, POI_CATEGORIES
 from backend.economy import EconomyEngine
 from backend.eifel_vectors import BUILTIN_PLACES, fetch_and_cache_eifel_vectors
 from backend.garage import GarageEngine
+from backend.gp_track import GpLapTracker
 from backend.messages import MessagesEngine
 from backend.hotkeys import (
     GlobalHotkeyWatcher,
@@ -69,7 +70,7 @@ from backend.nordschleife import (
     _is_car_wrecked,
 )
 from backend.qr import render_qr_svg
-from backend.rentals import RentalEngine
+from backend.rentals import TRACK_GP, TRACK_NORD, RentalEngine
 from backend.router import EifelRoadRouter
 from backend.seed_pois import build_starter_pois
 from backend.telemetry import ACEvoTelemetryReader, DemoTelemetryReader, is_eifel_free_roam
@@ -169,7 +170,9 @@ class EifelCompanionApp:
         self.rentals = RentalEngine(
             self.db,
             is_on_track_fn=lambda x, z: self.lap_tracker.is_on_track(x, z, radius_m=34.0),
+            is_on_gp_fn=self.lap_tracker.is_on_gp_track,
         )
+        self.gp_tracker = GpLapTracker(is_on_gp_fn=self.lap_tracker.is_on_gp_track)
         self._last_rental_live: dict[str, Any] = dict(self.rentals.latest_live)
         self.garage = GarageEngine(self.db, rental_lookup=self.rentals.is_model_active_rental)
         self.contracts = ContractEngine(self.db, self.router)
@@ -281,7 +284,6 @@ class EifelCompanionApp:
         self.server.add_route("GET", "/api/rentals", self._api_get_rentals)
         self.server.add_route("POST", "/api/rentals/book", self._api_book_rental)
         self.server.add_route("POST", "/api/rentals/cancel", self._api_cancel_rental)
-        self.server.add_route("POST", "/api/rentals/add-lap", self._api_add_rental_lap)
         self.server.add_route("POST", "/api/rentals/return", self._api_return_rental)
         self.server.add_route("GET", "/api/messages", self._api_get_messages)
         self.server.add_route("POST", "/api/messages/read", self._api_mark_messages_read)
@@ -530,6 +532,7 @@ class EifelCompanionApp:
         self.contracts.generate_taxi_offers(self._cached_pois)
         self.lap_tracker.reset_all()
         self.rentals.reset_all()
+        self.gp_tracker.reset()
         self._last_rental_live = dict(self.rentals.latest_live)
         self.garage.reset_all(self.latest_telemetry)
         cur_tier = str(self.garage.get_current(self.latest_telemetry).get("tier") or "starter")
@@ -991,9 +994,9 @@ class EifelCompanionApp:
             )
             await self.server.broadcast_json({"type": "messages_updated", "messages": m_snap})
         kind = str(ev.get("kind") or "")
-        if kind in ("rental_off_zone_warning", "rental_off_zone_fine", "rental_repossessed", "rental_overtime_lap"):
+        if kind in ("rental_off_zone_warning", "rental_off_zone_fine", "rental_repossessed"):
             play_radar_warn_sound(enabled=self.enable_beep)
-        elif kind in ("rental_started", "rental_picked_up", "rental_returned", "rental_lap_added"):
+        elif kind in ("rental_started", "rental_picked_up", "rental_returned", "rental_lap_billed"):
             play_cash_sound(enabled=self.enable_beep)
         else:
             play_prompt_sound(enabled=self.enable_beep)
@@ -1015,10 +1018,8 @@ class EifelCompanionApp:
         body = req.json()
         self._require_no_trial()
         cid = str(body.get("catalog_id") or "").strip()
-        laps = int(body.get("laps") or 1)
         active, ev = self.rentals.book_rental(
             cid,
-            laps,
             owned_catalog_ids=self._owned_catalog_ids(),
             telemetry=self.latest_telemetry,
         )
@@ -1033,13 +1034,6 @@ class EifelCompanionApp:
         e_snap = self.db.get_economy_snapshot()
         r_snap = await self._emit_rental_event(ev, include_fleet=True, economy_changed=True)
         return 200, {"event": ev, "rentals": r_snap, "economy": e_snap}
-
-    async def _api_add_rental_lap(self, _req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
-        active, ev = self.rentals.add_lap(telemetry=self.latest_telemetry)
-        self._last_rental_live = dict(self.rentals.latest_live)
-        e_snap = self.db.get_economy_snapshot()
-        r_snap = await self._emit_rental_event(ev, include_fleet=False, economy_changed=True)
-        return 200, {"active": active, "event": ev, "rentals": r_snap, "economy": e_snap}
 
     async def _api_return_rental(self, req: HttpRequest, _params: dict[str, str]) -> tuple[int, Any]:
         body = req.json()
@@ -1841,7 +1835,7 @@ class EifelCompanionApp:
                     )
             print(f"[Nordschleife] {lev.get('title')} — {lev.get('message')}", flush=True)
             if lkind == "lap_invalidated":
-                for rev in self.rentals.on_lap_aborted():
+                for rev in self.rentals.on_lap_aborted(reason=str(lev.get("reason") or "")):
                     self._last_rental_live = dict(self.rentals.latest_live)
                     await self._emit_rental_event(rev, include_fleet=False)
             if lkind == "lap_completed":
@@ -1888,14 +1882,22 @@ class EifelCompanionApp:
 
         # The rental follows the tracker's state, not its events: some laps start or end without one
         # (consecutive exam lap, confirmed during a pause, exam or NurbTaxi cancelled, EifelRP restarted).
+        # GP laps exist only for rentals and end in their own events.
+        raw_model = str((frame.get("driver") or {}).get("car_model") or "")
+        game_clock = str((frame.get("clock") or {}).get("formatted") or "")
         rental_events: list[dict[str, Any]] = []
-        if self.rentals.lap_running and not lap_live.get("active"):
-            rental_events = self.rentals.on_lap_aborted()
-        elif is_rental_run and lap_live.get("active") and not self.rentals.lap_running:
-            rental_events = self.rentals.on_lap_started(
-                car_model=str((frame.get("driver") or {}).get("car_model") or ""),
-                game_clock=str((frame.get("clock") or {}).get("formatted") or ""),
-            )
+        for gev in self.gp_tracker.update(frame, is_rental_run=is_rental_run, now=t0):
+            if gev["kind"] == "gp_lap_completed":
+                rental_events += self.rentals.on_lap_completed(
+                    lap_time_sec=gev["lap_time_sec"], valid=True, car_model=raw_model, game_clock=game_clock, track=TRACK_GP
+                )
+            else:
+                rental_events += self.rentals.on_lap_aborted(reason=gev["reason"])
+        running_on = TRACK_GP if self.gp_tracker.confirmed else TRACK_NORD if lap_live.get("active") else ""
+        if self.rentals.lap_running and self.rentals.lap_track != running_on:
+            rental_events += self.rentals.on_lap_aborted()
+        if is_rental_run and running_on and not self.rentals.lap_running:
+            rental_events += self.rentals.on_lap_started(car_model=raw_model, game_clock=game_clock, track=running_on)
         for rev in rental_events:
             self._last_rental_live = dict(self.rentals.latest_live)
             await self._emit_rental_event(rev, include_fleet=False, economy_changed=bool(rev.get("economy_changed")))

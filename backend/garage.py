@@ -144,7 +144,7 @@ class GarageEngine:
             allowed = False
             reason = (
                 f"Track-only rental ({active_rental.get('car_name') or raw}) — "
-                "allowed on Nordschleife & Exam laps; switch to an owned car for street jobs."
+                "allowed on Nordschleife, GP track & Exam laps; switch to an owned car for street jobs."
             )
         elif needs_starter:
             allowed = False
@@ -154,7 +154,7 @@ class GarageEngine:
             reason = "Load into Eifel Free Roam in an owned vehicle to take jobs."
         elif owned_car is None:
             allowed = False
-            reason = f"Unowned vehicle ({raw}) — switch to an owned car in ACE, buy it, or rent it at Touristenfahrten."
+            reason = f"Unowned vehicle ({raw}) — switch to an owned car in ACE, buy it, or rent it for the track."
         else:
             allowed = True
             reason = ""
@@ -175,7 +175,7 @@ class GarageEngine:
             "owned": owned_car is not None,
             "rented": is_rented,
             "rental_status": str(active_rental.get("status") or "") if is_rented else "",
-            "rental_laps_remaining": int(active_rental.get("laps_remaining") or 0) if is_rented else 0,
+            "rental_laps_completed": int(active_rental.get("laps_completed") or 0) if is_rented else 0,
             "owned_car_id": owned_car["id"] if owned_car else None,
             "owned_car_name": owned_car["name"] if owned_car else None,
             "catalog_id": cat_match["id"] if cat_match else (owned_car["catalog_id"] if owned_car else None),
