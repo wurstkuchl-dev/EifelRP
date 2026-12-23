@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 - Track rentals have no lap packs any more: booking is free and every lap is billed on its own, by the track it is driven on. A Nordschleife lap is billed once you pass T13, behind the turn-off to the GP track, so driving over there is free. A billed lap stays paid if you abort it. Laps never overdraw the account: if the balance does not cover one, it is neither billed nor counted, and a warning asks you to return the car. The rental card and the messages say in advance which lap the balance still covers. Renting needs the price of one GP lap. The pack discount, the extra lap and the overtime surcharge are gone. Returning the car without a single lap costs one GP lap, cancelling before the pickup is free.
+- No rental fee overdraws the account: off-route fines, recovery tow, damage deductible and the minimum fee are capped at the balance and the rest is waived. On return the balance is used in the order minimum fee, damage, tow. Receipt and messages name both the amount due and the amount charged, the history stores what was charged.
 - The rental card and the receipt list laps, best time and cost for each track.
 - A rental from an older version keeps its paid laps: they are driven without a new booking, on either track, then each lap is billed.
 

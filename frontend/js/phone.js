@@ -1772,7 +1772,7 @@ function renderRentalsTab(feed, bal) {
     const reasonLbl =
       receipt.return_reason === "repossessed"
         ? "Repossessed"
-        : Number(receipt.recovery_fee_eur || 0) > 0
+        : Number(receipt.recovery_due_eur || 0) > 0
         ? "Tow Return"
         : "Clean Return";
     rTitle.textContent = `Receipt · ${receipt.car_name} (${reasonLbl})`;
@@ -1800,20 +1800,26 @@ function renderRentalsTab(feed, bal) {
     }
     const lost = Number(receipt.laps_booked || 0) - Number(receipt.laps_completed || 0);
     if (lost > 0) addLine(`Paid but not counted: ${lost} ${lost === 1 ? "lap" : "laps"}`);
+    // A fee takes no more than the balance held: name what was due and what was really charged
+    const fee = (txt, due, paid) =>
+      `${txt}${Number(paid || 0) < Number(due || 0) ? ` · charged ${formatEur(paid || 0, 0)} (balance used up)` : ""}`;
+    const minDue = Number(receipt.min_fee_due_eur || 0);
+    const dedDue = Number(receipt.deductible_due_eur || 0);
+    const finesDue = Number(receipt.fines_due_eur || 0);
+    const towDue = Number(receipt.recovery_due_eur || 0);
     addLine(
-      Number(receipt.min_fee_eur || 0) > 0
-        ? `Minimum fee: ${formatEur(receipt.min_fee_eur, 0)} (no lap driven)`
+      minDue > 0
+        ? fee(`Minimum fee: ${formatEur(minDue, 0)} (no lap driven)`, minDue, receipt.min_fee_eur)
         : `Lap fees: ${formatEur(Number(receipt.rental_fee_eur || 0) + Number(receipt.overtime_fee_eur || 0), 0)}`
     );
-    const bits = [];
-    bits.push(
-      Number(receipt.deductible_eur || 0) > 0
-        ? `Dmg ${Number(receipt.damage_pts || 0).toFixed(0)} pts (€${Math.round(receipt.deductible_eur)})`
+    addLine(
+      dedDue > 0
+        ? fee(`Dmg ${Number(receipt.damage_pts || 0).toFixed(0)} pts (${formatEur(dedDue, 0)})`, dedDue, receipt.deductible_eur)
         : "€0 damage"
     );
-    if (Number(receipt.fines_eur || 0) > 0) bits.push(`Fines €${Math.round(receipt.fines_eur)}`);
-    if (Number(receipt.recovery_fee_eur || 0) > 0) bits.push(`Tow €${Math.round(receipt.recovery_fee_eur)}`);
-    addLine(`${bits.join(" · ")} · Total ${formatEur(receipt.total_cost_eur || 0, 0)}`);
+    if (finesDue > 0) addLine(fee(`Fines ${formatEur(finesDue, 0)}`, finesDue, receipt.fines_eur));
+    if (towDue > 0) addLine(fee(`Tow ${formatEur(towDue, 0)}`, towDue, receipt.recovery_fee_eur));
+    addLine(`Total ${formatEur(receipt.total_cost_eur || 0, 0)}`);
     rec.append(rTop, rBody);
     feed.appendChild(rec);
   }

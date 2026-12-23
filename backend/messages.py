@@ -545,12 +545,15 @@ class MessagesEngine:
         elif kind == "rental_off_zone_fine":
             strikes = int(ev.get("off_zone_strikes") or (rental or {}).get("off_zone_strikes") or 1)
             fine = float(ev.get("fine_eur") or 350.0)
+            charged = float(ev.get("charged_eur", fine))
             site = str(ev.get("site") or "Touristenfahrten Garage")
             body = (
                 f"GPS Tracker Alert: Your {car_name} was logged on public Eifel roads "
-                f"(Strike {strikes}/3 · -€{fine:,.0f} fine). Return to the track or a rental site (nearest: {site}) "
+                f"(Strike {strikes}/3 · {'-' if charged == fine else ''}€{fine:,.0f} fine). Return to the track or a rental site (nearest: {site}) "
                 "within 60s to avoid additional fines or repossession."
             )
+            if charged < fine:
+                body += f"\n• Charged: €{charged:,.0f} (balance used up)"
         elif kind in ("rental_returned", "rental_repossessed"):
             rec = ev.get("receipt") or {}
             rc_car = str(rec.get("car_name") or car_name)
@@ -569,19 +572,19 @@ class MessagesEngine:
             if lost > 0:
                 lap_lines.append(f"• Paid but not counted: {lost} lap{'s' if lost != 1 else ''}")
             lap_fees = float(rec.get("rental_fee_eur") or 0.0) + float(rec.get("overtime_fee_eur") or 0.0)
-            min_fee = float(rec.get("min_fee_eur") or 0.0)
+            min_fee = float(rec.get("min_fee_due_eur", rec.get("min_fee_eur")) or 0.0)
             lap_lines.append(
                 f"• Minimum fee: €{min_fee:,.0f} (no lap driven)" if min_fee > 0.0 else f"• Lap fees: €{lap_fees:,.0f}"
             )
             dmg = float(rec.get("damage_pts") or 0.0)
-            ded = float(rec.get("deductible_eur") or 0.0)
+            ded = float(rec.get("deductible_due_eur", rec.get("deductible_eur")) or 0.0)
             insp_bit = (
                 f"Clean return ({dmg:.0f} pts · €0 deductible)"
                 if ded <= 0.0
                 else f"{dmg:.0f} pts damage (€{ded:,.0f} deductible)"
             )
-            fines = float(rec.get("fines_eur") or 0.0)
-            tow = float(rec.get("recovery_fee_eur") or 0.0)
+            fines = float(rec.get("fines_due_eur", rec.get("fines_eur")) or 0.0)
+            tow = float(rec.get("recovery_due_eur", rec.get("recovery_fee_eur")) or 0.0)
             total = float(rec.get("total_cost_eur") or 0.0)
             extra_parts: list[str] = []
             if fines > 0.0:
@@ -600,6 +603,17 @@ class MessagesEngine:
             lines.append(f"• Inspection: {insp_bit}")
             if extra_parts:
                 lines.append(f"• Penalties: {' · '.join(extra_parts)}")
+            waived = sum(
+                max(0.0, float(rec.get(due) or 0.0) - float(rec.get(paid) or 0.0))
+                for due, paid in (
+                    ("min_fee_due_eur", "min_fee_eur"),
+                    ("deductible_due_eur", "deductible_eur"),
+                    ("fines_due_eur", "fines_eur"),
+                    ("recovery_due_eur", "recovery_fee_eur"),
+                )
+            )
+            if waived > 0.0:
+                lines.append(f"• Waived, balance used up: €{waived:,.0f}")
             lines.append(f"• Total Billed: €{total:,.0f}")
             if kind == "rental_repossessed":
                 lines.append("Please keep future rentals strictly on the Nordschleife and the GP track.")

@@ -196,6 +196,11 @@ def _paid_for_laps(act: dict[str, Any]) -> float:
     return round(float(act.get("rental_fee_eur") or 0.0) + float(act.get("overtime_fee_eur") or 0.0), 2)
 
 
+def _capped_note(due: float, paid: float) -> str:
+    """Say what was really charged if the balance did not cover a fee, else ''."""
+    return f" · charged €{paid:,.0f} (balance used up)" if paid < due else ""
+
+
 class RentalEngine:
     """Manages EifelRentals Nordschleife track rentals, geofence fines & returns."""
 
@@ -250,6 +255,15 @@ class RentalEngine:
         if balance >= float(act["lap_nord_eur"]):
             return "all"
         return "gp" if balance >= float(act["lap_gp_eur"]) else "none"
+
+    def _charge(self, amount: float, **booking: Any) -> float:
+        """Book a fee, but never more than the balance holds. The rest is waived. Returns what was booked.
+        Call it inside the transaction that also saves the state the fee belongs to."""
+        balance = math.floor(float(self.db.get_wallet()["balance"]) * 100.0 + 1e-6) / 100.0
+        paid = round(max(0.0, min(float(amount), balance)), 2)
+        if paid > 0.0:
+            self.db.record_transaction(amount=-paid, **booking)
+        return paid
 
     def _credit_note(self) -> list[str]:
         note = {"gp": "balance only covers a GP lap", "none": "balance covers no further lap"}.get(self.affordable_laps())
@@ -550,46 +564,45 @@ class RentalEngine:
         tier = str(act.get("tier") or "street")
         car_name = str(act.get("car_name") or "Rental Car")
         dmg_pts = round(float(act.get("cumulative_damage") or 0.0), 1)
-        deductible = compute_deductible(tier, dmg_pts)
-        recovery_fee = RECOVERY_TOW_FEE_EUR if charge_recovery else 0.0
+        deductible_due = compute_deductible(tier, dmg_pts)
+        recovery_due = RECOVERY_TOW_FEE_EUR if charge_recovery else 0.0
 
-        min_fee = 0.0 if _paid_for_laps(act) > 0.0 else float(act.get("lap_gp_eur") or 0.0)
-        rental_fee = float(act.get("rental_fee_eur") or 0.0) + min_fee
+        min_due = 0.0 if _paid_for_laps(act) > 0.0 else float(act.get("lap_gp_eur") or 0.0)
         overtime_fee = float(act.get("overtime_fee_eur") or 0.0)
         fines_eur = float(act.get("fines_eur") or 0.0)
-        total_cost = round(rental_fee + overtime_fee + deductible + fines_eur + recovery_fee, 2)
+        fines_due = float(act.get("fines_due_eur", fines_eur) or 0.0)
 
         with self.db.transaction():
-            if min_fee > 0.0:
-                self.db.record_transaction(
-                    kind="rental",
-                    category="rent",
-                    amount=-min_fee,
-                    title=f"EifelRentals Minimum Fee · {car_name}",
-                    detail="Returned without a lap (price of one GP lap)",
-                    car_model=car_name,
-                    game_clock=game_clock,
-                )
-            if deductible > 0.0:
-                self.db.record_transaction(
-                    kind="rental_damage",
-                    category="repair",
-                    amount=-deductible,
-                    title=f"EifelRentals Damage · {car_name}",
-                    detail=f"{dmg_pts:.0f} dmg pts (max cap €{float(act.get('deductible_cap_eur') or 0):,.0f})",
-                    car_model=car_name,
-                    game_clock=game_clock,
-                )
-            if recovery_fee > 0.0:
-                self.db.record_transaction(
-                    kind="rental_fine",
-                    category="fine",
-                    amount=-recovery_fee,
-                    title=f"EifelRentals Recovery · {car_name}",
-                    detail="Returned away from the rental sites",
-                    car_model=car_name,
-                    game_clock=game_clock,
-                )
+            # The balance is used up in this order: minimum fee, damage, recovery tow
+            min_fee = self._charge(
+                min_due,
+                kind="rental",
+                category="rent",
+                title=f"EifelRentals Minimum Fee · {car_name}",
+                detail="Returned without a lap (price of one GP lap)",
+                car_model=car_name,
+                game_clock=game_clock,
+            )
+            deductible = self._charge(
+                deductible_due,
+                kind="rental_damage",
+                category="repair",
+                title=f"EifelRentals Damage · {car_name}",
+                detail=f"{dmg_pts:.0f} dmg pts (max cap €{float(act.get('deductible_cap_eur') or 0):,.0f})",
+                car_model=car_name,
+                game_clock=game_clock,
+            )
+            recovery_fee = self._charge(
+                recovery_due,
+                kind="rental_fine",
+                category="fine",
+                title=f"EifelRentals Recovery · {car_name}",
+                detail="Returned away from the rental sites",
+                car_model=car_name,
+                game_clock=game_clock,
+            )
+            rental_fee = round(float(act.get("rental_fee_eur") or 0.0) + min_fee, 2)
+            total_cost = round(rental_fee + overtime_fee + deductible + fines_eur + recovery_fee, 2)
 
             receipt = self.db.record_rental_history(
                 {
@@ -617,6 +630,11 @@ class RentalEngine:
             receipt[key] = int(act.get(key) or 0)
         receipt["best_gp_sec"] = act.get("best_gp_sec")
         receipt["min_fee_eur"] = min_fee
+        # The history stores what was booked. What was due stands here, it is more if the balance ran out
+        receipt["min_fee_due_eur"] = min_due
+        receipt["deductible_due_eur"] = deductible_due
+        receipt["recovery_due_eur"] = recovery_due
+        receipt["fines_due_eur"] = fines_due
         self.last_receipt = receipt
         self.active = None
         self._reset_runtime()
@@ -628,14 +646,16 @@ class RentalEngine:
                 parts.append(f"{TRACK_LABELS[track]}: {receipt[key]} lap{'s' if receipt[key] != 1 else ''}")
         if not parts:
             parts.append("0 laps")
-        if min_fee > 0.0:
-            parts.append(f"€{min_fee:,.0f} minimum fee")
-        if deductible > 0.0:
-            parts.append(f"€{deductible:,.0f} damage deductible")
+        if min_due > 0.0:
+            parts.append(f"€{min_due:,.0f} minimum fee{_capped_note(min_due, min_fee)}")
+        if deductible_due > 0.0:
+            parts.append(f"€{deductible_due:,.0f} damage deductible{_capped_note(deductible_due, deductible)}")
         else:
             parts.append("Clean return (€0 damage)")
-        if recovery_fee > 0.0:
-            parts.append(f"€{recovery_fee:,.0f} recovery tow")
+        if recovery_due > 0.0:
+            parts.append(f"€{recovery_due:,.0f} recovery tow{_capped_note(recovery_due, recovery_fee)}")
+        if fines_eur < fines_due:
+            parts.append(f"€{fines_due:,.0f} off-route fines{_capped_note(fines_due, fines_eur)}")
 
         is_repo = return_reason == "repossessed"
         ev = {
@@ -643,7 +663,7 @@ class RentalEngine:
             "title": "Rental Repossessed!" if is_repo else f"Rental Returned · {car_name}",
             "message": " · ".join(parts),
             "icon": "⚠" if is_repo else "✓",
-            "variant": "blitzer" if (is_repo or deductible > 0.0 or recovery_fee > 0.0) else "default",
+            "variant": "blitzer" if (is_repo or deductible_due > 0.0 or recovery_due > 0.0) else "default",
             "receipt": receipt,
         }
         return receipt, ev
@@ -969,19 +989,21 @@ class RentalEngine:
                     fine = OFF_ZONE_FINE_1_EUR if strikes == 1 else OFF_ZONE_FINE_REPEAT_EUR
                     new = dict(act)
                     new["off_zone_strikes"] = strikes
-                    new["fines_eur"] = round(float(act.get("fines_eur") or 0.0) + fine, 2)
+                    fined = float(act.get("fines_eur") or 0.0)
+                    new["fines_due_eur"] = round(float(act.get("fines_due_eur", fined) or 0.0) + fine, 2)
                     repo_ev = None
                     # Fine and its strike (or the repossession that follows) are saved together.
                     with self.db.transaction():
-                        self.db.record_transaction(
+                        paid = self._charge(
+                            fine,
                             kind="rental_fine",
                             category="fine",
-                            amount=-fine,
                             title=f"EifelRentals Fine · {act['car_name']}",
                             detail=f"Unauthorized public road use (Strike {strikes}/{OFF_ZONE_MAX_STRIKES})",
                             car_model=str(act.get("car_name") or ""),
                             game_clock=game_clock,
                         )
+                        new["fines_eur"] = round(fined + paid, 2)
                         if strikes >= OFF_ZONE_MAX_STRIKES:
                             _receipt, repo_ev = self._finalize_return(
                                 return_reason="repossessed",
@@ -1001,16 +1023,17 @@ class RentalEngine:
                         events.append(
                             {
                                 "kind": "rental_off_zone_fine",
-                                "title": f"Rental Fine · -€{fine:.0f}!",
+                                "title": f"Rental Fine · {'-' if paid == fine else ''}€{fine:.0f}!",
                                 "message": (
                                     f"Public road violation ({strikes}/{OFF_ZONE_MAX_STRIKES}) — "
-                                    f"return to the track or {site_name} within {int(OFF_ZONE_REPEAT_SEC)}s!"
+                                    f"return to the track or {site_name} within {int(OFF_ZONE_REPEAT_SEC)}s!{_capped_note(fine, paid)}"
                                 ),
                                 "icon": "🚨",
                                 "variant": "blitzer",
                                 "economy_changed": True,
                                 "car_name": str(act["car_name"]),
                                 "fine_eur": fine,
+                                "charged_eur": paid,
                                 "off_zone_strikes": strikes,
                                 "site": site_name,
                             }
