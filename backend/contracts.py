@@ -1438,7 +1438,7 @@ class ContractEngine:
         is_taxi = job_type == "taxi"
         events: list[dict[str, Any]] = []
 
-        def _emit_rider_cue(msg: str, icon: str = "💬", *, force: bool = False) -> None:
+        def _emit_rider_cue(msg: str, icon: str = "💬", *, force: bool = False, mood: str = "bad") -> None:
             active["mood_text"] = msg
             if force or (ts - self._last_feedback_ts) >= RIDE_FEEDBACK_COOLDOWN_SEC:
                 self._last_feedback_ts = ts
@@ -1448,6 +1448,7 @@ class ContractEngine:
                         "title": str(active.get("passenger_name") or "Passenger"),
                         "message": msg,
                         "icon": icon,
+                        "mood": mood,  # "bad": a complaint, the server plays the warning tone
                     }
                 )
 
@@ -1462,6 +1463,7 @@ class ContractEngine:
                         "title": str(active.get("passenger_name") or "Passenger"),
                         "message": msg,
                         "icon": "🧭",
+                        "mood": "bad",
                     }
                 )
 
@@ -1570,7 +1572,7 @@ class ContractEngine:
                             sat = min(100.0, sat + gain * dt)
                             if sat >= 94.0 and not self._thrill_cheered:
                                 self._thrill_cheered = True
-                                _emit_rider_cue("Unbelievable pace through the Green Hell!", "🔥")
+                                _emit_rider_cue("Unbelievable pace through the Green Hell!", "🔥", mood="good")
                         elif 2.0 < speed_kmh < 60.0 and g_horiz < 0.25 and sat > 45.0:
                             sat = max(45.0, sat - 0.5 * dt)
                         active["satisfaction"] = round(sat, 2)
@@ -1704,7 +1706,7 @@ class ContractEngine:
                         sat = min(100.0, sat + gain * dt)
                         if sat >= 90.0 and not self._thrill_cheered:
                             self._thrill_cheered = True
-                            _emit_rider_cue("Now we're talking — awesome pace!", "🔥")
+                            _emit_rider_cue("Now we're talking — awesome pace!", "🔥", mood="good")
                     elif 2.0 < speed_kmh < 50.0 and g_horiz < 0.25 and sat > 40.0:
                         sat = max(40.0, sat - 0.6 * dt)
                 else:

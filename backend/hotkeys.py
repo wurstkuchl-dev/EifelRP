@@ -136,6 +136,11 @@ def play_radar_warn_sound(enabled: bool = True) -> None:
     _play_chime([(783.99, 55, 0.30), (987.77, 65, 0.30), (783.99, 55, 0.28)], enabled=enabled)
 
 
+def play_passenger_warn_sound(enabled: bool = True) -> None:
+    """Low falling double tone when a passenger complains. Deeper than the radar chirp, so the two are told apart."""
+    _play_chime([(329.63, 120, 0.36), (246.94, 170, 0.36)], enabled=enabled)
+
+
 def play_cash_sound(enabled: bool = True) -> None:
     """Short warm two-tone receipt chime for fuel, repair, or rental billing."""
     _play_chime([(587.33, 60, 0.26), (783.99, 95, 0.26)], enabled=enabled)

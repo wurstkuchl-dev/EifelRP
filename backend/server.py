@@ -57,6 +57,7 @@ from backend.hotkeys import (
     VK_MAP,
     play_blitzer_sound,
     play_cash_sound,
+    play_passenger_warn_sound,
     play_payout_sound,
     play_pin_beep,
     play_prompt_sound,
@@ -1970,6 +1971,8 @@ class EifelCompanionApp:
         for cev in c_events:
             ckind = cev.get("kind")
             if ckind == "passenger_feedback":
+                if cev.get("mood") == "bad":  # a complaint is heard, praise stays silent
+                    play_passenger_warn_sound(enabled=self.enable_beep)
                 await self.server.broadcast_json(
                     {
                         "type": "phone_notif",

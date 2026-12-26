@@ -981,6 +981,7 @@ class CareerJobs:
                     "title": str(active.get("passenger_name") or active.get("customer_name") or "Passenger"),
                     "message": msg,
                     "icon": icon,
+                    "mood": "bad",  # every cue here is a complaint
                 }
             )
 
