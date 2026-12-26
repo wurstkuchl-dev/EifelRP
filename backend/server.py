@@ -81,6 +81,7 @@ from backend.ws_server import HttpRequest, LocalAppServer, WebSocketClient
 TRAIL_MIN_STEP_M = 10.0  # Minimum distance before recording next breadcrumb
 TRAIL_MAX_JUMP_M = 250.0  # Ignore teleports / fast-travel jumps
 DEFAULT_PORT = 8765
+PASSENGER_WARN_GAP_SEC = 2.0  # at most one complaint tone in this time
 DEFAULT_FALLBACK_PORTS: tuple[int, ...] = (18765, 28765, 38765, 0)
 
 
@@ -185,6 +186,7 @@ class EifelCompanionApp:
         ):
             self.contracts.generate_taxi_offers(self._cached_pois)
         self._last_contract_live: dict[str, Any] | None = None
+        self._last_passenger_warn_ts = float("-inf")
         self._last_ride_cd_rem: int = self.contracts.ride_refresh_remaining_sec
         self._last_taxi_cd_rem: int = self.contracts.taxi_refresh_remaining_sec
         self._refreshing_offers = False
@@ -1971,7 +1973,10 @@ class EifelCompanionApp:
         for cev in c_events:
             ckind = cev.get("kind")
             if ckind == "passenger_feedback":
-                if cev.get("mood") == "bad":  # a complaint is heard, praise stays silent
+                # A complaint is heard, praise stays silent. Scraping a barrier complains every 2 damage
+                # points: one tone per PASSENGER_WARN_GAP_SEC, the phone still shows every line.
+                if cev.get("mood") == "bad" and t0 - self._last_passenger_warn_ts >= PASSENGER_WARN_GAP_SEC:
+                    self._last_passenger_warn_ts = t0
                     play_passenger_warn_sound(enabled=self.enable_beep)
                 await self.server.broadcast_json(
                     {
