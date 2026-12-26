@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.3.0.5] - 2026-12-27 - Career Edition
+
+Based on EifelRP v0.3.0.
+
+### Added
+- A warning tone when a passenger complains: a low, falling double tone for "too fast", hard cornering or braking, a hit barrier, leaving the track or driving the wrong way. It plays for passenger rides, NurbTaxi laps, group rides and towing with the customer on board, at most once every two seconds. Praise stays silent. The tone follows the "Sound alerts" switch and the alert volume. The passenger's remark after a speed camera stays silent, the camera has its own signal.
+
 ## [0.3.0.4] - 2026-12-23 - Career Edition
 
 Based on EifelRP v0.3.0.
