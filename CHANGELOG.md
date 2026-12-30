@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [0.3.0.6] - 2026-12-30 - Career Edition
+
+Based on EifelRP v0.3.0.
+
+### Fixed
+- Online, the position came from the first car in the game's list of all cars, which can be another driver. The map, jobs and speed cameras then followed that car, and you seemed to move while standing still. Your own car is now found by where its tyres touch the road. If you start EifelRP while the game is paused online, the position appears as soon as you drive on.
+
 ## [0.3.0.5] - 2026-12-27 - Career Edition
 
 Based on EifelRP v0.3.0.

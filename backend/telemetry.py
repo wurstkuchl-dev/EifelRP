@@ -30,6 +30,10 @@ from typing import Any
 FILE_MAP_READ = 0x0004
 MAX_READ_BYTES = 16384
 
+CAR_LIST_OFFSET = 3124  # graphics: x, y, z of every car on the server
+CAR_SLOTS = 60
+TYRE_CONTACT_OFFSET = 420  # physics: x, y, z of the four contact points of the player's car
+
 STATUS_LABELS = {
     0: "OFF",
     1: "REPLAY",
@@ -93,6 +97,16 @@ def _read_i32(buf: bytes, offset: int, default: int = 0) -> int:
     if offset + 4 > len(buf):
         return default
     return int(struct.unpack_from("<i", buf, offset)[0])
+
+
+def _read_xyz(buf: bytes, off: int) -> tuple[float, float, float] | None:
+    """A position on the map, None if the place is empty or holds something else."""
+    if len(buf) < off + 12:
+        return None
+    x, y, z = struct.unpack_from("<3f", buf, off)
+    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)) or max(abs(x), abs(y), abs(z)) > 1e5:
+        return None
+    return (x, y, z) if abs(x) > 1e-2 or abs(z) > 1e-2 else None
 
 
 def _read_ascii(buf: bytes, offset: int, max_len: int) -> str:
@@ -255,11 +269,57 @@ class ACEvoTelemetryReader:
         self._last_damage: list[float] = [0.0, 0.0, 0.0, 0.0, 0.0]
         self._last_physics_pkt: int | None = None
         self._last_physics_adv_ts: float = 0.0
+        self._own_xyz: tuple[float, float, float] | None = None
+        self._own_slot: int = 0
 
     def close(self) -> None:
         self._physics.close()
         self._graphics.close()
         self._static.close()
+
+    def _own_position(
+        self, g_raw: bytes, p_raw: bytes, status_code: int, physics_valid: bool
+    ) -> tuple[float, float, float]:
+        """
+        Position of the player's car. Graphics hold a list of all cars on the server, and online the player can
+        be anywhere in it. Physics belong to the player's car only and know where its tyres touch the road, so
+        the entry next to them is the right one. Physics are empty while paused, then the last position decides.
+        """
+        cars: dict[int, tuple[float, float, float]] = {}
+        for i in range(CAR_SLOTS):
+            pos = _read_xyz(g_raw, CAR_LIST_OFFSET + i * 12)
+            if pos is not None:
+                cars[i] = pos
+        if status_code not in (2, 3) or not cars:
+            self._own_xyz = None
+            return _read_xyz(g_raw, CAR_LIST_OFFSET) or (0.0, 0.0, 0.0)
+
+        tyres = [p for i in range(4) if (p := _read_xyz(p_raw, TYRE_CONTACT_OFFSET + i * 12))] if physics_valid else []
+        if tyres:
+            near = (
+                sum(p[0] for p in tyres) / len(tyres),
+                sum(p[1] for p in tyres) / len(tyres),
+                sum(p[2] for p in tyres) / len(tyres),
+            )
+            reach = 25.0  # physics and graphics are not written at the same moment
+        elif self._own_xyz is not None:
+            near, reach = self._own_xyz, 10.0
+        elif len(cars) == 1:
+            near, reach = next(iter(cars.values())), 1.0
+        else:
+            return 0.0, 0.0, 0.0  # started while paused online: nobody knows yet, counts as not on the road
+
+        def gap(i: int) -> float:
+            return math.hypot(cars[i][0] - near[0], cars[i][2] - near[2])
+
+        slot = min(cars, key=gap)
+        if self._own_slot in cars and gap(self._own_slot) <= gap(slot) + 3.0:
+            slot = self._own_slot  # side by side with another car
+        if gap(slot) <= reach:
+            self._own_slot, self._own_xyz = slot, cars[slot]
+        else:
+            self._own_xyz = near
+        return self._own_xyz
 
     def read(self) -> dict[str, Any]:
         now = time.monotonic()
@@ -315,10 +375,6 @@ class ACEvoTelemetryReader:
         driver_last = _read_ascii(g_raw, 3053, 33)
         car_model = _read_ascii(g_raw, 3086, 33)
 
-        gx = _read_f32(g_raw, 3124, 0.0)
-        gy = _read_f32(g_raw, 3128, 0.0)
-        gz = _read_f32(g_raw, 3132, 0.0)
-
         # --- Physics (Local\acevo_pmf_physics, 800 B Kunos SPageFilePhysics) ---
         p_pkt = _read_i32(p_raw, 0, 0) if p_raw else None
         if p_pkt is not None and p_pkt != self._last_physics_pkt:
@@ -333,6 +389,8 @@ class ACEvoTelemetryReader:
             or _read_f32(p_raw, 12, 0.0) > 0.0
             or _read_i32(p_raw, 772, 0) != 0
         )
+
+        gx, gy, gz = self._own_position(g_raw, p_raw, status_code, physics_valid)
 
         if physics_valid:
             gas = _read_f32(p_raw, 4, 0.0)
